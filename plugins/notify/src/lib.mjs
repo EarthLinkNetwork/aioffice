@@ -17,6 +17,13 @@ export const EVENT_KINDS = {
   'budget.incident.opened': 'budget_opened',
   'budget.incident.resolved': 'budget_resolved',
 };
+// 受信箱の plugin が、出す前の判定で止めている問い・課題の一覧（出来事 cards-withheld・本体が `plugin.<出した plugin の id>.cards-withheld` と名前を付ける）。
+// 止めている間は、同じ問いを判断待ちとして知らせない。一覧が古い（15 分より前）・読めない時は、知らせる側に倒す（止めたまま誰にも届かない道を作らない）
+export const WITHHELD_EVENT_RE = /^plugin\.[A-Za-z0-9_.-]{1,80}\.cards-withheld$/;
+export const WITHHELD_FRESH_MS = 15 * 60 * 1000;
+const idList = v => (Array.isArray(v) ? v.filter(x => typeof x === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(x)).slice(0, 500) : []);
+export const withheldRow = (payload, at) => (payload && payload.v === 1 ? { at, issueIds: idList(payload.issueIds), interactionIds: idList(payload.interactionIds) } : null);
+export const withheldIds = (row, now) => (row && Number.isFinite(row.at) && now - row.at >= 0 && now - row.at <= WITHHELD_FRESH_MS ? new Set(idList(row.interactionIds)) : new Set());
 export const TICK_BUDGET_MS = 20000; // 本体は 30 秒で口を切り、その後は会社の物を読めない（実測 21）
 export const LANGS = ['en', 'ja'];
 
@@ -146,6 +153,11 @@ export function decisionPage(issues, cursor = null, max = 50) {
   const rest = cursor ? open.filter(i => i.id > cursor) : open;
   return { page: rest.slice(0, max), last: rest.length <= max };
 }
+// 秘書の提案（確認待ち）。判断の巡回とは別に毎回読む。1 回 20 件まで、新しい順（新しい提案を 10 分以内に出す。
+// それより古い提案は前の回にカードになっていて、判断の巡回が読み続けるので消えない・独立レビュー r2 P2）
+export const PROPOSAL_ORIGIN = 'plugin:aioffice.secretary:proposal';
+export const proposalIssues = (issues, max = 20) => (issues || []).filter(i => i && i.originKind === PROPOSAL_ORIGIN && i.status === 'in_review')
+  .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).slice(0, max);
 // 答えの無い判断のカード（status が pending の物）
 export const unanswered = interactions => (interactions || []).filter(x => x && x.status === 'pending');
 

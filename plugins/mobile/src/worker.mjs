@@ -15,11 +15,14 @@ import { createHostAuthClient } from './host-auth-client.mjs';
 import manifest from './manifest.mjs';
 import { createRelay } from './relay.mjs';
 import { createChat } from './chat.mjs';
+import { createBoardSync } from './board-sync.mjs';
+import { OQ_EVENTS, SOURCE_ID_RE, sourceOfEvent } from './outside-questions.mjs';
 
 
 let C = null;
 let relay = null;
 let chat = null;
+let board = null;
 const sendKeysOf = cfg => (Array.isArray(cfg.sendKeys) && cfg.sendKeys.length ? cfg.sendKeys : DEFAULT_SEND_KEYS);
 const cfgOf = async companyId => (await C.config.get(companyId).catch(() => ({}))) || {};
 
@@ -38,6 +41,15 @@ export function validateConfig(cfg = {}) {
   const errors = [];
   if (cfg.hostUrl && !isHttpsUrl(cfg.hostUrl)) errors.push('hostUrl must be an https:// URL (the decision key is sent to it)');
   for (const k of Object.keys(cfg.hostHeaders || {})) if (!allowedHostHeaderName(k)) errors.push(`hostHeaders: header name not allowed: ${k}`);
+  const oq = cfg.outsideQuestions;
+  if (oq) {
+    for (const [id, c] of Object.entries(oq.sources || {})) {
+      if (!SOURCE_ID_RE.test(id)) errors.push(`outsideQuestions.sources: plugin id not allowed: ${id}`);
+      if (id === manifest.id) errors.push('outsideQuestions.sources: this plugin cannot be its own source');
+      if (!c || typeof c.companyId !== 'string' || !c.companyId) errors.push(`outsideQuestions.sources.${id}.companyId is required`);
+      if (!Array.isArray(c?.members) || !c.members.length || !c.members.every(u => typeof u === 'string' && u)) errors.push(`outsideQuestions.sources.${id}.members must list at least one user id`);
+    }
+  }
   return errors.length ? { ok: false, errors } : { ok: true };
 }
 // 本体を呼ぶ fetch: 設定の hostHeaders（名前 → 秘密の参照）を解いて足す（本体が認証の proxy の後ろにある時）
@@ -66,6 +78,56 @@ async function hostAuthFor(companyId) {
   if (!cfg.hostUrl || !isHttpsUrl(cfg.hostUrl)) return null;
   return createHostAuthClient({ baseUrl: cfg.hostUrl, fetch: await hostFetchFor(companyId, cfg) });
 }
+// 外の質問の口（outside-questions.mjs・README.md）。設定 outsideQuestions.sources に、その会社の出どころ（別の plugin の id）と、
+// その質問を受け取り答えてよい人（本体の user id）を置く。設定に無い plugin の質問は受けない
+export function outsideConfigOf(cfg, companyId) {
+  const all = cfg?.outsideQuestions?.sources;
+  if (!all || typeof all !== 'object') return null;
+  const sources = {};
+  for (const [id, c] of Object.entries(all)) {
+    if (!SOURCE_ID_RE.test(id) || id === manifest.id || !c || typeof c !== 'object' || c.enabled === false || c.companyId !== companyId) continue;
+    const members = (Array.isArray(c.members) ? c.members : []).filter(u => typeof u === 'string' && u);
+    if (!members.length) continue;
+    sources[id] = { members, label: typeof c.label === 'string' ? c.label.slice(0, 60) : '' };
+  }
+  return Object.keys(sources).length ? { sources } : null;
+}
+// 設定が読めない時は例外のまま返す（relay は読めない回として外の質問の card を消さない。cfgOf のように {} にすると「出どころが無い」に見えて全部消える）
+const outsideFor = async companyId => outsideConfigOf((await C.config.get(companyId)) || {}, companyId);
+
+// AI の判定（ai-judge.mjs）の設定: 判定の担当（judgeAgentId・無ければその会社の秘書）と、束の上限・待ちの時間・指示の言葉。
+// 判定の担当も秘書も設定に無い会社は null（AI の判定をしない・機械の判定だけ）。judge.enabled: false で止められる
+export function judgeConfigOf(cfg, companyId) {
+  const pick = v => (typeof v === 'string' && v ? v : v && typeof v === 'object' && typeof v[companyId] === 'string' && v[companyId] ? v[companyId] : null);
+  const agentId = pick(cfg?.judgeAgentId) || pick(cfg?.secretaryId);
+  if (!agentId) return null;
+  const j = cfg?.judge && typeof cfg.judge === 'object' ? cfg.judge : {};
+  const num = (v, lo, hi) => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Math.max(lo, Math.min(hi, Math.floor(Number(v)))) : null);
+  const wait = num(j.waitMinutes, 1, 30);
+  // 束を作るまでの待ち（0.17.1）。既定は ON の JUDGE_BATCH_WAIT_MIN（15 分）。カードを 1 枚ずつ別の run で見ず、15 分の間に来た物を 1 回で見る
+  const batchWait = num(j.batchWaitMinutes, 1, 30) ?? JUDGE_BATCH_WAIT_MIN;
+  // 判定の束の課題の run だけの model（判定の担当が codex_local の時だけ課題の assigneeAdapterOverrides で渡す・0.17.1）。既定は空の JUDGE_MODEL（替えない）
+  const model = (typeof j.model === 'string' ? j.model : JUDGE_MODEL).trim() || null;
+  return { agentId, enabled: j.enabled !== false, lang: j.lang === 'en' ? 'en' : 'ja', batchMax: num(j.batchMax, 1, 10), perDay: num(j.perDay, 0, 48), waitMs: wait ? wait * 60_000 : null, batchWaitMs: batchWait * 60_000, model };
+}
+// カードの確かめの束を作るまでの待ちの既定（分）。0.17.0 までは 5 分で、カード 1〜2 枚ごとに判定の担当の run が 1 回動いていた
+// （範囲 docs/review/2026-12-09-codex-usage-reduce-scope.md の D）。待ちの上限（30 分）の半分
+export const JUDGE_BATCH_WAIT_MIN = 15;
+// 判定の束の課題だけ model を替える口の既定（範囲 docs/review/2026-12-09-codex-usage-reduce-scope.md の F）。空 = 替えない。
+// 持ち主の 2026-12-10 の答え「blog は結果次第、ほかは下げても大丈夫なの? 確かめた?」: terra で質が保てるかを確かめていないので、
+// terra と astra の比べで質を確かめ、持ち主の判断の後に judge.model で会社ごとに付ける
+export const JUDGE_MODEL = '';
+const judgeFor = async companyId => judgeConfigOf(await cfgOf(companyId), companyId);
+// 送れない相手への送信の承認を止める決まり（card-judge.mjs の項目 l）: 会社ごとの「担当が送れる手段」と「送れない相手の目印」（どちらも小文字の文字列の配列）。
+// 設定に無い会社は空の配列（公開の既定・何も落とさない）。相手の名前（会社ごとの値）は設定にだけ書く
+export function sendRulesOf(cfg, companyId) {
+  const list = v => (v && typeof v === 'object' && Array.isArray(v[companyId]) ? v[companyId] : []).filter(x => typeof x === 'string' && x.trim()).map(x => x.trim().toLowerCase()).slice(0, 50);
+  return { sendableChannels: list(cfg?.sendableChannelsByCompany), unsendableTargets: list(cfg?.unsendableTargetsByCompany) };
+}
+const sendRulesFor = async companyId => sendRulesOf(await cfgOf(companyId), companyId);
+// 「秘書と話す」の相手（アプリの既定の話の相手 = 設定の secretaryId・chat.mjs の secretaryOf と同じ読み方）。担当が止まっているお知らせが、止まった秘書に頼ませないために読む
+export const secretaryIdOf = (cfg, companyId) => (typeof cfg?.secretaryId === 'string' && cfg.secretaryId ? cfg.secretaryId : typeof cfg?.secretaryId?.[companyId] === 'string' && cfg.secretaryId[companyId] ? cfg.secretaryId[companyId] : null);
+
 // 結びつけの画面の URL（お知らせの「Paperclip で開く」）: <hostUrl>/<会社の prefix>/<PAGE_ROUTE>
 export const PAGE_ROUTE = 'ai-office';
 async function pageUrlFor(companyId) {
@@ -76,19 +138,47 @@ async function pageUrlFor(companyId) {
   return co?.issuePrefix ? `${String(cfg.hostUrl).replace(/\/+$/, '')}/${encodeURIComponent(co.issuePrefix)}/${PAGE_ROUTE}` : null;
 }
 
+// タスクボードの課題の URL の頭（<hostUrl>/<会社の prefix>）。課題のページは その下の /issues/<識別子>
+async function issueUrlBaseFor(companyId) {
+  const cfg = await cfgOf(companyId);
+  if (!cfg.hostUrl || !isHttpsUrl(cfg.hostUrl)) return null;
+  const co = await C.companies.get(companyId).catch(() => null);
+  return co?.issuePrefix ? `${String(cfg.hostUrl).replace(/\/+$/, '')}/${encodeURIComponent(co.issuePrefix)}` : null;
+}
+
 const ticking = new Set(); // /v1/tick を処理中の「会社|種類」（同じ会社の同じ種類が重なったら飛ばす）
+const BOARD_TICK_WAIT_MS = 20_000; // タスクボードの写しを tick の中で待つ上限（本体の口の 30 秒より短く）
+// p を ms まで待つ。過ぎたら { ok: true, pending: true } で返し、p は裏で続ける（タイマーは p が先に終われば消す）
+export function boardWithin(p, ms) {
+  let t;
+  return Promise.race([p, new Promise(r => { t = setTimeout(() => r({ ok: true, pending: true }), ms); t.unref?.(); })]).finally(() => clearTimeout(t));
+}
 
 const plugin = definePlugin({
   async setup(ctx) {
     C = ctx;
-    relay = createRelay({ ctx, notifyFor, decisionsFor, hostAuthFor, pageUrlFor, sendKeysFor: async id => sendKeysOf(await cfgOf(id)) });
+    relay = createRelay({ ctx, notifyFor, decisionsFor, hostAuthFor, pageUrlFor, outsideFor, judgeFor, sendRulesFor, talkFor: async id => secretaryIdOf(await cfgOf(id), id), issueUrlFor: issueUrlBaseFor, emitEvent: (name, companyId, payload) => ctx.events.emit(name, companyId, payload), sendKeysFor: async id => sendKeysOf(await cfgOf(id)) });
     chat = createChat({ ctx, notifyFor, configFor: cfgOf });
+    board = createBoardSync({ ctx, notifyFor, decisionsFor, urlBaseFor: issueUrlBaseFor });
     // 承認は出た時の出来事で 1 分以内に送る・決まったら消す
     for (const ev of ['approval.created', 'approval.decided']) {
       ctx.events.on(ev, async e => { if (e.companyId) await relay.syncCompany(e.companyId).catch(err => ctx.logger.warn('mobile: sync failed', { error: String(err?.message || err) })); });
     }
     // 話の課題に comment が付いたら、担当の返事だけをアプリへ渡す（出来事は会社の付いた呼び出しなので本体を読める）
     ctx.events.on('issue.comment.created', async e => { await chat.onCommentCreated(e).catch(err => ctx.logger.warn('mobile: chat reply failed', { error: String(err?.message || err).slice(0, 200) })); });
+    // 今日の秘書の課題ができたら、その場でアプリの話を始める（朝の語りかけを、話ができる前に書かれて落とさない・0.16.2）
+    ctx.events.on('issue.created', async e => { await chat.onIssueCreated(e).catch(err => ctx.logger.warn('mobile: brief thread on create failed', { error: String(err?.message || err).slice(0, 200) })); });
+    // 通知の報告（本文の頭が「## 通知の報告」のコメント）を受信箱のお知らせにする。話の受け手とは別に登録し、片方の失敗がもう片方を止めない
+    ctx.events.on('issue.comment.created', async e => { await relay.onReportComment(e).catch(err => ctx.logger.warn('mobile: report failed', { error: String(err?.message || err).slice(0, 200) })); });
+    // 外の質問の口: 別の plugin が出す質問の一覧と答えの結果（本体が `plugin.<出どころの id>.<名前>` と名前を付ける）。
+    // 出どころの id は本体の付けた名前から取り、設定（outsideQuestions.sources）に無い出どころは relay.outside が捨てる
+    ctx.events.on('plugin.*', async e => {
+      if (!e?.companyId) return;
+      const q = sourceOfEvent(e, OQ_EVENTS.questions);
+      const r = q ? null : sourceOfEvent(e, OQ_EVENTS.result);
+      if (q) await relay.outside.onSnapshot(e.companyId, q, e.payload).catch(err => ctx.logger.warn('mobile: outside questions failed', { error: String(err?.message || err).slice(0, 200) }));
+      if (r) await relay.outside.onResult(e.companyId, r, e.payload).catch(err => ctx.logger.warn('mobile: outside result failed', { error: String(err?.message || err).slice(0, 200) }));
+    });
     // 定期の処理は API の口 /v1/tick（会社ごと・毎分・外の cron が board の鍵で呼ぶ）で回す。
     // 本体は会社の付いた呼び出しの中でしか会社の物を読ませない。自前の setInterval は「invocation scope が無い」と断られ（2026-11-13 実機）、
     // 本体の job は会社が付かないので、どちらも使えない。
@@ -112,23 +202,37 @@ const plugin = definePlugin({
       // 会社ごとの定期の 1 回。what=sync は判断待ちを探して送る（毎分）、what=poll は押された操作を取りに行く（15 秒おき）。
       // 本体の API の口は 30 秒で切れるので、2 つを 1 回の呼び出しに詰めない（件が多い時に途中で切れて半端になる）。
       const what = String(input.query?.what || '');
-      if (what !== 'sync' && what !== 'poll') return { status: 400, body: { error: 'what must be sync or poll' } };
+      // what=judge は状態の口（読むだけ）: 出す前の判定で止めているカードの数・印つきで出した数・一番古い時刻・足りない項目・判定していない形の数（judge-stage.mjs）
+      // と、AI の判定の数（ai: pass・add・return・時間切れ・閉じた束・待たせている枚数・ai-judge.mjs）
+      if (what === 'judge') return { status: 200, body: { v: 1, what, ok: true, ...(await relay.judgeStatus(input.companyId)) } };
+      // what=watch は外の見張りが、担当の状態に出ない止まり（plugin の出来事の受け取り・cron の段など）の今の行を渡す口（0.16.0・stopped.mjs の watchRowsOf）。
+      // 受信箱の止まりのお知らせ（stopped.watch）は次の sync で出す。空の行で「戻った」になり、カードが消える
+      if (what === 'watch') {
+        const r = await relay.setWatch(input.companyId, input.body);
+        return r.ok ? { status: 200, body: { v: 1, what, ok: true, rows: r.rows } } : { status: 400, body: { error: 'body must be { v: 1, at, rows: [{ key, label, gist, since, tried, fix }] }' } };
+      }
+      if (what !== 'sync' && what !== 'poll') return { status: 400, body: { error: 'what must be sync, poll, judge or watch' } };
       const lock = `${input.companyId}|${what}`;
       if (ticking.has(lock)) return { status: 200, body: { v: 1, what, skipped: 'busy' } };
       ticking.add(lock);
       try {
         // 話（chat）は判断の件とは別に回す（判断の件が 1 つも無くても未送の発言を取りに行く）。2 つは同時に走らせ、30 秒の内に収める
         const chatFailed = label => e => { C.logger.warn(`mobile: chat ${label} failed`, { error: String(e?.message || e).slice(0, 200) }); return { ok: false }; };
-        const [out, chatOut] = what === 'sync'
+        // タスクボード（board-sync.mjs）も別に回す: sync で写しを送り、poll でアプリが頼んだ状態の変更を反映する
+        const boardFailed = label => e => { C.logger.warn(`mobile: board ${label} failed`, { error: String(e?.message || e).slice(0, 200) }); return { ok: false }; };
+        const [out, chatOut, boardOut] = what === 'sync'
           ? await Promise.all([
             relay.syncCompany(input.companyId).then(() => ({ ok: true }), e => { C.logger.warn('mobile: sync failed', { error: String(e?.message || e) }); return { ok: false }; }),
             chat.sync(input.companyId).catch(chatFailed('sync')),
+            // 写しの作成は人ごとに本体を読むので長くなりうる。tick は BOARD_TICK_WAIT_MS で返し、残りは会社の lock の中で続ける（30 秒の上限で tick が切れて見えないように）
+            boardWithin(board.sync(input.companyId).catch(boardFailed('sync')), BOARD_TICK_WAIT_MS),
           ])
           : await Promise.all([
             relay.pollActions(input.companyId).catch(e => { C.logger.warn('mobile: poll failed', { error: String(e?.message || e) }); return { ok: false }; }),
             chat.poll(input.companyId).catch(chatFailed('poll')),
+            board.poll(input.companyId).catch(boardFailed('poll')),
           ]);
-        return { status: 200, body: { v: 1, what, ...out, chat: chatOut } };
+        return { status: 200, body: { v: 1, what, ...out, chat: chatOut, board: boardOut } };
       } finally { ticking.delete(lock); }
     }
     if (input.routeKey === 'inbox') {

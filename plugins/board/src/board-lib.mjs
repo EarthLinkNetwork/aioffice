@@ -31,6 +31,16 @@ export function columnOf(issue, { rejectLabelId = null, now = Date.now() } = {})
   return null;
 }
 
+// アプリのボードに出さない課題（Web のボードは今のまま出す・アプリの写し board-sync.mjs だけが使う）。
+// 1. 置き場: 担当（AI も人も）の居ない backlog。候補や台帳の置き場で、誰も動かさないので未着手の列が減らない
+export const isParkedBacklog = issue => !!issue && issue.status === 'backlog' && !issue.assigneeAgentId && !issue.assigneeUserId;
+// 2. plugin が自分で作って数分で閉じる内部の課題（確かめの束・秘書の見回り・秘書の知らせ）。完了の列にだけ出さない。
+//    止まった物（blocked など）は異常の印なので、閉じていない間は出す。持ち主の頼み・答えから生まれた課題（話・提案・秘書の仕事）は内部に入れない
+export const INTERNAL_ORIGIN_KINDS = ['plugin:aioffice.mobile:judge', 'plugin:aioffice.secretary:round', 'plugin:aioffice.secretary:notice'];
+export const isInternalDone = issue => !!issue && issue.status === 'done' && INTERNAL_ORIGIN_KINDS.includes(String(issue.originKind || ''));
+// column は columnOf の答え。持ち主が差し戻した（back の列の）backlog は置き場でなく、持ち主の手が入った物なので出す
+export const hiddenOnApp = (issue, column) => (column === 'todo' && isParkedBacklog(issue)) || isInternalDone(issue);
+
 // 札を列へ動かした時に本体へ送る変更。変わらない時は null。
 // 差し戻しの列へ → todo ＋ 差し戻しのラベル。差し戻しの列から出す → ラベルを外す
 export function movePatch(issue, to, { rejectLabelId = null, now = Date.now() } = {}) {
@@ -43,7 +53,8 @@ export function movePatch(issue, to, { rejectLabelId = null, now = Date.now() } 
   const after = to === 'back' ? [...without, rid] : without;
   const patch = {};
   // backlog の課題を未着手・差し戻しの列の間で動かす時は backlog のまま（黙って todo に変えない）
-  const keep = (to === 'todo' || to === 'back') && issue.status === 'backlog';
+  // ただし担当の居ない backlog（置き場）を未着手の列へ動かした時は todo にする。backlog のままだとアプリのボードから消える（hiddenOnApp）
+  const keep = (to === 'todo' || to === 'back') && issue.status === 'backlog' && !(to === 'todo' && isParkedBacklog(issue));
   if (!keep && STATUS_OF[to] !== issue.status) patch.status = STATUS_OF[to];
   if (after.length !== before.length || after.some((id, i) => id !== before[i])) patch.labelIds = after;
   return Object.keys(patch).length ? patch : null;

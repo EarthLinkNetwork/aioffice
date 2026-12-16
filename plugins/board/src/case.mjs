@@ -7,7 +7,7 @@ import { DICT } from '../../office/src/i18n.mjs';
 import { Button, Link } from '../../office/src/controls.mjs';
 import { columnOf, findRejectLabel, safeColor } from './board-lib.mjs';
 import {
-  SECTIONS, headingTable, pickCase, chatItems, checkSay, hideJson, goPatch, goDone,
+  SECTIONS, headingTable, pickCase, chatItems, firstSay, shownBody, checkSay, goPatch, goDone, caseChoices, pickComment,
   FIRST_MESSAGES, startIndex, subtaskTree, enterSends, attachSplit, withAttachNote, splitIdeas,
   checkResult, childDonePatch, parentNote, mdBlocks, mdInline, hhmm, dayKey, dayLabel, firstUnread, fitHeight,
 } from './case-lib.mjs';
@@ -253,7 +253,7 @@ export function CasePage({ api, t, issueId, companyId, companyPrefix, agents, la
 
   const reject = useMemo(() => findRejectLabel(labels, REJECT_NAMES), [labels]);
   const kase = useMemo(() => (issue ? pickCase(issue, comments, TABLE) : null), [issue, comments]);
-  const chat = useMemo(() => chatItems(comments, myId), [comments, myId]);
+  const chat = useMemo(() => [...firstSay(issue, myId), ...chatItems(comments, myId)], [issue, comments, myId]);
   // サブタスクの一覧を読めるまでは案を出さない（同じ題の子を 2 つ作らない）
   const ideas = useMemo(() => (tree ? splitIdeas(kase?.split).filter(x => !tree.kids.some(k => String(k.issue.title).trim() === x)) : []), [kase, tree]);
   const agentName = id => (agents || []).find(a => String(a.id) === String(id))?.name || t('case_agent');
@@ -354,10 +354,11 @@ export function CasePage({ api, t, issueId, companyId, companyPrefix, agents, la
   // 5-6: 送っている間は「止める」で残りを送らない（送り終えた添付は課題に残る）
   function stop() { abortRef.current?.abort(); }
   // 推奨で進める: 持ち主の一言と未着手に戻す更新を 1 回で送る（別々に送ると担当が 2 回起きる）
-  async function go() {
+  // body: 担当が書いた選択肢を押した時は、選んだ名前の一言（pickComment）
+  async function go(body) {
     if (sending.current) return;
     sending.current = true; setBusy(true); setError(null);
-    try { if (!goDone(await api.patchIssue(issueId, goPatch(t('case_go_comment'))))) throw new Error('not moved'); await load(); }
+    try { if (!goDone(await api.patchIssue(issueId, goPatch(typeof body === 'string' ? body : t('case_go_comment'))))) throw new Error('not moved'); await load(); }
     catch { setError({ key: 'case_err_go' }); }
     finally { sending.current = false; setBusy(false); }
   }
@@ -394,7 +395,7 @@ export function CasePage({ api, t, issueId, companyId, companyPrefix, agents, la
     catch { setError({ key: 'case_err_result_parent' }); }
     finally { sending.current = false; setBusy(false); }
   }
-  async function copy(m) { if (await copyText(hideJson(m.body) || m.body)) { setCopied(m.id); setTimeout(() => setCopied(c => (c === m.id ? '' : c)), COPIED_MS); } }
+  async function copy(m) { if (await copyText(shownBody(m))) { setCopied(m.id); setTimeout(() => setCopied(c => (c === m.id ? '' : c)), COPIED_MS); } }
   function older() { const m = mid(); if (m) keepFrom.current = { h: m.scrollHeight, y: m.scrollTop }; setStartId(chat[Math.max(0, from - FIRST_MESSAGES)]?.id || null); }
   function flip(id) { setOpen(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; }); }
   // 2-5: 「読んでいる途中」と見なすのは、人が動かした時だけ（指・ホイール・キー・スクロールバー）。画面が動かした時は付いて行くのを止めない
@@ -436,7 +437,7 @@ export function CasePage({ api, t, issueId, companyId, companyPrefix, agents, la
     msgs.push(h('div', { key: m.id, className: `aioc-msg${m.who === 'me' ? ' aioc-msg-me' : ''}`, 'data-case-who': m.who },
       m.who === 'me' ? null : h('span', { className: 'aioc-who' }, m.who === 'agent' ? agentName(m.agentId) : t('case_person')),
       h('div', { className: `aioc-bub${cut ? ' aioc-cut' : ''}${cut && long ? ' aioc-long' : ''}`, 'data-case-bub': m.id, style: cut ? { maxHeight: `calc(${lines} * ${LINE_EM}em + 16px)` } : undefined },
-        h(Md, { text: hideJson(m.body) || m.body })),
+        h(Md, { text: shownBody(m) })),
       h('div', { className: 'aioc-ops' },
         h('span', { className: 'aioc-time', 'data-case-time': '1' }, hhmm(m.at)),
         long ? h('button', { type: 'button', className: 'aioc-xp', onClick: () => flip(m.id), 'data-case-more': m.id }, open.has(m.id) ? t('case_less') : t('case_more')) : null,
@@ -483,7 +484,9 @@ export function CasePage({ api, t, issueId, companyId, companyPrefix, agents, la
         kase.from === 'description' && issue.description ? h('div', { key: 'body', className: 'aioc-row' }, h('div', { className: 'aioc-k' }, t('case_body')), h('div', { className: 'aioc-v' }, issue.description)) : null)
       : h('div', null, h('p', { className: 'aiob-muted' }, t('case_no_shape')),
         issue.description ? h('div', { className: 'aioc-box' }, h('div', { className: 'aioc-row' }, h('div', { className: 'aioc-k' }, t('case_body')), h('div', { className: 'aioc-v' }, issue.description))) : null),
-    kase?.rec && col === 'review' ? h('div', { className: 'aioc-acts' }, h(Button, { kind: 'primary', busy, onClick: go, 'data-case-go': '1' }, t('case_go'))) : null,
+    kase && col === 'review' && (caseChoices(kase).picks.length || caseChoices(kase).go) ? h('div', { className: 'aioc-acts' },
+      ...caseChoices(kase).picks.map((o, n) => h(Button, { key: `opt${n}`, kind: o.recommended ? 'primary' : 'tab', busy, title: o.effect || undefined, onClick: () => go(pickComment(t('case_pick_comment'), o.label)), 'data-case-pick': String(n + 1) }, o.label)),
+      caseChoices(kase).go ? h(Button, { kind: 'primary', busy, onClick: () => go(), 'data-case-go': '1' }, t('case_go')) : null) : null,
     h('p', { className: 'aioc-note' }, t('case_note')));
 
   const TABS = ['talk', 'subs', 'body'];

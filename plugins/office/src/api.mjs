@@ -81,6 +81,9 @@ export function createApi(fetchFn = (...a) => fetch(...a)) {
     },
     labels: companyId => call('GET', `${co(companyId)}/labels`),
     createLabel: (companyId, name, color) => call('POST', `${co(companyId)}/labels`, { name, color }),
+    // 会社の課題を作る（秘書に話す・押した人の名義）。body は board の ask-lib の askPayload が作った物だけを渡す
+    // （題・本文・todo・担当・idempotencyKey・allowDuplicate。出どころ originKind は本体が決める）
+    createIssue: (companyId, body) => call('POST', `${co(companyId)}/issues`, body),
     // 課題の状態・ラベルを変える（札を列へ動かした時）。patch は board-lib の movePatch と、case-lib の goPatch・dropPatch が作った物だけを渡す
     patchIssue: (issueId, patch) => call('PATCH', `/api/issues/${encodeURIComponent(issueId)}`, patch),
     // 自分に割り当てた課題（回覧が人に回した物など・受信箱の「自分宛て」・設計 2.7）。本体の attention は承認を人ごとに絞らないので使わない

@@ -9,6 +9,10 @@ export const ROUTES = {
   'aioffice.secretary': { member: ['status'], agent: [], owner: ['tick'] },
   'aioffice.design': { member: ['request'], agent: [], owner: [] },
   'aioffice.relay': { member: [], agent: ['request'], owner: ['tick'] },
+  // 業務ルールの記録は持ち主だけが読み書きする（担当の鍵は本体の board の口で断られ、member には記録の中身を見せない）
+  'aioffice.rules': { member: [], agent: [], owner: ['store-get', 'store-set'] },
+  // 外の仕組みの質問の受け口（積む・状態を読む・畳む）は持ち主（送り元が持つ本体の鍵の人）だけ
+  'aioffice.question-intake': { member: [], agent: [], owner: ['post', 'status', 'close'] },
 };
 
 // 設定の ownerUserIds の形（instanceConfigSchema に足す）

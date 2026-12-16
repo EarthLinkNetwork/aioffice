@@ -1,0 +1,9 @@
+{
+  "name": "@aioffice/plugin-rules",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "AI Office business rules: keeps the approved record of the company's business rules (what a person approved, what the reconcile deployed, the lock and the quarantine) in plugin state, behind an owner-only read and a versioned write.",
+  "paperclipPlugin": { "manifest": "./dist/manifest.js", "worker": "./dist/worker.js" }
+}

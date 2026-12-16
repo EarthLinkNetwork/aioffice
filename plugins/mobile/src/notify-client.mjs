@@ -24,7 +24,18 @@ export const NOTIFY_API = {
   chatPending: () => ['GET', '/api/v1/plugin/chat/pending'],
   chatSent: messageId => ['POST', `/api/v1/plugin/chat/messages/${enc(messageId)}/sent`],
   putThreadStatus: (bindingId, threadId) => ['PUT', `/api/v1/plugin/bindings/${enc(bindingId)}/threads/${enc(threadId)}/status`],
+  // plugin から話を始める（今日の秘書など・同じ key は同じ threadId）
+  createThread: bindingId => ['POST', `/api/v1/plugin/bindings/${enc(bindingId)}/threads`],
   postReply: (bindingId, threadId) => ['POST', `/api/v1/plugin/bindings/${enc(bindingId)}/threads/${enc(threadId)}/replies`],
+  // 業務ルール（docs/design/2026-11-29-mobile-rules-relay.md）: 会社ごとの写し・ルールごとの履歴・アプリが頼んだ書き込みの受け取りと結果
+  putRules: companyId => ['PUT', `/api/v1/plugin/companies/${enc(companyId)}/rules`],
+  putRuleHistory: companyId => ['PUT', `/api/v1/plugin/companies/${enc(companyId)}/rules/history`],
+  pendingRuleRequests: () => ['GET', '/api/v1/plugin/rule-requests?status=pending'],
+  reportRuleRequest: requestId => ['POST', `/api/v1/plugin/rule-requests/${enc(requestId)}/result`],
+  // タスクボード（board-sync.mjs・通知 API の mobile-board）: 結びつけごとの課題の写し（上書き）・アプリが頼んだ状態の変更の受け取りと結果
+  putIssues: bindingId => ['PUT', `/api/v1/plugin/bindings/${enc(bindingId)}/issues`],
+  listIssueMoves: () => ['GET', '/api/v1/plugin/issue-moves?status=pending'],
+  reportIssueMove: moveId => ['POST', `/api/v1/plugin/issue-moves/${enc(moveId)}/result`],
 };
 
 export class NotifyError extends Error {
@@ -66,6 +77,17 @@ export function createNotifyClient({ baseUrl, getKey, fetch = globalThis.fetch, 
     chatPending: async () => { const r = await call('chatPending', []); return Array.isArray(r?.messages) ? r.messages : []; },
     chatSent: (messageId, { issueId, commentId }) => call('chatSent', [messageId], { issueId, ...(commentId ? { commentId } : {}) }),
     putThreadStatus: (bindingId, threadId, { status, handedTo }) => call('putThreadStatus', [bindingId, threadId], { status, ...(handedTo ? { handedTo } : {}) }),
+    // 話を始める: 201 { threadId, created: true }・同じ key の 2 回目は 200 { threadId, created: false }・agentId が担当の一覧に無ければ 404
+    createThread: (bindingId, { agentId, title, key }) => call('createThread', [bindingId], { agentId, title, key }),
     postReply: (bindingId, threadId, { commentId, text, role }) => call('postReply', [bindingId, threadId], { commentId, text, role }),
+    // 業務ルール: 写し（{ items, agents, sources, kinds }）・履歴（{ type, id, versions }・id は path に載せず body に入れる）・書き込み
+    putRules: (companyId, { items, agents, sources, kinds }) => call('putRules', [companyId], { items, agents, sources, kinds }),
+    putRuleHistory: (companyId, { type, id, versions }) => call('putRuleHistory', [companyId], { type, id, versions }),
+    pendingRuleRequests: async () => { const r = await call('pendingRuleRequests', []); return Array.isArray(r?.requests) ? r.requests : []; },
+    reportRuleRequest: (requestId, { ok, reason }) => call('reportRuleRequest', [requestId], { ok: !!ok, ...(reason ? { reason: String(reason).slice(0, 200) } : {}) }),
+    // タスクボード: 写し（{ issues }・列まで plugin が決めた形）・未反映の状態の変更（{ id, bindingId, issueId, to, requestedAt }）・結果
+    putIssues: (bindingId, { issues }) => call('putIssues', [bindingId], { issues }),
+    listIssueMoves: async () => { const r = await call('listIssueMoves', []); return Array.isArray(r?.moves) ? r.moves : []; },
+    reportIssueMove: (moveId, { ok, reason }) => call('reportIssueMove', [moveId], { ok: !!ok, ...(reason ? { reason: String(reason).slice(0, 200) } : {}) }),
   };
 }

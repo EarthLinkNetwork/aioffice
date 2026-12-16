@@ -361,7 +361,7 @@ export function createLauncher({ roleWriter = null, relayMailKeep = 5000, dataDi
     return changed;
   }
   // plugin の会社ごとの設定をそろえる（変わった時だけ書く）: 全部の plugin に持ち主の ownerUserIds（設計 2.2b・2.7）、relay に人と承認の列（2.5）
-  const OWNER_PLUGINS = ['aioffice.library', 'aioffice.notify', 'aioffice.secretary', 'aioffice.design', 'aioffice.relay'];
+  const OWNER_PLUGINS = ['aioffice.library', 'aioffice.notify', 'aioffice.secretary', 'aioffice.design', 'aioffice.relay', 'aioffice.rules', 'aioffice.question-intake'];
   // 会社ごとに、持ち主を書き終えた時の「入れ終わった plugin の組」。組が変わったら（後から plugin が入り終えた）書き直す。
   // 入れ始めていない plugin を数えずに「書き終えた」と覚えると、後から入った plugin に持ち主が書かれない（2026-11-24 e2e の notify の owner_only）
   const syncedCompanies = new Map();

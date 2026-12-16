@@ -20,6 +20,35 @@ for (const lang of ['ja', 'en']) {
     for (const w of WORDS) assert.ok(ANY_CASE.has(w) ? !t.toLowerCase().includes(w.toLowerCase()) : !t.includes(w), w);
   });
 }
+// 仕様 2026-12-04「問いを出す前の判定」5 節: 判断の形に見出し「選択肢」と、出す前の 4 問を入れる（画面・カードが読む語と同じにする）
+test('見出し「選択肢」と出す前の 4 問が本文（英日）にあり、押した時の一言の形が画面と同じ', () => {
+  const ja = caseText('ja'), en = caseText('en');
+  assert.ok(ja.includes(`\`## ${DICT.ja.case_h_options}\``) && en.includes(`\`## ${DICT.en.case_h_options}\``));
+  for (const w of ['出す前に 4 つを自分で確かめる', 'このコメントだけを受け取ったとして', '判断に要る事実', '挙げた答えが全部「選択肢」にあるか', '自分が調べれば分かる事を聞いていないか', '「バグですか」「直しますか」だけの問いは出さない']) assert.ok(ja.includes(w), w);
+  for (const w of ['Check four things yourself', 'received only this comment', 'every fact needed to decide', 'also under "Options"', 'something you could find out yourself', '"Is this a bug?" or "Shall I fix it?"']) assert.ok(en.includes(w), w);
+  assert.ok(ja.includes(DICT.ja.case_pick_comment.replace('{label}', '<選択肢の名前>')));
+  assert.ok(en.includes(DICT.en.case_pick_comment.replace('{label}', '<option name>')));
+});
+
+// 範囲 docs/review/2026-12-04-writer-format-scope.md 保証 A1〜A6: カードの書き方の型（要約 2 行・送る物の見出しの行・根拠と経緯・内部の事情・問いの 1 文・選択肢・3 種類の失敗）
+test('カードの書き方の型が本文（英日）にあり、要約を 2〜4 行と書く古い決まりが残っていない', () => {
+  const ja = caseText('ja'), en = caseText('en');
+  for (const w of ['## カードの書き方の型', '要約は 2 行まで', '「宛先:」「件名:」「本文:」', '`to`・`subject`・`replyBody`', '「根拠:」', '「経緯:」', '内部の事情は書かない', '問いの文は 1 文で、何を答えればよいかが分かる形', '「ある／ない／不明」で聞くなら、選択肢も 3 つともにする', '推奨 1 つだけのカードにしない', '3 つの失敗に当たらないかを名指しで確かめる', '選択肢が問いに合っていない・足りない', '問いの文だけでは意味が分からない', '多すぎる（要約が 2 行を超える', '1 文に 1 つの事']) assert.ok(ja.includes(w), w);
+  for (const w of ['## The shape of a card', 'at most 2 lines', '"To:", "Subject:" and "Body:"', '`to`, `subject` and `replyBody`', '"Evidence:"', '"History:"', 'Leave out internal matters', 'one sentence that says what to answer', 'offer all three', 'only choice is the recommendation', 'check by name for the three failures', 'do not fit the question', 'cannot be understood from its own sentence', 'Too much (the summary is longer than 2 lines', 'One point per sentence']) assert.ok(en.includes(w), w);
+  assert.ok(!/2〜4 行/.test(ja) && !/2–4 lines/.test(en), '要約を 2〜4 行で書く古い決まりは消した');
+  assert.ok(!ja.includes('ほかの手を summary に並べる') && !en.includes('lists the others in summary'), 'ほかの手を summary に並べない');
+  assert.ok(ja.indexOf('## カードの書き方の型') < ja.indexOf(CASE_MARK.end) && en.indexOf('## The shape of a card') < en.indexOf(CASE_MARK.end), '型は目印の中（配りで入る）');
+});
+
+// 外への送信・お金・手続きは証拠を書くまで done にしない・送れない相手への返信は持ち主が送る操作の形（やった／あとで／やらない）で出す。相手の名前は書かない
+test('送った証拠と blocked・「承認を出した」と「送った」を分ける・送れない相手への返信の文が本文（英日）にあり、相手の名前が無い', () => {
+  const ja = caseText('ja'), en = caseText('en');
+  for (const w of ['あなたの資格で送れない相手', '持ち主が自分で送る操作としてこの形で出す', '送信の承認にしない', 'やった証拠（送った物の id・送信済みの画面・受付番号）を課題に書くまで done にしない', 'blocked のままにして「送れていない」と知らせる', '「承認を出した」と「送った」を分けて書く']) assert.ok(ja.includes(w), w);
+  for (const w of ['cannot send to with your own credentials', 'something the owner sends themselves', 'do not make it a send approval', 'do not mark the task done until you have written proof on the task', 'keep the task blocked and report "not sent"', 'keep "approval requested" and "sent" apart']) assert.ok(en.includes(w), w);
+  for (const w of ['メルカリ', 'mercari', 'Zenn', 'Qiita', 'note.com', 'Facebook']) assert.ok(!ja.toLowerCase().includes(w.toLowerCase()) && !en.toLowerCase().includes(w.toLowerCase()), `相手の名前を書かない: ${w}`);
+  assert.ok(ja.indexOf('送信の承認にしない') < ja.indexOf(CASE_MARK.end) && en.indexOf('do not make it a send approval') < en.indexOf(CASE_MARK.end), '目印の中（配りで入る）');
+});
+
 test('ja: 本文に名詞の「件」が無い', () => {
   assert.ok(!caseText('ja').replace(/件名|件数|条件|要件/g, '').includes('件'));
 });

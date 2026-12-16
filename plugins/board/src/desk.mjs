@@ -1,13 +1,16 @@
-// 秘書の画面（タスクボードの「秘書」の表示）。上に「いま決めてほしい件」を件カードで、下に「進めている件」を 1 行ずつ出す。
+// 秘書の画面（タスクボードの「秘書」の表示）。いちばん上に入力欄「秘書に話す」、その下に「いま決めてほしい件」を件カードで、下に「進めている件」を 1 行ずつ出す。
 // 設計: docs/design/2026-11-24-secretary-conversation-kanban.md §4.1・§4.2。モック: docs/mocks/secretary-board.html の「秘書」
 // 件カードは 件の名前 → 概要 → 決めてほしい事 → 私なら → なぜなら → ボタン。どの件も課題で、札を押すと件のページ（担当との会話）が開く
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react';
 import { DICT } from '../../office/src/i18n.mjs';
 import { Button, Link } from '../../office/src/controls.mjs';
-import { headingTable, pickCase, excerptOf, proposalsOf, doComment, deskSplit, laterAfter, DESK_STEP, goPatch, goDone, isOpenAsk, canDrop, dropPatch, dropDone } from './case-lib.mjs';
+import { AskBox, TalksSection, ASK_CSS } from './ask.mjs';
+import { askGate, isTalk, talkRows, settleDesk, makeReads } from './ask-lib.mjs';
+import { headingTable, pickCase, excerptOf, proposalsOf, doComment, deskSplit, laterAfter, DESK_STEP, goPatch, goDone, isOpenAsk, canDrop, dropPatch, dropDone, caseChoices, pickComment } from './case-lib.mjs';
 
 const TABLE = headingTable(DICT);
 const LATER_KEY = 'aioffice.board.later';
+const DESK_WAIT_MS = 3000;
 const CARD_ROWS = ['summary', 'ask', 'rec', 'why'];
 const readLater = () => { try { return laterAfter(JSON.parse(globalThis.localStorage?.getItem(LATER_KEY) || '{}')); } catch { return {}; } };
 const writeLater = v => { try { globalThis.localStorage?.setItem(LATER_KEY, JSON.stringify(v)); } catch { /* 覚えられなくても動く */ } };
@@ -26,10 +29,25 @@ export const DESK_CSS = `
 .aiod-prop-e { font-size: 12.5px; overflow-wrap: anywhere; }
 .aiod-line { display: flex; gap: 10px; align-items: baseline; padding: 7px 0; border-top: 1px solid var(--aio-line); max-width: 780px; }
 .aiod-line:first-of-type { border-top: 0; }
-`;
+` + ASK_CSS;
 
-export function DeskView({ api, t, rows, agents, hrefOf, openCase, onChanged }) {
+// secretary: usePluginData('secretary') の答え（{ data: { state, id, name }, loading, error }）。companyId: 話を作る会社
+// listLoading: 課題の一覧をまだ読んでいない（読み込み中の間も入力欄だけは上に出す）
+export function DeskView({ api, t, rows, agents, hrefOf, openCase, onChanged, secretary, companyId, listLoading = false }) {
   const [later, setLater] = useState(readLater);
+  // 開いている本人の id（話の欄・振り分けに使う）。undefined = 読み中、'' = 読めなかった（振り分けず今までどおり）
+  const [myId, setMyId] = useState(undefined);
+  useEffect(() => { let on = true; api.me().then(s => { if (on) setMyId(String(s?.user?.id || '')); }, () => { if (on) setMyId(''); }); return () => { on = false; }; }, [api]);
+  const gate = askGate(secretary);
+  // 振り分けの材料がそろうまで、決めてほしい物を出さない（出してから動かない）。ただし待つのは DESK_WAIT_MS まで。
+  // 過ぎたら振り分けずに出す（worker や session の返事が遅い時に、決めてほしい件を隠さない）。一度出した会社では、読み直しの間も消さない
+  const settled = myId !== undefined && !secretary?.loading;
+  const [waited, setWaited] = useState(null);
+  useEffect(() => { const id = setTimeout(() => setWaited(companyId), DESK_WAIT_MS); return () => clearTimeout(id); }, [companyId]);
+  const seen = useRef(null);
+  if (settled) seen.current = companyId;
+  const ready = settled || waited === companyId || seen.current === companyId;
+  const tctx = useMemo(() => ({ secretaryId: secretary?.data?.id || '', myUserId: myId || '' }), [secretary?.data?.id, myId]);
   const [shown, setShown] = useState(DESK_STEP);
   const [cases, setCases] = useState({});   // 課題の id → { kase（件の中身・無ければ null）, at（読んだ時の課題の更新時刻） }
   const [busyId, setBusyId] = useState(null);
@@ -37,13 +55,19 @@ export function DeskView({ api, t, rows, agents, hrefOf, openCase, onChanged }) 
   const [dropId, setDropId] = useState(null); // 「取り下げる」を 1 回押した件（もう 1 回押すと取り下げる）
   const [dropErr, setDropErr] = useState(null);
   const gone = useRef(new Set()); // 取り下げが通った件（一覧の読み直しが効かなかった時に、同じ件をもう一度取り下げさせない）
-  const reading = useRef(new Set());
-  const split = useMemo(() => deskSplit(rows, later), [rows, later]);
+  const reads = useRef(null); if (!reads.current) reads.current = makeReads();
+  const [again, setAgain] = useState(0); // 読んでいる間に更新された課題を読み直す合図
+  const base = useMemo(() => deskSplit(rows, later), [rows, later]);
+  // 秘書との普通の話（件の形・提案の無い返事）は、決めてほしい物からも進めている物からも外し、話の欄にだけ出す
+  const split = useMemo(() => settleDesk(base, tctx, cases), [base, tctx, cases]);
+  const talks = useMemo(() => talkRows(rows, tctx), [rows, tctx]);
   const visible = split.decide.slice(0, shown);
   // 「止まっている」の件のうち、担当が件の形で書いた物（持ち主の番）だけを足す
   const heldShown = split.held.filter(r => cases[r.id]?.open);
-  const heldReading = split.held.some(r => !cases[r.id]);
-  const toRead = [...visible, ...split.held];
+  const heldReading = split.reading || split.held.some(r => !cases[r.id]);
+  // 話の確認待ちは、件の形があるかを見分けるために、決めてほしい物に出す前にコメントを読む
+  const talkReview = base.decide.filter(r => isTalk(r.issue, tctx));
+  const toRead = [...new Map([...visible, ...split.held, ...talkReview].map(r => [r.id, r])).values()];
   const agentName = id => (agents || []).find(a => String(a.id) === String(id))?.name || t('board_no_agent');
 
   // 見えている件だけ、コメントを読んで件の中身を取り出す。課題が更新されたら読み直す。
@@ -53,13 +77,12 @@ export function DeskView({ api, t, rows, agents, hrefOf, openCase, onChanged }) 
   useEffect(() => {
     for (const r of toRead) {
       const at = String(r.issue.updatedAt || '');
-      if (cases[r.id]?.at === at || reading.current.has(r.id)) continue;
-      reading.current.add(r.id);
-      const put = (cs, okAt, failed = false) => { reading.current.delete(r.id); if (mounted.current) setCases(m => ({ ...m, [r.id]: (k => ({ kase: k, open: isOpenAsk(k, cs), props: proposalsOf(r.issue, cs), text: excerptOf(r.issue, cs), at: okAt, failed }))(pickCase(r.issue, cs, TABLE)) })); };
+      if (!reads.current.start(r.id, at, cases[r.id]?.at)) continue;
+      const put = (cs, okAt, failed = false) => { const missed = reads.current.end(r.id); if (!mounted.current) return; if (missed) setAgain(n => n + 1); setCases(m => ({ ...m, [r.id]: (k => ({ kase: k, open: isOpenAsk(k, cs), props: proposalsOf(r.issue, cs), text: excerptOf(r.issue, cs), at: okAt, failed }))(pickCase(r.issue, cs, TABLE)) })); };
       // 読めなかった時は本文だけで出し、次に一覧が変わった時にまた読む（at を覚えない）
       api.comments(r.id).then(cs => put(Array.isArray(cs) ? cs : cs?.items || [], at), () => put([], null, true));
     }
-  }, [api, toRead.map(r => `${r.id}@${r.issue.updatedAt}`).join('|')]);
+  }, [api, again, toRead.map(r => `${r.id}@${r.issue.updatedAt}`).join('|')]);
 
   const snooze = id => { setDropId(null); const v = laterAfter(later, id); setLater(v); writeLater(v); };
   const unsnooze = () => { setLater({}); writeLater({}); };
@@ -106,7 +129,9 @@ export function DeskView({ api, t, rows, agents, hrefOf, openCase, onChanged }) 
       errId === r.id ? h('p', { className: 'aiob-err', role: 'alert' }, t('case_err_go')) : null,
       dropErr === r.id ? h('p', { className: 'aiob-err', role: 'alert' }, t('desk_err_drop')) : null,
       h('div', { className: 'aiod-acts' },
-        kase?.rec ? h(Button, { kind: 'primary', busy: busyId === r.id, disabled: !!busyId, onClick: () => go(r), 'data-desk-go': r.id }, t('case_go')) : null,
+        // 担当が節「選択肢」に書いた選択肢があれば、それを押せるようにする（押すと、選んだ名前の一言つきで担当に戻す）。「推奨で進める」は caseChoices の決まりで出す
+        ...(kase ? caseChoices(kase).picks.map((o, n) => h(Button, { key: `opt${n}`, kind: o.recommended ? 'primary' : 'tab', busy: busyId === `${r.id}:o${n + 1}`, disabled: !!busyId, title: o.effect || undefined, onClick: () => go(r, pickComment(t('case_pick_comment'), o.label), `${r.id}:o${n + 1}`), 'data-desk-pick': `${r.id}:${n + 1}` }, o.label)) : []),
+        kase && caseChoices(kase).go ? h(Button, { kind: 'primary', busy: busyId === r.id, disabled: !!busyId, onClick: () => go(r), 'data-desk-go': r.id }, t('case_go')) : null,
         h(Link, { kind: kase?.rec ? 'link' : 'button', href: hrefOf(r.issue), onClick: openCase(r.id), 'data-desk-open': r.id }, t('desk_open')),
         h(Button, { kind: 'linkish', onClick: () => snooze(r.id), 'data-desk-later': r.id }, t('desk_later')),
         // 取り下げは 2 回押す（1 回の押し間違いで件を消さない）。2 回目のボタンは 1 回目と別の位置に出す（ダブルクリックで通さない）
@@ -116,8 +141,14 @@ export function DeskView({ api, t, rows, agents, hrefOf, openCase, onChanged }) 
           : h(Button, { kind: 'linkish', disabled: !!busyId, onClick: () => { setDropId(r.id); setDropErr(null); }, 'data-desk-drop': r.id }, t('desk_drop'))));
   };
 
+  // 入力欄「秘書に話す」は画面のいちばん上（「いま決めてほしいタスク」より前）。読み込み中も同じ場所に出し続け、
+  // 読み終わっても作り直さない（根の div と最初の子の位置が変わらないので、入力中の文や focus が消えない）
+  const askBox = h(AskBox, { api, t, companyId, gate, onReload: () => onChanged?.(), onOpen: id => openCase(id)() });
+  // 開いている本人・秘書の状態・一覧を読んでいる間（本人・秘書は長くて DESK_WAIT_MS）は、一覧を出さずに読み込み中と出す（一度出した物が話の欄へ動かない）
+  if (!ready || listLoading) return h('div', { 'data-board-desk': 'loading' }, askBox, h('p', { className: 'aiob-muted' }, t('loading')));
   const nDecide = split.decide.length + heldShown.length;
   return h('div', { 'data-board-desk': String(nDecide), 'data-desk-reading': heldReading ? '1' : '0' },
+    askBox,
     h('div', { className: 'aiod-h' }, t('desk_decide'), ' ', nDecide),
     nDecide ? [...visible, ...heldShown].map(card) : h('p', { className: 'aiob-muted' }, t(heldReading ? 'loading' : 'desk_none')),
     split.decide.length > shown ? h(Button, { kind: 'linkish', onClick: () => setShown(n => n + DESK_STEP) }, t('board_more'), split.decide.length - shown) : null,
@@ -126,5 +157,7 @@ export function DeskView({ api, t, rows, agents, hrefOf, openCase, onChanged }) 
     split.going.length ? split.going.slice(0, 30).map(r => h('div', { key: r.id, className: 'aiod-line', 'data-desk-going': r.id },
       h(Link, { className: 'aiob-title', href: hrefOf(r.issue), onClick: openCase(r.id) }, r.issue.title),
       h('span', { className: 'aiob-muted' }, r.agentId ? agentName(r.agentId) : t('board_no_agent'))))
-      : h('p', { className: 'aiob-muted' }, t('desk_going_none')));
+      : h('p', { className: 'aiob-muted' }, t('desk_going_none')),
+    // 秘書との話（入力欄は上へ移した・2026-12-16 の決め）
+    h(TalksSection, { api, t, rows: talks, pending: !settled && !talks.length, unknownMe: !myId, unknownSec: !tctx.secretaryId, hrefOf, openCase, onChanged }));
 }

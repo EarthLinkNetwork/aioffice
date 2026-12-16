@@ -353,9 +353,9 @@ test('lint: 待ちの表の SQL は全部、会社で絞る・SELECT に更新�
   for (const q of calls.filter(x => /^SELECT/.test(x))) assert.ok(!/\b(insert|update|delete)\b/i.test(q), q);
 });
 
-test('manifest 0.4.0: 口は board・会社は query・capability と設定の欄は増えない・migration 006 の hash が lock と同じ', () => {
-  assert.equal(manifest.version, '0.4.0');
-  assert.equal(JSON.parse(fs.readFileSync(new URL('../plugins/notify/package.json', import.meta.url), 'utf8')).version, '0.4.0');
+test('manifest（0.4.0 でメールの口・0.4.1 は口も capability も増えない）: 口は board・会社は query・capability と設定の欄は増えない・migration 006 の hash が lock と同じ', () => {
+  assert.equal(manifest.version, '0.4.1');
+  assert.equal(JSON.parse(fs.readFileSync(new URL('../plugins/notify/package.json', import.meta.url), 'utf8')).version, '0.4.1');
   for (const [k, method, p] of [['mail', 'GET', '/mail'], ['mail-preview', 'GET', '/mail/preview'], ['mail-pending', 'GET', '/mail/pending'], ['mail-result', 'POST', '/mail/result']]) {
     const r = manifest.apiRoutes.find(x => x.routeKey === k); assert.ok(r, k); assert.equal(r.method, method); assert.equal(r.path, p); assert.equal(r.auth, 'board'); assert.deepEqual(r.companyResolution, { from: 'query', key: 'companyId' });
   }

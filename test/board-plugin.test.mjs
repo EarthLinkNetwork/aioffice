@@ -43,7 +43,8 @@ test('動かす: 列ごとの変更。差し戻しへは todo ＋ ラベル、�
   assert.equal(movePatch(issue('a', 'todo'), 'nowhere', opts), null);
   assert.equal(movePatch(issue('a', 'in_review'), 'back', { now: NOW }), null, '差し戻しのラベルが無い時は送らない');
   assert.deepEqual(movePatch(issue('a', 'backlog'), 'back', opts), { labelIds: [R] }, 'backlog は backlog のまま差し戻しへ');
-  assert.deepEqual(movePatch(issue('a', 'backlog', { labelIds: [R] }), 'todo', opts), { labelIds: [] }, 'backlog を黙って todo に変えない');
+  assert.deepEqual(movePatch(issue('a', 'backlog', { labelIds: [R], assigneeAgentId: 'ag' }), 'todo', opts), { labelIds: [] }, '担当の居る backlog は backlog のまま');
+  assert.deepEqual(movePatch(issue('a', 'backlog', { labelIds: [R] }), 'todo', opts), { status: 'todo', labelIds: [] }, '担当の居ない backlog（置き場）を未着手へ動かすと todo にする（アプリから消えない）');
   assert.deepEqual(movePatch(issue('a', 'backlog'), 'doing', opts), { status: 'in_progress' });
 });
 

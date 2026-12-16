@@ -21,5 +21,9 @@
 !plugins/library
 !plugins/secretary
 !plugins/relay
+!plugins/rules
+!plugins/question-intake
+# 秘書が取り込む board の部品の file だけ（board の plugin は image に入れない）
+!plugins/board/src/case-lib.mjs
 plugins/*/dist
 plugins/*/node_modules

@@ -10,7 +10,7 @@ const route = (routeKey, method, path) => ({ routeKey, method, path, auth: 'boar
 export default {
   id: 'aioffice.notify',
   apiVersion: 1,
-  version: '0.4.0',
+  version: '0.4.1',
   displayName: 'AI Office notices',
   description: 'Keeps one list of what is waiting for the owner (approvals, decisions, failed runs, stuck tasks) and a morning and evening summary. Sends them to the owner\'s Slack or mail only after the owner turns it on.',
   author: 'AI Office',

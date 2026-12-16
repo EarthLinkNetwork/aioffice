@@ -51,7 +51,7 @@ export function Sec({ title, children, variant }: { title?: string; children: Re
   const c = useColors();
   const border = variant === 'rec' ? c.accent + '73' : variant === 'warn' ? c.sns + '80' : c.line;
   return (
-    <View style={{ backgroundColor: c.card, borderWidth: 1, borderColor: border, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 10, gap: 6 }}>
+    <View style={{ backgroundColor: c.card, borderWidth: 1, borderColor: border, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 12, gap: 8 }}>
       {title ? <T weight="bold" style={{ fontSize: 11.5, letterSpacing: 0.7, color: c.sub }}>{title}</T> : null}
       {children}
     </View>
@@ -95,12 +95,13 @@ export function TabBar({ tabs, current, onPress }: { tabs: { id: string; icon: s
 }
 
 // 選択肢（mock の .opt: 左寄せ・名前と小さい説明・選ぶと枠が accent）
-export function Opt({ label, note, selected, onPress, disabled }: { label: string; note?: string; selected: boolean; onPress: () => void; disabled?: boolean }) {
+// emphasis: 推奨の選択肢（太い accent の枠・薄い accent の地・太字で目立たせる）
+export function Opt({ label, note, selected, onPress, disabled, emphasis }: { label: string; note?: string; selected: boolean; onPress: () => void; disabled?: boolean; emphasis?: boolean }) {
   const c = useColors();
   return (
     <Pressable onPress={onPress} disabled={disabled} accessibilityRole="radio" accessibilityState={{ checked: selected, disabled }}
-      style={({ pressed }) => ({ borderWidth: selected ? 2 : 1, borderColor: selected ? c.accent : c.line, backgroundColor: c.card, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, gap: 1, opacity: disabled ? 0.45 : pressed ? 0.6 : 1 })}>
-      <T>{label}</T>
+      style={({ pressed }) => ({ borderWidth: selected || emphasis ? 2 : 1, borderColor: selected || emphasis ? c.accent : c.line, backgroundColor: emphasis ? c.accent + '1a' : c.card, borderRadius: 12, paddingHorizontal: 12, paddingVertical: emphasis ? 12 : 9, gap: 1, opacity: disabled ? 0.45 : pressed ? 0.6 : 1 })}>
+      <T weight={emphasis ? 'bold' : undefined}>{label}</T>
       {note ? <T style={{ color: c.sub, fontSize: 11.5 }}>{note}</T> : null}
     </Pressable>
   );

@@ -1,6 +1,9 @@
 // 承認を card の型（v1）にする（通信しない・test は ops/test/mobile-plugin.test.mjs）。
 // card: { v, id, kind, risk, title, summary, recommendation, options[], deadline, sections[], links[], createdAt, requestedBy }
 // risk: internal | external-send | money | irreversible。payload.risk があればそれ、無ければ送る本文・宛先の項目（sendKeys）があれば external-send。
+import { sectionsBeside } from './brief.mjs';
+import { caseChoices } from '../../board/src/case-lib.mjs';
+
 export const RISKS = ['internal', 'external-send', 'money', 'irreversible'];
 export const DEFAULT_SEND_KEYS = ['replyBody', 'body', 'to', 'targetUrl', 'channel'];
 const str = (v, n = 4000) => (typeof v === 'string' ? v : v == null ? '' : typeof v === 'number' || typeof v === 'boolean' ? String(v) : '').slice(0, n);
@@ -10,6 +13,7 @@ export const AMOUNT_RE = /[$¥€£]\s?\d|\d[\d,.]*\s?(USD|JPY|EUR|ドル|米ド
 export const MONEY_WORD_RE = /費用|課金|請求|支払|購入|料金|cost|price|billing|purchase|payment/i;
 const moneyIn = (heads, bodies) => heads.some(x => AMOUNT_RE.test(str(x, 20000)) || MONEY_WORD_RE.test(str(x, 2000))) || bodies.some(x => AMOUNT_RE.test(str(x, 20000)));
 const COMMON = new Set(['title', 'summary', 'recommendation', 'options', 'deadline', 'risk']);
+const ACTION_DESC_MAX = 80; // 選択肢の説明（選ぶとどうなるかの一行）の長さ（アプリとの約束）
 
 export function riskOf(payload, sendKeys = DEFAULT_SEND_KEYS) {
   if (RISKS.includes(payload?.risk)) return payload.risk;
@@ -30,9 +34,12 @@ export function approvalToCard(a, { sendKeys = DEFAULT_SEND_KEYS } = {}) {
   }
   const links = Object.entries(p).filter(([, v]) => typeof v === 'string' && /^https?:\/\//.test(v)).map(([k, v]) => ({ label: k, url: v }));
   const options = Array.isArray(p.options) ? p.options.map(o => (typeof o === 'string' ? { id: o, label: o } : { id: str(o?.id ?? o?.value ?? o?.label, 80), label: str(o?.label ?? o?.id, 120) })).filter(o => o.id) : [];
+  // 要約が 2000 字を超える時だけ、1 行にしてから 2000 字で切り、切った時は末尾に「…」を付ける（アプリが「送る本文が切れています」と出す印・interaction と同じ切り方）。
+  // 前は「…」なしで切っていたので、要約の中の送る本文が切れても警告が出なかった（PR #325 のレビュー P2）。2000 字までの要約は前のまま（改行を残す・判定とカードの版を変えない・レビュー P3）
+  const rawSummary = str(p.summary, 20000);
   return {
     v: 1, id: a.id, kind: 'approval', risk,
-    title: str(p.title, 200) || str(a.type, 80), summary: str(p.summary, 2000), recommendation: str(p.recommendation, 1000),
+    title: str(p.title, 200) || str(a.type, 80), summary: rawSummary.length <= 2000 ? rawSummary : clip(oneLine(rawSummary), 2000), recommendation: str(p.recommendation, 1000),
     options, deadline: str(p.deadline, 40) || null, sections, links,
     createdAt: a.createdAt || null, requestedBy: a.requestedByAgentId ? { agentId: a.requestedByAgentId } : a.requestedByUserId ? { userId: a.requestedByUserId } : null,
     actions: [{ id: 'approve', label: 'Approve' }, { id: 'reject', label: 'Reject', needsNote: true }],
@@ -54,20 +61,21 @@ export function decisionToCard(d) {
     v: 1, id: d.id, kind: 'decision', risk: RISKS.includes(m.risk) ? m.risk : moneyIn([d.title, opts.map(o => o.label).join(' ')], [d.body]) ? 'money' : 'internal',
     title: str(d.title, 200), summary: '', recommendation: str(m.recommendation, 1000),
     options: opts.map(o => ({ id: str(o.id, 120), label: str(o.label, 200), style: ['primary', 'default', 'destructive'].includes(o.style) ? o.style : 'default' })).filter(o => o.id),
-    inputs: inputs.map(i => ({ id: str(i.id, 120), label: str(i.label, 200), required: !!i.required, maxLength: Number.isFinite(i.maxLength) ? i.maxLength : 20000 })).filter(i => i.id),
+    inputs: inputs.map(i => ({ id: str(i.id, 120), label: str(i.label, 200), required: !!i.required, maxLength: Number.isFinite(i.maxLength) ? i.maxLength : 20000, ...(str(i.placeholder).trim() ? { placeholder: str(i.placeholder, 200) } : {}) })).filter(i => i.id),
     deadline: d.expiresAt || null,
     sections: str(d.body).trim() ? [{ kind: 'body', label: 'Details', text: str(d.body, 20000) }] : [],
     links: [], createdAt: d.createdAt || null,
     requestedBy: d.originAgentId ? { agentId: d.originAgentId } : null,
     origin: d.originIssueId ? { issueId: d.originIssueId } : null,
-    actions: opts.map(o => ({ id: str(o.id, 120), label: str(o.label, 200) })).filter(a => a.id),
+    // 選ぶとどうなるかの一行（判断の選択肢の description・アプリはボタンの下に出す。card-judge の q が「あとで」の時刻を読む）
+    actions: opts.map(o => ({ id: str(o.id, 120), label: str(o.label, 200), ...(str(o.description).trim() ? { description: clipDesc(o.description) } : {}) })).filter(a => a.id),
   };
 }
 
 // 課題ごとの判断カード（issue-thread interactions）を card の型（v1）にする。
 // 確認（request_confirmation）は SDK の respondInteraction（accept / reject）で答える。
 // 質問（ask_user_questions）は、問いが 1 つで 1 つを選ぶ形だけを card にし、答えは押した本人の会社ごとの key で本体の respond の口に渡す
-// （SDK に答えの中身を渡す口が無いため・回覧の設計 docs/design/2026-11-21-office-relay.md 2.1-3・3 節 P3）。問いが 2 つ以上・複数を選ぶ形は web で答える。
+// （SDK に答えの中身を渡す口が無いため・回覧の設計 docs/design/2026-11-21-office-relay.md 2.1-3・3 節 P3）。問いが 2 つ以上・複数を選ぶ形は連問の card（questionsToCard）にする。
 export const INTERACTION_KINDS = ['request_confirmation', 'ask_user_questions'];
 export const QUESTION_OTHER = 'otherText'; // 自由に書く選択肢の入力欄の id
 export function questionOf(i) {
@@ -78,7 +86,7 @@ export function questionOf(i) {
   return q;
 }
 export function interactionToCard(i) {
-  if (i?.kind === 'ask_user_questions') return questionToCard(i);
+  if (i?.kind === 'ask_user_questions') return questionToCard(i) || questionsToCard(i);
   const p = i.payload && typeof i.payload === 'object' ? i.payload : {};
   const title = str(i.title, 200) || str(p.prompt, 200);
   const details = str(p.detailsMarkdown, 20000);
@@ -100,6 +108,19 @@ export function interactionToCard(i) {
   };
 }
 
+const RECOMMENDED_RE = /\s*[（(](?:推奨|recommended)[）)]\s*$/i;
+// 自由に書く選択肢の入力欄の見出しと placeholder。ラベルの終わりの括弧（「期限を延ばす（新しい期限を YYYY-MM-DD HH:MM で書く）」）を「何を書くか」として読み、
+// 「<選択肢>を選ぶ時だけ: <何を書くか>」の見出しにする（選択肢の文をそのまま見出しにすると、何を聞いているのか分からない）。
+// 括弧が無ければ説明（description）、それも無ければ「答えの文を書く」。選択肢がそれだけの時（only）は「文で答えてください」
+export function freeInputOf(opt, only = false) {
+  const label = str(opt?.label, 200).replace(RECOMMENDED_RE, '').trim();
+  const m = /^(.+?)\s*[（(]([^（）()]+)[）)]$/.exec(label);
+  const choice = m ? m[1].trim() : label;
+  const what = (m ? m[2] : str(opt?.description, 200)).trim() || '答えの文を書く';
+  if (only) return { label: '文で答えてください', placeholder: what };
+  return { label: `「${choice}」を選ぶ時だけ: ${what}`, placeholder: what };
+}
+
 function questionToCard(i) {
   const q = questionOf(i);
   if (!q) return null;
@@ -108,8 +129,14 @@ function questionToCard(i) {
   const raw = q.options;
   if (raw.some(o => typeof o?.id !== 'string' || !o.id.trim() || o.id.length > 160 || o.id.startsWith('aio:') || !str(o?.label).trim())) return null;
   if (raw.filter(o => o?.freeText).length > 1) return null;
-  const opts = raw.map(o => ({ id: o.id, label: str(o.label, 200), free: !!o.freeText, description: str(o?.description, 600) }));
-  const free = opts.find(o => o.free) || null;
+  const own = raw.map(o => ({ id: o.id, label: str(o.label, 200), free: !!o.freeText, description: str(o?.description, 600) }));
+  const free = own.find(o => o.free) || null;
+  // 記述だけの問い（選択肢が自由に書く 1 つだけ）には「担当に任せる」「自分でやる」を補う（答えは自由に書く選択肢に決まった文で返す・relay.mjs）。
+  // 受信箱のカードが「答えを書く」だけにならないようにする（選択肢の無い判断を出さない）
+  const synth = own.length === 1 && free && !Object.hasOwn(QUESTION_SYNTH_ANSWERS, free.id);
+  const opts = synth ? [...QUESTION_SYNTH, ...own] : own;
+  // 推奨の印: ラベルの終わりの「（推奨）」（担当・見張りが付ける）。その選択肢を推奨の形（primary）で出し、推奨の欄にも書く
+  const rec = opts.find(o => RECOMMENDED_RE.test(o.label)) || null;
   const sections = [];
   if (str(q.prompt) && str(q.prompt) !== title) sections.push({ kind: 'body', label: 'Question', text: str(q.prompt, 4000) });
   if (str(q.helpText).trim()) sections.push({ kind: 'body', label: 'Details', text: str(q.helpText, 4000) });
@@ -118,41 +145,322 @@ function questionToCard(i) {
   return {
     v: 1, id: i.id, kind: 'interaction',
     risk: moneyIn([title, opts.map(o => o.label).join(' ')], [q.prompt, q.helpText]) ? 'money' : 'internal',
-    title, summary: str(i.summary, 2000), recommendation: '',
-    options: opts.map(o => ({ id: o.id, label: o.label, style: 'default' })),
-    // 自由に書く選択肢があれば入力欄を 1 つ付ける（選択肢がそれだけなら必須）
-    inputs: free ? [{ id: QUESTION_OTHER, label: free.label, required: opts.length === 1, maxLength: 20000 }] : [],
-    question: { id: q.id, free: free ? free.id : null },
+    title, summary: str(i.summary, 2000), recommendation: rec ? rec.label.replace(RECOMMENDED_RE, '') : '',
+    options: opts.map(o => ({ id: o.id, label: o.label, style: o === rec ? 'primary' : 'default' })),
+    // 自由に書く選択肢があれば入力欄を 1 つ付ける（選択肢がそれだけなら必須）。見出しは選択肢の文をそのまま使わない（freeInputOf）
+    inputs: free ? [{ id: QUESTION_OTHER, ...freeInputOf(free, opts.length === 1), required: opts.length === 1, maxLength: 20000 }] : [],
+    question: { id: q.id, free: free ? free.id : null, ...(synth ? { synth: true } : {}) },
     deadline: null, sections, links: [],
     createdAt: i.createdAt ? new Date(i.createdAt).toISOString() : null,
     requestedBy: i.createdByAgentId ? { agentId: i.createdByAgentId } : null,
     origin: i.issueId ? { issueId: i.issueId } : null,
     addressee: i.addresseeUserId || null,
-    actions: opts.map(o => ({ id: o.id, label: o.label })),
+    // 選ぶとどうなるかの一行（選択肢の説明・ACTION_DESC_MAX 字まで）。アプリはボタンの下に出す（無い版のアプリは読まない）
+    actions: opts.map(o => ({ id: o.id, label: o.label, ...(o.description ? { description: clipDesc(o.description) } : {}) })),
+  };
+}
+
+// 記述だけの問いに補う選択肢と、その答えの文（自由に書く選択肢に、この文を入れて返す）
+export const QUESTION_SYNTH_ANSWERS = Object.freeze({
+  'q:delegate': '担当に任せます。担当の判断で進めてください。',
+  'q:self': '自分でやります。この課題は担当の手を止めて待ってください。',
+});
+const QUESTION_SYNTH = [
+  { id: 'q:delegate', label: '担当に任せる', free: false, description: '答えを書かずに、担当の判断で進めてもらう' },
+  { id: 'q:self', label: '自分でやる', free: false, description: '担当は手を止め、あなたが進める' },
+];
+const clipDesc = t => { const s = str(t, 2000).replace(/\s+/g, ' ').trim(); return [...s].length <= ACTION_DESC_MAX ? s : `${[...s].slice(0, ACTION_DESC_MAX - 1).join('')}…`; };
+
+// ---- 問いが 2 つ以上・複数を選ぶ形の質問（TestFlight の指摘 2026-12-01 G1） ----
+// 1 問 1 画面で答え、全部そろえて「答えを送る」で 1 回だけ本体の respond に渡す（アプリの Questions 画面・外の質問の連問と同じ形）。
+// 押した値は inputs の sel:<問いの id>（選んだ選択肢の id の JSON の配列）と free:<問いの id>（自由に書く選択肢の文）。
+// 自由に書く選択肢（freeText）は選択肢の並びから外して書く欄にし、文があれば答えの optionIds にその id を足して otherText にする。
+// 1 つを選ぶ問いでは、書く欄も選択肢の 1 つ（freeIsChoice・選ぶ物と文の両方は送れない）。
+// カードにできない形（問いが 5 つ以上・選択肢が多すぎる・自由に書く選択肢が 2 つ以上・id の形が違う）は、従来の「Paperclip で答える」お知らせに残す
+export const QUESTIONS_ACTION = 'oq:answers'; // アプリの outside-questions.ts の ANSWERS_ACTION と同じ（アプリは連問をこの操作で送る）
+export const QUESTIONS_SEL = 'sel:';
+export const QUESTIONS_FREE = 'free:';
+export const QUESTIONS_MAX = 4; // 外の質問の連問と同じ上限（通知 API の inputs の数を増やさない）
+const QUESTION_OPTIONS_MAX = 20;
+const QUESTION_INPUT_MAX = 5000; // 通知 API の inputs の値の上限
+const recommendedOf = o => o?.recommended === true || RECOMMENDED_RE.test(str(o?.label));
+
+export function questionsOf(i) {
+  const qs = Array.isArray(i?.payload?.questions) ? i.payload.questions : [];
+  if (!qs.length || qs.length > QUESTIONS_MAX) return null;
+  const out = [];
+  for (const q of qs) {
+    if (!q || typeof q.id !== 'string' || !q.id.trim() || q.id.length > 160 || !['single', 'multi'].includes(q.selectionMode)) return null;
+    const raw = Array.isArray(q.options) ? q.options : [];
+    if (!raw.length || raw.length > QUESTION_OPTIONS_MAX) return null;
+    if (raw.some(o => typeof o?.id !== 'string' || !o.id.trim() || o.id.length > 160 || !str(o?.label).trim())) return null;
+    if (new Set(raw.map(o => o.id)).size !== raw.length) return null;
+    const frees = raw.filter(o => o?.freeText);
+    if (frees.length > 1) return null;
+    const free = frees[0] || null;
+    const opts = raw.filter(o => !o?.freeText);
+    // 選んだ物の JSON の配列が通知 API の inputs の値に収まる形だけ
+    if (JSON.stringify(opts.map(o => o.id)).length > QUESTION_INPUT_MAX) return null;
+    const rec = opts.find(recommendedOf) || null;
+    const fi = free ? freeInputOf(free, !opts.length) : null;
+    out.push({
+      id: q.id, text: str(q.prompt, 4000), ...(str(q.helpText).trim() ? { help: str(q.helpText, 4000) } : {}),
+      options: opts.map(o => ({ id: o.id, label: str(o.label, 200).replace(RECOMMENDED_RE, '').trim(), ...(str(o?.description).trim() ? { description: clipDesc(o.description) } : {}) })),
+      multiSelect: q.selectionMode === 'multi', allowFreeText: !!free,
+      ...(free ? { freeLabel: fi.label, freePlaceholder: fi.placeholder, ...(q.selectionMode === 'single' ? { freeIsChoice: true } : {}) } : {}),
+      ...(rec ? { recommended: rec.id } : {}),
+      free: free ? free.id : null,
+    });
+  }
+  if (new Set(out.map(q => q.id)).size !== out.length) return null;
+  return out;
+}
+
+function questionsToCard(i) {
+  const qs = questionsOf(i);
+  if (!qs) return null;
+  const title = str(i.title, 200) || str(qs[0].text, 200);
+  const labels = qs.flatMap(q => q.options.map(o => o.label));
+  const risk = moneyIn([title, labels.join(' ')], qs.flatMap(q => [q.text, q.help])) ? 'money' : 'internal';
+  const rec0 = qs[0].recommended ? qs[0].options.find(o => o.id === qs[0].recommended) : null;
+  const summary = str(i.summary, 2000) || [`質問 ${qs.length} 問: ${clipDesc(qs[0].text)}`, rec0 ? `推奨: ${rec0.label}` : ''].filter(Boolean).join('\n');
+  return {
+    v: 1, id: i.id, kind: 'interaction', risk, title, summary, recommendation: '',
+    options: [], inputs: [],
+    // アプリに描かせる問い（free は答えを組む時に使う id なので送らない）
+    questions: qs.map(({ free, ...q }) => q),
+    // 押した時の照合に使う覚え（relay.mjs が sent に残す）
+    question: { multi: true, items: qs.map(q => ({ id: q.id, options: q.options.map(o => o.id), multiSelect: q.multiSelect, free: q.free })) },
+    deadline: null,
+    sections: [{ kind: 'body', label: 'Questions', text: qs.map(q => q.text.replace(/\s+/g, ' ').trim()).join('\n') }],
+    links: [],
+    createdAt: i.createdAt ? new Date(i.createdAt).toISOString() : null,
+    requestedBy: i.createdByAgentId ? { agentId: i.createdByAgentId } : null,
+    origin: i.issueId ? { issueId: i.issueId } : null,
+    addressee: i.addresseeUserId || null,
+    actions: [{ id: QUESTIONS_ACTION, label: '答えを送る' }],
+  };
+}
+
+const parseSel = v => { if (v === undefined || v === '') return []; if (typeof v !== 'string') return null; try { const a = JSON.parse(v); return Array.isArray(a) && a.every(x => typeof x === 'string') ? a : null; } catch { return null; } };
+
+// 押された値から本体の respond の答え（[{ questionId, optionIds, otherText? }]）を組む（通信しない）。
+// meta: card.question（{ multi, items }）。足りない・形が違う時は { ok: false, reason }
+export function questionsAnswerOf(meta, inputs) {
+  const values = inputs && typeof inputs === 'object' ? inputs : {};
+  const items = Array.isArray(meta?.items) ? meta.items : [];
+  if (!meta?.multi || !items.length) return { ok: false, reason: 'unknown-action' };
+  const answers = [];
+  for (const q of items) {
+    const sel = parseSel(values[QUESTIONS_SEL + q.id]);
+    if (sel === null) return { ok: false, reason: 'invalid-answers' };
+    if (sel.some(x => !q.options.includes(x)) || new Set(sel).size !== sel.length) return { ok: false, reason: 'invalid-answers' };
+    if (!q.multiSelect && sel.length > 1) return { ok: false, reason: 'invalid-answers' };
+    const freeRaw = values[QUESTIONS_FREE + q.id];
+    const free = typeof freeRaw === 'string' ? freeRaw.trim().slice(0, 20000) : '';
+    if (free && !q.free) return { ok: false, reason: 'invalid-answers' };
+    if (free && !q.multiSelect && sel.length) return { ok: false, reason: 'invalid-answers' }; // 1 つを選ぶ問いで、選ぶ物と書いた文の両方は送れない
+    if (!sel.length && !free) return { ok: false, reason: 'incomplete-answers' }; // 全部の問いをそろえて 1 回で送る
+    answers.push({ questionId: q.id, optionIds: free ? [...sel, q.free] : sel, ...(free ? { otherText: free } : {}) });
+  }
+  return { ok: true, answers };
+}
+
+// アプリで答えられない形の質問（問いが 5 つ以上・選択肢が多すぎるなど）を、受信箱から取りこぼさないためのお知らせ（押す操作なし・元の画面で答える）。
+// 問いの行には番号を付けない（アプリのお知らせの画面が行ごとに番号を付ける・「1. 1.」と重ねない・TestFlight の指摘 2026-12-01 G3）。
+// link: { identifier, href }（href は https だけ）
+export function questionLinkCard(i, link = {}) {
+  if (i?.kind !== 'ask_user_questions') return null;
+  const qs = Array.isArray(i?.payload?.questions) ? i.payload.questions : [];
+  if (!qs.length) return null; // 問いの無い質問は答えようが無いので出さない
+  const title = str(i.title, 200) || str(qs[0]?.prompt, 200) || '答えを待っている質問';
+  const listed = qs.slice(0, 10).map(q => str(q?.prompt, 300).replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n');
+  const href = typeof link.href === 'string' && /^https:\/\//.test(link.href) ? link.href : null;
+  const ident = str(link.identifier, 40).trim();
+  const steps = { kind: 'steps', label: 'すること', text: `この質問はアプリでは答えられない形です（問い ${qs.length} つ）。Paperclip の課題${ident ? ` ${ident}` : ''}を開いて答えてください`, ...(href ? { url: { label: 'Paperclip で開く', href } } : {}) };
+  return {
+    v: 1, id: i.id, kind: 'notice', risk: moneyIn([title], [listed]) ? 'money' : 'internal', title,
+    summary: str(i.summary, 2000), recommendation: '', options: [], inputs: [], deadline: null,
+    sections: [...(listed ? [{ kind: 'body', label: 'Questions', text: listed }] : []), steps], links: [],
+    createdAt: i.createdAt ? new Date(i.createdAt).toISOString() : null,
+    requestedBy: i.createdByAgentId ? { agentId: i.createdByAgentId } : null,
+    origin: i.issueId ? { issueId: i.issueId } : null,
+    addressee: i.addresseeUserId || null,
+    answerOnWeb: true,
+    actions: [],
+  };
+}
+
+// ---- 項目ごとの可否の依頼（request_item_verdicts）を種類ごとに 1 枚にまとめた判断カード（0.10.5） ----
+// 担当が候補ごとに判断書（項目の label・description）を付けて人の確認を待つ依頼を、同じ種類（relay.mjs の verdictGroupOf）ごとに 1 枚にする。
+// 押す操作は「全部認める」だけ（各項目を approve で返す）。推奨の語は付けない（推奨にする種類は docs/ops/inbox-answers.md で決まるが、plugin では種類を見分けられないため）。「一覧で見る」は Paperclip の最初の課題への https の link。
+// entries: [{ issueId, identifier, interaction }]（作られた順）。答えの済んだ項目（result.items）は数えない。押した時の照合に使うので、読んだ時刻は入れない
+export const VERDICTS_ACTION = 'verdicts:approve';
+export const VERDICTS_SHOWN_MAX = 5;
+export const unresolvedItemsOf = i => {
+  const p = i?.payload && typeof i.payload === 'object' ? i.payload : {};
+  const done = new Set((Array.isArray(i?.result?.items) ? i.result.items : []).map(x => x?.id));
+  return (Array.isArray(p.items) ? p.items : []).filter(x => x && typeof x.id === 'string' && x.id && !done.has(x.id));
+};
+// 1 ページに出す項目の数（利用者の指摘で 5・10 は多い）
+export const VERDICTS_PAGE = 5;
+export const VERDICT_PICK = { approve: 'approve', reject: 'reject', later: 'later' };
+export const laterKeyOf = (interactionId, itemId) => `${interactionId}:${itemId}`;
+const verdictsOfReq = i => { const p = i?.payload && typeof i.payload === 'object' ? i.payload : {}; return Array.isArray(p.verdicts) ? p.verdicts : ['approve', 'reject']; };
+const reasonsOfReq = i => { const p = i?.payload && typeof i.payload === 'object' ? i.payload : {}; return Array.isArray(p.requireReasonOn) ? p.requireReasonOn : ['reject']; };
+// アプリで 1 つずつ答えられる依頼か: 認めるのに理由が要らない（認めない時の理由は欄で書ける）
+export const itemAnswerable = i => verdictsOfReq(i).includes('approve') && !reasonsOfReq(i).includes('approve');
+// アプリで「全部認める」を押せる依頼か: 一括の承認を断っていない（allowBulkApprove: false でない）・認めるのに理由が要らない
+export const bulkApprovable = i => {
+  const p = i?.payload && typeof i.payload === 'object' ? i.payload : {};
+  const verdicts = Array.isArray(p.verdicts) ? p.verdicts : ['approve', 'reject'];
+  const reasons = Array.isArray(p.requireReasonOn) ? p.requireReasonOn : ['reject'];
+  return p.allowBulkApprove !== false && verdicts.includes('approve') && !reasons.includes('approve');
+};
+const minIso = list => list.map(v => { const t = Date.parse(v); return Number.isFinite(t) ? t : null; }).filter(t => t !== null).sort((a, b) => a - b).map(t => new Date(t).toISOString())[0] || null;
+// 0.10.8: 1 枚に出すのは、まだ答えの無い項目のうち VERDICTS_PAGE（5）つだけ。各項目は 1 問 1 画面で「認める・認めない・あとで」を選ぶ（連問の card と同じ形・アプリは作り直さない）。
+// 「あとで」にした項目（later: { '<依頼の id>:<項目の id>': 時刻 }）は後ろに回る。答えを送ると、次の回に残りの項目で次の 5 つの card に作り直される
+export function verdictsCard({ id, label, href = null, canAnswer = true, entries = [], later = {} }) {
+  const rows = (Array.isArray(entries) ? entries : []).map(e => ({ e, items: unresolvedItemsOf(e?.interaction) })).filter(r => r.items.length);
+  if (!rows.length) return null;
+  const items = rows.flatMap(r => r.items);
+  const laterAt = (e, x) => { const v = later && typeof later === 'object' ? later[laterKeyOf(e?.interaction?.id, x.id)] : undefined; return Number.isFinite(v) ? v : null; };
+  const flat = rows.flatMap(r => r.items.map((x, k) => ({ e: r.e, x, at: laterAt(r.e, x), k })));
+  const ordered = flat.map((f, n) => ({ ...f, n })).sort((a, b) => (a.at === null ? 0 : 1) - (b.at === null ? 0 : 1) || (a.at ?? 0) - (b.at ?? 0) || a.n - b.n);
+  // アプリで答えられない項目（認めるのに理由が要る依頼）は、答えられる項目のページを止めないよう後ろに回す。答えられる項目が無い時だけ、その項目をお知らせにする
+  const answerable = canAnswer ? ordered.filter(f => itemAnswerable(f.e.interaction)) : [];
+  const page = (answerable.length ? answerable : ordered).slice(0, VERDICTS_PAGE);
+  const n = items.length;
+  const name = str(label, 120).trim() || '項目の確認';
+  const title = `確認待ちの項目 ${n} 件 — ${name}`;
+  const link = typeof href === 'string' && /^https:\/\//.test(href) ? href : null;
+  const ident = str(rows[0].e?.identifier, 40).trim();
+  const press = answerable.length > 0;
+  const lines = page.map(p => p.x).map(x => { const d = oneLine(x.description); return `${oneLine(x.label)}${d ? ` — ${clip(d, 120)}` : ''}`; });
+  const more = n - lines.length;
+  const listed = [...lines, ...(more > 0 ? [`ほか ${more} 件`] : [])].join('\n');
+  const prompt = oneLine(rows[0].e?.interaction?.payload?.prompt);
+  const summary = `担当が項目ごとに判断書を付けて、確認を待っています（課題 ${rows.length} 件・項目 ${n} 件）。${prompt ? clip(prompt, 300) : ''}`.trim();
+  // お金の札は、このページの 5 つだけでなく、まとめた依頼の項目の文字の全部で決める（危ない側に倒す・Paperclip の requestItemVerdictsPayloadSchema の文字の欄）。
+  // 題（interaction.title）と項目の label は言葉でも当てる側（判断カードの選択肢の label と同じ）、prompt・detailsMarkdown・reasonLabel・項目の description・previewMarkdown は
+  // 金額の形で当てる側（interactionToCard の request_confirmation と同じ扱い）
+  const reqs = rows.map(r => r.e?.interaction || {});
+  const pay = i => (i.payload && typeof i.payload === 'object' ? i.payload : {});
+  const heads = [title, ...reqs.map(i => i.title), ...items.map(x => x.label)];
+  const bodies = [...reqs.flatMap(i => [pay(i).prompt, pay(i).detailsMarkdown, pay(i).reasonLabel]), ...items.flatMap(x => [x.description, x.previewMarkdown])];
+  const risk = moneyIn(heads, bodies) ? 'money' : 'internal';
+  const base = {
+    v: 1, id, risk, title, summary, recommendation: '', inputs: [], deadline: null, links: [],
+    createdAt: minIso(rows.map(r => r.e?.interaction?.createdAt)),
+    requestedBy: rows[0].e?.interaction?.createdByAgentId ? { agentId: rows[0].e.interaction.createdByAgentId } : null,
+    addressee: rows[0].e?.interaction?.addresseeUserId || null,
+  };
+  if (!press) {
+    // 一括で答えられない依頼（理由が要る・一括を断っている）と、答えを渡す口の無い会社は、押す操作の無い「Paperclip で答える」お知らせにする
+    const steps = { kind: 'steps', label: 'すること', text: `Paperclip の課題${ident ? ` ${ident}` : ''}を開いて、項目ごとに答えてください`, ...(link ? { url: { label: '一覧で見る', href: link } } : {}) };
+    return { ...base, kind: 'notice', options: [], sections: [{ kind: 'body', label: '判断書の要点', text: listed }, steps], answerOnWeb: true, actions: [] };
+  }
+  const pages = Math.ceil(n / VERDICTS_PAGE);
+  const rest = n - page.length;
+  const qs = page.map((p, k) => {
+    const canReject = verdictsOfReq(p.e.interaction).includes('reject');
+    const rejectNeedsReason = canReject && reasonsOfReq(p.e.interaction).includes('reject');
+    const d = oneLine(p.x.description);
+    const pid = str(p.e?.identifier, 40).trim();
+    const help = [d ? clip(d, 600) : '担当の判断書に理由が書かれていません', pid ? `課題 ${pid}` : ''].filter(Boolean).join('\n');
+    const options = [
+      { id: VERDICT_PICK.approve, label: '認める', description: '担当の判断書のとおりにします' },
+      ...(canReject && !rejectNeedsReason ? [{ id: VERDICT_PICK.reject, label: '認めない', description: '担当の判断書を認めません' }] : []),
+      { id: VERDICT_PICK.later, label: 'あとで', description: '今は決めず、後ろに回します' },
+    ];
+    return {
+      id: `q${k}`, text: `${k + 1}/${page.length}　${clip(oneLine(p.x.label), 200)}`, help, options, multiSelect: false,
+      allowFreeText: rejectNeedsReason,
+      ...(rejectNeedsReason ? { freeLabel: '認めない時の理由', freePlaceholder: '認めない理由を書くと「認めない」で送ります', freeIsChoice: true } : {}),
+      free: rejectNeedsReason ? VERDICT_PICK.reject : null,
+      ref: { issueId: p.e.issueId, interactionId: p.e.interaction.id, itemId: p.x.id },
+    };
+  });
+  const head = `今は ${page.length} つを 1 つずつ決めてください${rest > 0 ? `（残り ${rest}・あと ${pages - 1} ページ）` : ''}。「あとで」にした物は後ろに回ります。`;
+  return {
+    ...base, kind: 'interaction',
+    title: `${title}${pages > 1 ? `（1/${pages} ページ）` : ''}`,
+    summary: `${summary}\n${head}`,
+    options: [], inputs: [],
+    questions: qs.map(({ free, ref, ...q }) => q),
+    question: { multi: true, verdicts: true, items: qs.map(q => ({ id: q.id, options: q.options.map(o => o.id), multiSelect: false, free: q.free, ref: q.ref })) },
+    sections: [
+      { kind: 'body', label: `このページの ${page.length} つ`, text: lines.join('\n') },
+      { kind: 'body', label: '一覧', text: `課題 ${rows.length} 件${ident ? `（最初の課題 ${ident}）` : ''}・項目 ${n} 件`, ...(link ? { url: { label: '一覧で見る', href: link } } : {}) },
+    ],
+    actions: [{ id: QUESTIONS_ACTION, label: '答えを送る' }],
+  };
+}
+
+// ---- 結びついた人が担当の課題（見直し待ち・未着手・止まり）を種類ごとに 1 枚にまとめた「あなたの番」のお知らせ（0.10.5） ----
+// 押す操作は無い（各課題を開く link と、アプリの「あとで」だけ）。状態を変える操作は、一覧の操作が危ないので入れない。
+// rows: [{ identifier, title, status, href, createdAt }]（新しい順）。本文に出すのは MINE_SHOWN_MAX 件まで・件数は全部
+export const MINE_SHOWN_MAX = 5;
+export const MINE_STATUSES = ['in_review', 'todo', 'blocked'];
+const MINE_WORD = { in_review: '見直し待ち', todo: '未着手', blocked: '止まり' };
+// day: 日本時間の今日（YYYY-MM-DD）。付けるとアプリに「閉じる」が出る（閉じても、課題が残れば翌日また出る・2026-12-12 持ち主「クローズする選択肢がない」）
+export function mineCard({ id, label, rows = [], day = null }) {
+  const list = (Array.isArray(rows) ? rows : []).filter(r => MINE_STATUSES.includes(r?.status));
+  if (!list.length) return null;
+  const n = list.length;
+  const name = str(label, 60).trim() || 'そのほか';
+  const counts = MINE_STATUSES.map(s => [s, list.filter(r => r.status === s).length]).filter(([, c]) => c).map(([s, c]) => `${MINE_WORD[s]} ${c}`).join('・');
+  const shown = list.slice(0, MINE_SHOWN_MAX);
+  const lineOf = r => `${[str(r.identifier, 40).trim(), oneLine(r.title).slice(0, 160)].filter(Boolean).join(' ')}（${MINE_WORD[r.status]}）`;
+  const linkOf = r => (typeof r.href === 'string' && /^https:\/\//.test(r.href) ? r.href : null);
+  const first = shown.find(linkOf);
+  const more = n - shown.length;
+  const steps = { kind: 'steps', label: 'すること', text: `Paperclip で課題を開いて進めてください${more > 0 ? `（本文は新しい ${shown.length} 件・ほか ${more} 件）` : ''}`, ...(first ? { url: { label: '最新の課題を開く', href: linkOf(first) } } : {}) };
+  const title = `あなたの番: ${name} ${n} 件`;
+  return {
+    v: 1, id, kind: 'notice', risk: moneyIn([title], list.map(r => oneLine(r.title))) ? 'money' : 'internal', title,
+    summary: `あなたが担当の課題です（${counts}）。`, recommendation: '', options: [], inputs: [], deadline: null,
+    sections: [{ kind: 'body', label: '新しい課題', text: shown.map(lineOf).join('\n') }, steps],
+    // 「最新の課題を開く」（steps の url）と同じ課題を開くボタンを 2 つ並べない
+    links: shown.filter(r => linkOf(r) && linkOf(r) !== (first ? linkOf(first) : null)).map(r => ({ label: `${str(r.identifier, 40).trim() || '課題'} を開く`, url: linkOf(r) })),
+    createdAt: minIso(list.map(r => r.createdAt)), requestedBy: null, actions: [],
+    day: typeof day === 'string' ? day : null,
   };
 }
 
 // ---- 件カード（docs/design/2026-11-24-secretary-conversation-kanban.md 4.4） ----
 // 担当が件の形（概要・決めてほしい事・私なら・なぜなら・根拠）で書いた確認待ちの課題を、判断カードの形で送る。
 // アプリに渡す kind は 'interaction'（今の版のアプリが選択肢つきの判断カードとして描く）。plugin の中の種類は 'case'（relay.mjs）。
-export const CASE_ACTIONS = { go: 'case:go', drop: 'case:drop' };
-const CASE_SECTIONS = [['summary', '概要'], ['ask', '決めてほしい事'], ['rec', '私なら'], ['why', 'なぜなら'], ['evidence', '根拠']];
-// issue: { id, title, assigneeAgentId }・kase: 件の形から取った欄。読んだ時刻・課題の更新時刻は入れない（版が揺れると押せなくなる）
+// opt: 担当が節「選択肢」に書いた選択肢（id は case:opt:<番号>・番号は 1 から）
+export const CASE_ACTIONS = { go: 'case:go', drop: 'case:drop', opt: 'case:opt:' };
+const CASE_DROP_LABEL = '取り下げる'; // 理由が任意なことはシートの題で伝える（ボタンの名前に足すとシートの文が重なる）
+const CASE_SECTIONS = [['summary', '概要'], ['ask', '決めてほしい事'], ['options', '選択肢'], ['rec', '私なら'], ['why', 'なぜなら'], ['evidence', '根拠']];
+// 押した選択肢の名前（今の card の actions から。担当が書いた選択肢だけ）。無ければ ''
+export const casePickLabel = (card, actionId) => (typeof actionId === 'string' && actionId.startsWith(CASE_ACTIONS.opt) ? str((card?.actions || []).find(a => a?.id === actionId)?.label, 200) : '');
+// issue: { id, title, assigneeAgentId }・kase: 判断の形から取った欄。読んだ時刻・課題の更新時刻は入れない（版が揺れると押せなくなる）
+// 選択肢は、担当が節「選択肢」に書いた物（名前・押すと起きる事・推奨）をそのまま出す（仕様 2026-12-04「問いを出す前の判定」5 節）。
+// 決め打ちの「推奨で進める」は、節が無く、問いの文が答えを挙げていない（「ある／ない／不明」などの形でない）時にだけ残す。
+// 問いの文が答えを挙げているのに節が無い時は「推奨で進める」を出さない（挙げた答えと合わない 1 つのボタンで答えさせない）
 export function caseToCard(issue, kase) {
   const k = kase && typeof kase === 'object' ? kase : {};
   const f = name => str(k[name], 4000).trim();
   const title = str(issue?.title, 200), rec = f('rec');
-  // お金の件・金額の形のある件は、要約と推奨に中身を入れない（ロック画面に出るため）。中身は節で読む
-  const risk = moneyIn([title, rec], [f('summary'), f('ask'), f('why')]) ? 'money' : 'internal';
+  // 選択肢の決まりは、タスクボードの画面と同じ関数で決める（caseChoices）
+  const choice = caseChoices({ options: f('options'), rec, ask: f('ask') });
+  const picks = choice.picks.map((o, n) => ({ ...o, id: `${CASE_ACTIONS.opt}${n + 1}` })), go = choice.go;
+  // お金の話・金額の形のある物は、要約と推奨に中身を入れない（ロック画面に出るため）。中身は節で読む
+  const risk = moneyIn([title, rec, ...picks.map(p => p.label)], [f('summary'), f('ask'), f('why'), ...picks.map(p => p.effect)]) ? 'money' : 'internal';
   const open = risk === 'internal';
   const one = t => t.replace(/\s+/g, ' ').trim();
   const cut = (t, n) => (t.length <= n ? t : `${t.slice(0, n - 1)}…`);
+  const picked = picks.find(p => p.recommended) || null;
   return {
     v: 1, id: issue.id, kind: 'interaction', risk, title,
-    summary: open ? cut(f('summary') || f('ask'), 2000) : '', recommendation: open ? cut(rec, 2000) : '',
+    summary: open ? cut(f('summary') || f('ask'), 2000) : '', recommendation: open ? cut(rec || (picked ? picked.label : ''), 2000) : '',
     options: [
-      ...(rec ? [{ id: CASE_ACTIONS.go, label: '推奨で進める', style: 'primary', note: cut(one(rec), 200) }] : []),
-      { id: CASE_ACTIONS.drop, label: '取り下げる（理由を書く）', style: 'destructive' },
+      ...picks.map(p => ({ id: p.id, label: p.label, style: p.recommended ? 'primary' : 'default', ...(p.effect ? { note: cut(one(p.effect), 200) } : {}) })),
+      ...(go ? [{ id: CASE_ACTIONS.go, label: '推奨で進める', style: 'primary', note: cut(one(rec), 200) }] : []),
+      { id: CASE_ACTIONS.drop, label: CASE_DROP_LABEL, style: 'destructive' },
     ],
     inputs: [], deadline: null,
     // 節の題が label になる種類にする（kind 'body' はアプリが全部「詳細」と描く）
@@ -161,9 +469,12 @@ export function caseToCard(issue, kase) {
     requestedBy: issue.assigneeAgentId ? { agentId: issue.assigneeAgentId } : null,
     origin: { issueId: issue.id },
     actions: [
-      ...(rec ? [{ id: CASE_ACTIONS.go, label: '推奨で進める' }] : []),
-      // 取り下げは元に戻すボタンが無いので、理由を書くシートを挟む（1 回のタップで送らない）
-      { id: CASE_ACTIONS.drop, label: '取り下げる（理由を書く）', needsNote: true },
+      // 選ぶとどうなるかの一行（担当が書いた「押すと起きる事」）をボタンの下に出す
+      ...picks.map(p => ({ id: p.id, label: p.label, ...(p.effect ? { description: clipDesc(p.effect) } : {}) })),
+      ...(go ? [{ id: CASE_ACTIONS.go, label: '推奨で進める' }] : []),
+      // 取り下げは元に戻すボタンが無いので、理由の欄つきのシートを挟む（1 回のタップで送らない）。
+      // 理由は書かなくてよい（時間切れなどで理由を書かずに取り下げたい時がある）。needsNote は付けない（付けると通知 API が空の理由を 400 で断る）
+      { id: CASE_ACTIONS.drop, label: CASE_DROP_LABEL, noteOptional: true },
     ],
   };
 }
@@ -231,6 +542,18 @@ export function stoppedCard({ rows, since, companyName, day = null }) {
 const jstClock = ms => { const d = new Date(Number(ms) + 9 * 3600 * 1000).toISOString(); return `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))} ${d.slice(11, 16)}`; };
 
 export const jstDay = ms => new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 10);
+// 閉じる口の日付: 時刻（ms か ISO の文字）があればその日本時間の日、無ければ固定の '1970-01-01'（今日にしない＝閉じた物が翌日に戻らない）
+// 押す口の無いお知らせに日付が無ければ付ける（送る直前の守り・新しい種類のお知らせが増えても閉じられない物を出さない）
+export function ensureClosable(card) {
+  if (!card || typeof card !== 'object') return card;
+  const acts = Array.isArray(card.actions) ? card.actions : [];
+  if (acts.length || typeof card.day === 'string') return card;
+  return { ...card, day: closeDayOf(card.createdAt) };
+}
+export function closeDayOf(at) {
+  const ms = typeof at === 'number' ? at : Date.parse(String(at || ''));
+  return Number.isFinite(ms) && ms > 0 ? jstDay(ms) : '1970-01-01';
+}
 
 export function commonActionsOf(base) {
   const issue = !!base.origin?.issueId;
@@ -241,6 +564,11 @@ export function commonActionsOf(base) {
   ];
   // 確認の件には「最新にする」を付けない（担当が古い確認を取り消す口が無く、古い確認と新しい確認が並んで残るため）
   // 質問は、自由に書く選択肢がある時だけ「どれでもない」（理由をその答えの文にする）。無い時は選択肢から選ぶ
+  // 外の質問（outside-questions.mjs）: 1 問は、出どころが許した時だけ「その他（文字で答える）」を足す。2〜4 問は全部の問いを 1 回で送るので足さない
+  // 項目ごとの可否をまとめた card は「全部認める」だけ（別の答えは Paperclip で項目ごとに・「どれでもない」を全部の項目に返さない）
+  if (Array.isArray(base.actions) && base.actions.some(a => a?.id === VERDICTS_ACTION)) return [];
+  if (base.answerMode === 'single') return base.allowOther ? [{ id: AIO.none, label: 'その他（文字で答える）', needsNote: true }] : [];
+  if (Array.isArray(base.questions)) return [];
   if (base.kind === 'interaction' && base.question) return base.question.free ? [{ id: AIO.none, label: 'どれでもない（理由を書いて返す）', needsNote: true }] : [];
   if (base.kind === 'interaction') return [
     { id: AIO.none, label: 'どれでもない（理由を書いて返す）', needsNote: true },
@@ -249,16 +577,31 @@ export function commonActionsOf(base) {
 }
 
 // thread: その人の話 { id, agentId }・conclusion: その人の話の「結論:」の行・refreshingAt: 「最新にする」を押した時刻（ms）
-export function decorate(base, { companyName = null, agentName = null, thread = null, conclusion = null, refreshingAt = null } = {}) {
-  const from = [oneLine(companyName), base.kind === 'notice' ? '' : oneLine(agentName)].filter(Boolean).join(' · ');
+// unsure: 答えを渡したが、出どころから「送れたか分からない」と返った時の文（外の質問・relay.mjs が出す）
+// origin: 受信箱の出どころ（'secretary' | 'report'。外の質問は付けない＝アプリが card の id の ':oq.' で推し量る）。無ければ base から決める
+// brief: 判断の前提（brief.mjs の briefOf）。talkAgentId: 「担当と話す」の相手（期限の見張りのカードは元の課題の担当）
+// 本体の課題の id（base.origin.issueId）は originIssueId に移す（origin の欄はアプリとの約束で出どころの語にした）
+export const originOf = base => (String(base?.id || '').startsWith('oq:') ? null : base?.kind === 'notice' && !base?.answerOnWeb ? 'report' : 'secretary');
+export function decorate(base, { companyName = null, agentName = null, thread = null, conclusion = null, refreshingAt = null, unsure = null, origin, brief = null, talkAgentId = null } = {}) {
+  // fromLabel: 会社の担当でない出どころ（外の質問など）。会社の名前の代わりに出す（push の本文が短くて済む）
+  const from = base.fromLabel ? oneLine(base.fromLabel) : [oneLine(companyName), base.kind === 'notice' ? '' : oneLine(agentName)].filter(Boolean).join(' · ');
   const line = summaryLineOf(base);
   const summary = [from, line.text].filter(Boolean).join('\n');
   const status = base.kind === 'notice' ? null
+    : unsure ? { state: 'unsure', text: clip(oneLine(unsure), 200) }
     : Number.isFinite(refreshingAt) ? { state: 'refreshing', text: `最新にしています（${jstHm(refreshingAt)} に頼みました）` }
       : conclusion ? { state: 'talked', text: `話の結論: ${clip(oneLine(conclusion), 200)}` }
         : { state: 'open', text: '未解決' };
+  const { origin: baseOrigin, ...rest } = base;
+  const src = origin === undefined ? originOf(base) : origin;
+  const issueId = baseOrigin && typeof baseOrigin === 'object' && baseOrigin.issueId ? String(baseOrigin.issueId) : null;
+  const talk = typeof talkAgentId === 'string' && talkAgentId ? talkAgentId : null;
   return {
-    ...base,
+    ...rest,
+    ...(src ? { origin: src } : {}),
+    ...(issueId ? { originIssueId: issueId } : {}),
+    ...(brief && typeof brief === 'object' ? { brief, sections: sectionsBeside(base.sections, brief, base.actions) } : {}),
+    ...(talk ? { requestedBy: { agentId: talk } } : {}),
     from: from || null,
     summary,
     summaryDerived: line.derived,
@@ -282,4 +625,90 @@ export function conclusionOf(comments) {
     if (m) return clip(oneLine(m[1]), 200);
   }
   return null;
+}
+
+// ---- 通知の報告（範囲 docs/review/2026-11-28-alert-report-inbox-scope.md の 6・8） ----
+// 担当が通知を片付けた後に書いた報告（来た物・した事・結果・今の状態）を、まとまりの鍵ごとに 1 つのお知らせにする（押す操作なし）。
+// 元の課題へはアプリの中の行き先（origin.issueId・ボードのタブの課題の画面）だけを付け、https の href は作らない。
+// report: { issueId, commentId, state, createdAt, came, did, result, key, agentId }。読んだ時刻は入れない（版が揺れると送り直しになる）
+export function reportCard(report) {
+  const r = report && typeof report === 'object' ? report : {};
+  const one = t => str(t, 300).replace(/\s+/g, ' ').trim();
+  return {
+    v: 1, id: `report:${str(r.commentId, 120)}`, kind: 'notice', risk: 'internal',
+    title: `報告：${one(r.state)}　${clip(one(r.came), 80)}`,
+    summary: clip(`結果: ${one(r.result)}`, 2000), recommendation: '',
+    options: [], deadline: null,
+    sections: [['来た物', r.came], ['した事', r.did], ['結果', r.result], ['今の状態', r.state], ['まとまりの鍵', r.key]]
+      .map(([label, text]) => ({ kind: 'field', label, text: one(text) })).filter(s => s.text),
+    links: [], createdAt: str(r.createdAt, 40) || null,
+    requestedBy: r.agentId ? { agentId: str(r.agentId, 120) } : null,
+    origin: r.issueId ? { issueId: str(r.issueId, 120) } : null,
+    actions: [],
+    // 押す口の無いお知らせは必ず閉じられる（アプリは day のある物にだけ「閉じる」を出す・持ち主 2026-12-15「消せないチケットを出すのはやめて」）。
+    // 日付は報告が書かれた日（今日にすると、閉じても翌日に版が変わって戻る）
+    day: closeDayOf(r.createdAt),
+  };
+}
+// 朝のまとめ: 前のまとめから後に「直った」の報告を見たまとまりの数（日本時間の日ごとに 1 つ）
+export function reportDigestCard({ day, count }) {
+  const n = Number(count) || 0;
+  return {
+    v: 1, id: `report-digest:${str(day, 10)}`, kind: 'notice', risk: 'internal',
+    title: `朝のまとめ：直った報告 ${n} 件`,
+    summary: `前のまとめから後に、担当が「直った」と報告した通知が ${n} 件あります。個々の報告は受信箱にあります（7 日で消えます）。`, recommendation: '',
+    options: [], deadline: null, sections: [], links: [], createdAt: null, requestedBy: null, actions: [],
+    day: typeof day === 'string' ? day : null,
+  };
+}
+// 「直してほしい」カード（0.16.0・範囲 docs/review/2026-12-07-stuck-not-pile-scope.md）: 出す前の確かめで落ちたカードを担当に差し戻そうとしたが、
+// 課題に担当の AI が居ない（付け直せる担当も見つからない）か、起こしが断られて、担当に届かなかった元を 1 枚にする（押す操作なし・閉じられる）。
+// 黙って 1 日 1 回の一覧に沈めない。課題に担当を付ける・課題を閉じると、次の差し戻しが届いた回か、カードが片付いた回に消える
+const FIX_WHY = {
+  'no-agent': '課題に担当の AI が居らず、付け直せる担当（カードを書いた担当・課題を作った担当・コメントした担当・秘書）も見つかりませんでした',
+  'wake-failed': '担当の AI を起こせませんでした（本体が断りました: 担当が居ない・止まっている・先に片付ける課題がある・予算の止まり など）',
+};
+export function fixCard({ rootId = '', identifier = null, issueTitle = '', why = '', detail = '', since = null, rows = [], href = null }) {
+  const list = Array.isArray(rows) ? rows : [];
+  const ident = identifier ? oneLine(identifier) : '';
+  const what = ident ? `${ident}${issueTitle ? ` ${clip(oneLine(issueTitle), 60)}` : ''}` : clip(oneLine(issueTitle), 60) || '元の課題';
+  const sections = [
+    { kind: 'field', label: '届かなかった理由', text: [FIX_WHY[why] || '担当に届きませんでした', detail ? `本体の返事: ${clip(oneLine(detail), 200)}` : ''].filter(Boolean).join('\n') },
+    ...list.slice(0, 10).map(r => ({ kind: 'field', label: clip(oneLine(r.title) || '（題なし）', 80), text: `足りない所: ${clip(oneLine(r.lack) || '-', 300)}` })),
+    { kind: 'steps', label: 'すること', text: [
+      why === 'wake-failed'
+        ? `課題（${what}）の担当の AI が止まっていないか・予算で止まっていないか・先に片付ける課題が残っていないかを確かめて直してください。課題の担当か状態が変わると、30 分以内に差し戻しを送り直します。`
+        : `課題（${what}）に担当の AI を付けてください。付けると、30 分以内に差し戻しを送り直し、担当が書き直します。`,
+      'もう要らない問いなら、課題を閉じてください。このカードも消えます。',
+    ].join('\n'), ...(href ? { url: { label: '課題を開く', href: String(href).slice(0, 1000) } } : {}) },
+  ];
+  return {
+    v: 1, id: `fix:${str(rootId, 120)}`, kind: 'notice', risk: 'internal',
+    title: clip(`直してほしい: ${what} の問いが担当に戻せません`, 120),
+    summary: `出す前の確かめで、答えられる形になっていない問いが ${list.length} 件ありました。担当に書き直させようとしましたが、${why === 'no-agent' ? '課題に担当の AI が居ません' : '担当を起こせませんでした'}。担当を付けるか、要らなければ課題を閉じてください。`,
+    recommendation: '', options: [], deadline: null, sections, links: [], createdAt: since ? new Date(Number(since)).toISOString() : null, requestedBy: null, actions: [],
+    // 閉じられる（日付は止まった日・中身が変わった時だけまた出る）
+    day: closeDayOf(since),
+  };
+}
+// 止まっている問いの一覧（持ち主の裁定 2026-12-04「出さず 1 日 1 回の一覧に」・範囲 docs/review/2026-12-04-stuck-digest-scope.md）:
+// 直らない（差し戻し 3 回・24 時間・戻す先が無い）で受信箱に出していないカードを、日本時間の日ごとに 1 枚のお知らせにする（押す操作なし・答えを求めない）。
+// rows: [{ title, identifier, lack, returns, hours }]（judge-stage.mjs の stuck・作った時の時点で固める。同じ日のうちは版を変えない）
+export const STUCK_DIGEST_ROWS_MAX = 30;
+export function stuckDigestCard({ day, at = null, rows = [] }) {
+  const list = Array.isArray(rows) ? rows : [];
+  const n = list.length;
+  const shown = list.slice(0, STUCK_DIGEST_ROWS_MAX);
+  const sections = shown.map(r => ({
+    kind: 'field', label: clip(oneLine(r.title) || '（題なし）', 80),
+    text: [r.identifier ? `元の課題: ${oneLine(r.identifier)}` : '元の課題: なし', `足りない所: ${clip(oneLine(r.lack) || '-', 300)}`, `差し戻し: ${Number(r.returns) || 0} 回`, `止めてから: ${Number(r.hours) || 0} 時間`].join('\n'),
+  }));
+  if (n > shown.length) sections.push({ kind: 'field', label: 'ほか', text: `ほかに ${n - shown.length} 件あります（状態の口 what=judge の cards で見られます）。` });
+  return {
+    v: 1, id: `stuck-digest:${str(day, 10)}`, kind: 'notice', risk: 'internal',
+    title: `止まっている問い ${n} 件`,
+    summary: `担当が書き直しても答えられる形にならなかった問い（差し戻し 3 回・24 時間・戻す先が無い）が ${n} 件あり、受信箱には出していません${at ? `（${jstClock(at)} 時点）` : ''}。担当が直して確かめを通れば、普通に受信箱に出ます。この一覧に答える必要はありません。`,
+    recommendation: '', options: [], deadline: null, sections, links: [], createdAt: null, requestedBy: null, actions: [],
+    day: typeof day === 'string' ? day : null,
+  };
 }

@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ROUTES, gateRoute, isOwner } from '../plugins/owner-gate.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const PUBLIC = ['office', 'design', 'notify', 'library', 'secretary', 'relay']; // 公開の image に入る plugin（Dockerfile の段と同じ）
+const PUBLIC = ['office', 'design', 'notify', 'library', 'secretary', 'relay', 'rules', 'question-intake']; // 公開の image に入る plugin（Dockerfile の段と同じ）
 
 test('公開の plugin の manifest の口は、どれも表のどこか 1 つに入る・jobs と webhooks を出さない・設定に ownerUserIds がある', async () => {
   const df = fs.readFileSync(path.join(root, 'packages/aioffice/Dockerfile'), 'utf8');

@@ -10,7 +10,8 @@ import { Button, Link, OFFICE_CSS } from '../../office/src/controls.mjs';
 import { BOARD_ROUTE } from './manifest.mjs';
 import { CasePage, CASE_CSS } from './case.mjs';
 import { DeskView, DESK_CSS } from './desk.mjs';
-import { caseIdFrom, caseHref } from './case-lib.mjs';
+import { caseIdFrom } from './case-lib.mjs';
+import { resolveView, secretaryHref, searchWithoutView, closeCaseHref, openCaseHref, CASE_STATE, isPushedCase, sidebarClickPlan } from './nav-lib.mjs';
 import { COLUMNS, COLUMN_FOLD, LIST_FOLD, DONE_DAYS, moveRefusal, serverRefusal, browserLang, QUICK_KEYS, boardRows, applyFilter, byColumn, facetCounts, findRejectLabel, movePatch, newFilter, toggleFilter, filterSize, checkNewLabel, safeColor, shownColumn, isIssueShape } from './board-lib.mjs';
 
 const REFRESH_MS = 15000;
@@ -76,8 +77,9 @@ function useNarrow() {
 // 表示の切り替えは人ごとの好みなので browser に覚える（読めない・書けない時は既定のまま動く）
 const VIEW_KEY = 'aioffice.board.view';
 // 初めて開いた時は「秘書」（いま決めてほしい件）を出す
-const VIEWS = ['desk', 'kanban', 'list'];
-const readView = () => { try { const v = globalThis.localStorage?.getItem(VIEW_KEY); return VIEWS.includes(v) ? v : 'desk'; } catch { return 'desk'; } };
+// URL の ?view=（左メニューの「秘書」など）が先。無ければ覚えた前回の表示（nav-lib.mjs）
+const readStored = () => { try { return globalThis.localStorage?.getItem(VIEW_KEY) ?? null; } catch { return null; } };
+const resolveHere = stored => resolveView(typeof window !== 'undefined' ? window.location.search : '', stored);
 const writeView = v => { try { globalThis.localStorage?.setItem(VIEW_KEY, v); } catch { /* 覚えられなくても動く */ } };
 
 function Chip({ on, count, color, onClick, children, add = false, ...rest }) {
@@ -96,18 +98,38 @@ export function BoardPage() {
   // 札を押すと件のページ（?case=）。戻るボタン・← で一覧に戻れるよう、URL に持つ
   const here = () => (typeof window !== 'undefined' ? window.location : { pathname: '', search: '' });
   const [caseId, setCaseId] = useState(() => caseIdFrom(here().search));
-  useEffect(() => { if (typeof window === 'undefined') return undefined; const on = () => setCaseId(caseIdFrom(window.location.search)); window.addEventListener('popstate', on); return () => window.removeEventListener('popstate', on); }, []);
-  const inCase = useRef(false), pushed = useRef(false);
+  // 出す表示は URL の ?view= が先（左メニューの「秘書」）。URL から決まった時は fromUrl を覚え、覚えた好み（localStorage）は書き換えない
+  // 覚えた好みは開いた時に 1 回だけ読み、この画面の間は手元に持つ（別のタブで変わっても・覚えられない browser でも、件から戻ると元の表示）
+  const [first] = useState(() => { const stored = readStored(); return { stored, ...resolveHere(stored) }; });
+  const [view, setView] = useState(first.view);
+  const liked = useRef(first.stored), fromUrl = useRef(first.fromUrl), viewNow = useRef(view);
+  viewNow.current = view;
+  // 履歴を戻る・進む・左メニューから画面の中で切り替えた時（popstate）は、件も表示も今の URL から読み直す
+  // pushed = 今の件が、一覧から入って画面の中で積んだ履歴か = 1 つ戻れば一覧か（印は履歴の 1 件ごとに持つ。戻る・進む・再読み込みの後も正しい）
+  const inCase = useRef(false), pushed = useRef(typeof window !== 'undefined' && isPushedCase(window.history.state));
+  const readUrl = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    setCaseId(caseIdFrom(window.location.search)); pushed.current = isPushedCase(window.history.state);
+    const r = resolveHere(liked.current); fromUrl.current = r.fromUrl; setView(r.view);
+  }, []);
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    window.addEventListener('popstate', readUrl); return () => window.removeEventListener('popstate', readUrl);
+  }, [readUrl]);
   inCase.current = !!caseId;
   const goCase = id => e => {
     if (e && (e.metaKey || e.ctrlKey || e.shiftKey || e.button)) return; // 新しいタブで開く操作はそのまま
     e?.preventDefault?.();
     // 一覧から入った件を「← 戻る」で閉じる時は、履歴を 1 つ戻す（browser の戻るで件にまた入らない）
     if (!id && pushed.current) { pushed.current = false; window.history.back(); return; }
-    try { window.history.pushState({}, '', caseHref(window.location.pathname, id)); pushed.current = !!id; } catch { /* 履歴に積めなくても開く */ }
+    // 件を閉じて一覧へ戻る（履歴を戻れない時）も、件に入る時も、URL の指定で出していた表示を URL に残す
+    // 印は一覧から入った時だけ。件から件（子・親）へ移った時に付けると、「← 戻る」が一覧でなく前の件へ戻る
+    const fromList = !!id && !inCase.current;
+    try { window.history.pushState(fromList ? CASE_STATE : {}, '', id ? openCaseHref(window.location.pathname, id, viewNow.current, fromUrl.current) : closeCaseHref(window.location.pathname, viewNow.current, fromUrl.current)); pushed.current = fromList; } catch { /* 履歴に積めなくても開く */ }
     setCaseId(id); window.scrollTo?.(0, 0);
   };
   const agentsQ = usePluginData('agents', { companyId });
+  const secretaryQ = usePluginData('secretary', { companyId }); // 「秘書に話す」の相手の状態（設定が無い・見つからない・止まっている・読めない を出す）
 
   const [issues, setIssues] = useState(null);
   const [labels, setLabels] = useState([]);
@@ -134,8 +156,8 @@ export function BoardPage() {
     } catch { if (my === seq.current) setLoadError('board_err_load'); }
     finally { if (my === seq.current) loading.current = false; }
   }, [api, companyId, routines]);
-  // 会社が変わったら、前の会社のラベル・絞り込み・エラーを持ち越さない
-  useEffect(() => { setLabels([]); setFilter(newFilter()); setError(null); setMcol(null); }, [companyId]);
+  // 会社が変わったら、前の会社のラベル・絞り込み・エラー・開いていた件と表示を持ち越さない
+  useEffect(() => { setLabels([]); setFilter(newFilter()); setError(null); setMcol(null); readUrl(); }, [companyId, readUrl]);
   // 読む範囲（会社・定期の実行を出すか）が変わったら読み直す。絞り込みは消さない。件のページを開いている間は、全件の定期の読みを休む
   useEffect(() => {
     setIssues(null); setLoadError(null);
@@ -145,12 +167,15 @@ export function BoardPage() {
 
   const wasCase = useRef(false);
   useEffect(() => { if (wasCase.current && !caseId) load(true); wasCase.current = !!caseId; }, [caseId, load]); // 件のページから戻ったら、すぐ読み直す
-  const [view, setView] = useState(readView);
   const [sheet, setSheet] = useState(false);
   const [openCols, setOpenCols] = useState(() => new Set());
   const [adding, setAdding] = useState(false);
   const [over, setOver] = useState(null);
-  const pickView = v => { setView(v); writeView(v); };
+  // 右上の切り替えで選んだら、覚えて、URL の view を外す（読み直した時に URL の指定の表示へ戻らない）。履歴は増やさない
+  const pickView = v => {
+    setView(v); writeView(v); liked.current = v; fromUrl.current = false;
+    try { if (typeof window !== 'undefined' && /(^|[?&])view=/.test(window.location.search)) window.history.replaceState(window.history.state, '', `${window.location.pathname}${searchWithoutView(window.location.search)}`); } catch { /* URL を直せなくても切り替わる */ }
+  };
   const tog = (kind, value) => setFilter(f => toggleFilter(f, kind, value));
 
   const reject = useMemo(() => findRejectLabel(labels, REJECT_NAMES), [labels]);
@@ -210,7 +235,8 @@ export function BoardPage() {
   }
 
   const boardPath = `/${encodeURIComponent(companyPrefix || '')}/${BOARD_ROUTE}`;
-  const issueHref = i => caseHref(boardPath, i.id);
+  const hrefOfCase = id => openCaseHref(boardPath, id, view, fromUrl.current);
+  const issueHref = i => hrefOfCase(i.id);
   const tags = r => r.labelIds.map(id => labelById[id]).filter(Boolean).map(l => h('span', { key: l.id, className: 'aiob-tag' }, h('span', { className: 'aiob-dot', style: { background: safeColor(l.color, NEW_LABEL_COLOR) }, 'aria-hidden': 'true' }), l.name));
   const card = r => h('div', {
     key: r.id, className: 'aiob-card', 'data-board-card': r.id, 'aria-busy': busyId === r.id ? 'true' : undefined,
@@ -265,10 +291,11 @@ export function BoardPage() {
   }
 
   let body;
-  if (issues === null) body = h('p', { className: 'aiob-muted' }, t('loading'));
-  else if (view === 'desk') {
-    body = h(DeskView, { api, t, rows, agents, hrefOf: issueHref, openCase: goCase, onChanged: () => load(true) });
-  } else if (view === 'list') {
+  // 秘書の表示は、一覧を読んでいる間も DeskView を出したままにする（上の入力欄が作り直されて、入力中の文や focus が消えない）
+  if (view === 'desk') {
+    body = h(DeskView, { api, t, rows, agents, hrefOf: issueHref, openCase: goCase, onChanged: () => load(true), secretary: secretaryQ, companyId, listLoading: issues === null });
+  } else if (issues === null) body = h('p', { className: 'aiob-muted' }, t('loading'));
+  else if (view === 'list') {
     body = h('table', { className: 'aiob-table', 'data-board-list': '1' },
       h('thead', null, h('tr', null, h('th', null, t('board_th_title')), h('th', null, t('board_th_status')), narrow ? null : h('th', null, t('board_labels')), narrow ? null : h('th', null, t('board_agents')))),
       h('tbody', null, ...COLUMNS.flatMap(c => cols[c]).slice(0, listAll ? undefined : LIST_FOLD).map(r => h('tr', { key: r.id },
@@ -300,7 +327,7 @@ export function BoardPage() {
   }
 
   if (caseId) return h('div', { className: 'aio aiob', 'data-board': 'case' }, h('style', null, OFFICE_CSS + BOARD_CSS + CASE_CSS),
-    h(CasePage, { api, t, issueId: caseId, companyId, companyPrefix, agents, labels, backHref: boardPath, onBack: goCase(null), hrefOf: id => caseHref(boardPath, id), goCase }));
+    h(CasePage, { api, t, issueId: caseId, companyId, companyPrefix, agents, labels, backHref: closeCaseHref(boardPath, view, fromUrl.current), onBack: goCase(null), hrefOf: hrefOfCase, goCase }));
   return h('div', { className: 'aio aiob', 'data-board': '1' }, h('style', null, OFFICE_CSS + BOARD_CSS + CASE_CSS + DESK_CSS),
     h('div', { className: 'aiob-head' }, h('h1', null, t('board_title'))),
     head,
@@ -316,7 +343,21 @@ export function BoardSidebarLink({ context }) {
   useEffect(() => { let on = true; createApi().launcherState().then(s => { if (on && s?.lang) setLang(pickLang(s.lang)); }, () => {}); return () => { on = false; }; }, []);
   if (!prefix) return null;
   const t = translator(lang);
+  const boardPath = `/${encodeURIComponent(prefix)}/${BOARD_ROUTE}`;
+  // 今がボードのページなら、全画面の移動にせず履歴に積んで画面の中で切り替える（本体のリンクの扱いが全画面の移動でも SPA でも、押した後に表示が変わる）。
+  // ボードのページでない時は、本体のリンクの動きに任せる（開き直すので、URL の ?view= から表示が決まる）
+  const go = href => e => {
+    if (typeof window === 'undefined' || e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; // 新しいタブで開く操作はそのまま
+    const plan = sidebarClickPlan({ pathname: window.location.pathname, search: window.location.search, boardPath, href });
+    if (plan === 'host') return;
+    e.preventDefault();
+    if (plan === 'same') return;
+    try { window.history.pushState({}, '', href); window.dispatchEvent(new PopStateEvent('popstate')); window.scrollTo?.(0, 0); } catch { window.location.assign(href); }
+  };
+  // 印の形: 「タスクボード」は四角、「秘書」は丸（見分けるため。色は同じ変数）
+  const mark = radius => h('span', { 'aria-hidden': 'true', style: { display: 'inline-block', width: 10, height: 10, borderRadius: radius, border: '2px solid var(--aio-accent)' } });
+  const deskHref = secretaryHref(boardPath);
   return h('div', { className: 'aio', 'data-board-sidebar': '1' }, h('style', null, OFFICE_CSS),
-    h(Link, { kind: 'nav', href: `/${encodeURIComponent(prefix)}/${BOARD_ROUTE}`, 'data-board-nav': '1' },
-      h('span', { 'aria-hidden': 'true', style: { display: 'inline-block', width: 10, height: 10, borderRadius: 3, border: '2px solid var(--aio-accent)' } }), t('sidebar_board')));
+    h(Link, { kind: 'nav', href: boardPath, 'data-board-nav': '1', onClick: go(boardPath) }, mark(3), t('sidebar_board')),
+    h(Link, { kind: 'nav', href: deskHref, 'data-board-nav': 'secretary', onClick: go(deskHref) }, mark('50%'), t('board_view_desk')));
 }
