@@ -34,15 +34,15 @@ test('worker: approval.created の出来事で card を送り、口 /v1/tick の
   t.after(() => srv.server.close());
   const state = new Map();
   const k = x => `${x.scopeKind}|${x.scopeId}|${x.namespace}|${x.stateKey}`;
-  const handlers = {}; const actions = {}; const logs = [];
-  const approvals = [{ id: 'a1', companyId: CO, type: 'request_board_approval', status: 'pending', payload: { title: '返信の承認', summary: 's' }, createdAt: '2026-11-10T00:00:00Z' }];
+  const handlers = {}; const registered = {}; const actions = {}; const logs = [];
+  const approvals = [{ id: 'a1', companyId: CO, type: 'request_board_approval', status: 'pending', payload: { title: '返信の承認', summary: '取引先 A 社から 12 月 3 日に届いた見積もりの依頼への返信です。本文は下に書きました。', body: 'お世話になっております。見積もりを添えてお送りします。', to: 'a@example.com' }, createdAt: '2026-11-10T00:00:00Z' }];
   const decided = [];
   const ctx = {
     config: { get: async () => ({ notifyUrl: srv.url, notifyKey: { type: 'secret_ref', secretId: 's1' } }) },
     secrets: { resolve: async () => KEY },
     http: { fetch: (u, i) => fetch(u, i) },
     companies: { list: async () => [{ id: CO }] },
-    events: { on: (ev, fn) => { handlers[ev] = fn; } },
+    events: { on: (ev, fn) => { (registered[ev] ||= []).push(fn); handlers[ev] = fn; } },
     actions: { register: (name, fn) => { actions[name] = fn; } },
     logger: { warn: (m, meta) => logs.push(JSON.stringify([m, meta])), info: () => {} },
     state: { get: async x => structuredClone(state.get(k(x))), set: async (x, v) => { state.set(k(x), structuredClone(v)); } },
@@ -55,7 +55,9 @@ test('worker: approval.created の出来事で card を送り、口 /v1/tick の
     issues: { list: async () => [], listInteractions: async () => [] },
   };
   await plugin.definition.setup(ctx);
-  assert.deepEqual(Object.keys(handlers).sort(), ['approval.created', 'approval.decided', 'issue.comment.created']);
+  assert.deepEqual(Object.keys(handlers).sort(), ['approval.created', 'approval.decided', 'issue.comment.created', 'issue.created', 'plugin.*']);
+  // コメントの出来事は、話の受け手の後に通知の報告の受け手を別に登録する（片方の失敗がもう片方を止めない）
+  assert.equal(registered['issue.comment.created'].length, 2);
   assert.deepEqual(Object.keys(actions).sort(), ['keys.request', 'keys.revokeAll', 'keys.status', 'link.confirm', 'link.list', 'link.pending', 'link.remove', 'link.role', 'link.start', 'link.status']);
   // 判断の key の操作は、画面から送る値の人でなく本体のログインで決まる人（actor）で動く。hostUrl が無い会社では依頼を作らない
   assert.deepEqual(await actions['keys.request']({ userId: 'u1' }, { companyId: CO, actor: { type: 'agent', agentId: 'g1' } }), { ok: false, reason: 'not-configured' });
@@ -76,6 +78,30 @@ test('worker: approval.created の出来事で card を送り、口 /v1/tick の
   assert.equal((await tickApi('nope')).status, 400);
   assert.equal(srv.s.puts.length, 1);
   assert.ok(!logs.join('\n').includes(KEY));
+});
+
+test('worker: 外の質問の口は plugin.* の出来事から、設定にある出どころの一覧だけを覚える（出どころの id は本体の付けた名前から取る）', async () => {
+  const state = new Map();
+  const k = x => `${x.scopeKind}|${x.scopeId}|${x.namespace}|${x.stateKey}`;
+  const handlers = {};
+  const ctx = {
+    config: { get: async () => ({ outsideQuestions: { sources: { 'example.src': { companyId: CO, members: ['u1'] } } } }) },
+    secrets: { resolve: async () => KEY }, http: { fetch: (u, i) => fetch(u, i) },
+    events: { on: (ev, fn) => { handlers[ev] = fn; }, emit: async () => {} },
+    actions: { register: () => {} }, logger: { warn: () => {}, info: () => {} },
+    state: { get: async x => structuredClone(state.get(k(x))), set: async (x, v) => { state.set(k(x), structuredClone(v)); } },
+  };
+  await plugin.definition.setup(ctx);
+  const snapOf = () => state.get(`company|${CO}|mobile|oqSnap`) || {};
+  const items = [{ id: 'q1', title: 't', question: 'q?', options: [{ id: 'a', label: 'A' }] }];
+  // ほかの plugin が example.src を名乗る（actorId が違う）・設定に無い出どころ・会社の無い出来事は覚えない
+  await handlers['plugin.*']({ eventType: 'plugin.example.src.questions', actorType: 'plugin', actorId: 'other.plugin', companyId: CO, payload: { v: 1, items } });
+  await handlers['plugin.*']({ eventType: 'plugin.other.plugin.questions', actorType: 'plugin', actorId: 'other.plugin', companyId: CO, payload: { v: 1, items } });
+  await handlers['plugin.*']({ eventType: 'plugin.example.src.questions', actorType: 'plugin', actorId: 'example.src', payload: { v: 1, items } });
+  assert.deepEqual(snapOf(), {});
+  await handlers['plugin.*']({ eventType: 'plugin.example.src.questions', actorType: 'plugin', actorId: 'example.src', companyId: CO, payload: { v: 1, items } });
+  assert.deepEqual(Object.keys(snapOf()), ['example.src']);
+  assert.deepEqual(snapOf()['example.src'].items.map(x => x.id), ['q1']);
 });
 
 test('worker: hostUrl は https だけを受ける', () => {

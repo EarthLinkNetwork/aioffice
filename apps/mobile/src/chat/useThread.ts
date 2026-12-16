@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import type { ChatMessage, NotifyClient, Thread, ThreadStatus } from '../notify/client';
-import { pushReloads, type PushTarget } from '../notify/push-logic';
+import { openThreads, pushReloads, type PushTarget } from '../notify/push-logic';
 import { lastAt, mergeMessages, nextPoll, showThinking } from './logic';
 
 export type PushSignal = { target: PushTarget; n: number } | null;
@@ -56,6 +56,8 @@ export function useThread({ client, bindingId, threadId: initial, waitForThread 
     return () => clearTimeout(t);
   }, [threadId, thinking, startedAt, messages, status, missed, readMore]);
 
+  // 画面に出ている話を、開いている間の通知の出し方（native.ts の installForegroundHandler）に知らせる。この話の返事は鳴らさず読み直す
+  useEffect(() => (threadId ? openThreads.enter({ bindingId, threadId }) : undefined), [bindingId, threadId]);
   useEffect(() => {
     if (threadId && push && pushReloads(push.target, { bindingId, threadId })) readMore().catch(() => undefined);
   }, [push]);

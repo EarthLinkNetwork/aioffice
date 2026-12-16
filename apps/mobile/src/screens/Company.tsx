@@ -1,35 +1,55 @@
-// ③ 会社（部署ごとのサマリー → 担当）と ③-2 部署を押した時（担当の一覧）。中身は通知 API の overview と担当の一覧（agents）。
+// ③ 会社（会社の運用 = 業務ルールの入口、部署ごとのサマリー → 担当）と ③-2 部署を押した時（担当の一覧）。中身は通知 API の overview と担当の一覧（agents）と業務ルールの数。
 import { useEffect, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, View } from 'react-native';
-import type { AgentDirectory, ChatAgent, NotifyClient, Overview } from '../notify/client';
+import type { AgentDirectory, ChatAgent, NotifyClient, Overview, RulesPage } from '../notify/client';
 import { deptRows, type DeptRow } from '../chat/logic';
+import { countLine, hasNew } from '../rules/logic';
 import { useColors, type Colors } from '../theme';
 import { Avatar, Chip, Sec, T } from '../ui';
 
 // 頭文字の丸の色（mock: 緑・紫・青・赤の順）
 const avColor = (c: Colors, i: number) => [c.ok, c.sns, c.accent, c.urgent][i % 4];
 
-export function Company({ client, bindingId, onDept, onToast }: {
-  client: NotifyClient; bindingId: string; onDept: (row: DeptRow, color: number) => void; onToast: (m: string) => void;
+export function Company({ client, bindingId, onDept, onRules, onToast }: {
+  client: NotifyClient; bindingId: string; onDept: (row: DeptRow, color: number) => void; onRules: () => void; onToast: (m: string) => void;
 }) {
   const c = useColors();
   const [ov, setOv] = useState<Overview | null>(null);
   const [dir, setDir] = useState<AgentDirectory | null>(null);
+  const [rules, setRules] = useState<RulesPage | null>(null);
+  const [rulesFailed, setRulesFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  // 読めた方だけ出す。読めなかった方は前の状態を残し、知らせを出す
+  // 読めた方だけ出す。読めなかった方は前の状態を残し、知らせを出す（業務ルールの数は読めなくても行は出す）
   const load = async () => {
-    const [o, d] = await Promise.allSettled([client.overview(bindingId), client.chatAgents(bindingId)]);
+    const [o, d, r] = await Promise.allSettled([client.overview(bindingId), client.chatAgents(bindingId), client.listRules(bindingId)]);
     if (o.status === 'fulfilled') setOv(o.value);
     if (d.status === 'fulfilled') setDir(d.value);
+    if (r.status === 'fulfilled') { setRules(r.value); setRulesFailed(false); } else setRulesFailed(true);
     if (o.status === 'rejected' || d.status === 'rejected') onToast('会社の様子の一部を読めませんでした。引いてもう一度');
     setLoaded(true);
   };
-  useEffect(() => { setOv(null); setDir(null); setLoaded(false); load(); }, [bindingId]);
+  useEffect(() => { setOv(null); setDir(null); setRules(null); setLoaded(false); load(); }, [bindingId]);
   const rows = deptRows(ov, dir);
   return (
     <ScrollView contentContainerStyle={{ paddingHorizontal: 12, paddingBottom: 24, gap: 8 }}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={async () => { setRefreshing(true); await load(); setRefreshing(false); }} />}>
+      {/* 会社の運用（mock: 「🏢 会社」→「業務ルール」。たまに直す決まりなので会社の中に置く・2026-11-27 決定） */}
+      <T weight="bold" style={{ fontSize: 11.5, color: c.sub, letterSpacing: 0.7 }}>会社の運用</T>
+      <Pressable onPress={onRules} accessibilityRole="button" accessibilityLabel="業務ルールを開く"
+        style={({ pressed }) => ({ backgroundColor: c.card, borderWidth: 1, borderColor: c.line, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 10, flexDirection: 'row', gap: 10, alignItems: 'center', opacity: pressed ? 0.7 : 1 })}>
+        <T style={{ fontSize: 18 }}>📏</T>
+        <View style={{ flex: 1 }}>
+          <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
+            <T weight="bold">業務ルール</T>
+            {/* mock の「新しい」の印: 7 日の内に直された・作られた物がある時だけ */}
+            {hasNew(rules, Date.now()) ? <View style={{ backgroundColor: c.accent, borderRadius: 5, paddingHorizontal: 5 }}><T weight="bold" style={{ fontSize: 10, lineHeight: 16, color: c.accentInk }}>新しい</T></View> : null}
+          </View>
+          <T style={{ fontSize: 12, color: c.sub }}>{!loaded ? ' ' : rulesFailed && !rules ? '数を読めませんでした（押すと開きます）' : countLine(rules)}</T>
+        </View>
+        <T style={{ color: c.sub }}>›</T>
+      </Pressable>
+      <T weight="bold" style={{ fontSize: 11.5, color: c.sub, letterSpacing: 0.7, marginTop: 4 }}>部署</T>
       {ov?.whole.summary ? <Sec><T weight="bold">全体</T><T style={{ fontSize: 13 }}>{ov.whole.summary}</T></Sec> : null}
       {rows.map((r, i) => (
         <Pressable key={r.key} onPress={() => onDept(r, i)} accessibilityRole="button"

@@ -53,6 +53,7 @@ License / ライセンス: [Apache-2.0](LICENSE)
 | `src/ui.mjs` | 本体の画面「AI Office」（`/<会社の prefix>/ai-office`）: スマホとつなぐ・判断を受けるために承認する・つないでいるスマホ。mock は `docs/mocks/plugin-link-page-mock.html` |
 | `src/relay.mjs` | 送る・消す・押された操作を許可の一覧で確かめて反映する・結びつけ・判断の key の手入れ・key の無い人へのお知らせ |
 | `src/worker.mjs` | 出来事（approval.created・decided）・30 秒ごとに探す・15 秒ごとに取りに行く（片付いていない card がある間だけ） |
+| `src/outside-questions.mjs` | 外の質問の口: 別の plugin が出す質問を card にし、本人がアプリで押した答えだけをその plugin に返す（plugin どうしの出来事）。書き方は `plugins/mobile/README.md` |
 
 - 初めて入れる回は、今ある件を受信箱に入れるだけで push しません。後から結びついた人・中身の更新・key を承認した時点で open の判断にも push しません。
 - 課題ごとの判断カードは「確認」（accept / reject）だけを card にします。選ぶ・答える種類は、答えの中身を渡す口が本体の SDK に無いため web で答えます。

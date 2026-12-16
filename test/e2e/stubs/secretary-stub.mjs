@@ -20,7 +20,8 @@ for (const it of mine.filter(i => i.originKind === ORIGIN && ['todo', 'in_progre
   const body = String(issue.description || '');
   const events = ((body.split(/## (?:Events|出来事)/)[1] || '').match(/^\d+\. /gm) || []).length;
   const pref = (body.match(/E2E-PREF-[a-z0-9]+/) || [null])[0];
-  const proposals = [{ title: `e2e: ${events} events${pref ? ` / saw ${pref}` : ''}`, detail: 'stub proposal', evidence: [], deep: false }];
+  const proposals = [{ title: `e2e: ${events} events${pref ? ` / saw ${pref}` : ''}`, detail: 'stub proposal', evidence: [], deep: false, ask: 'Shall I handle this?', options: [{ label: 'Handle it', effect: 'The secretary handles it.', recommended: true }, { label: 'Leave it', effect: 'Nothing happens.' }] }];
+  // 今の秘書は選択肢が 2 つに満たない提案を確認待ちにしない（書き直しに回す）。本物の秘書と同じく選択肢つきで書く（2026-12-16 公開の CI の秘書の段）
   await call('POST', `/issues/${issue.id}/comments`, { body: `1. ${proposals[0].title}\n\n\`\`\`json\n${JSON.stringify({ proposals })}\n\`\`\`` });
   await call('PATCH', `/issues/${issue.id}`, { status: 'done' }); // in_review には plugin が動かす（担当の in_review は本体が断る）
   console.log(`answered ${issue.identifier || issue.id}: ${proposals[0].title}`);

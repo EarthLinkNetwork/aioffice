@@ -12,7 +12,7 @@ const WORDS_FILE = fileURLToPath(new URL('./company-words.mjs', import.meta.url)
 // 画像・font などの binary を除く全部の file を調べる（public/ の下は全部が公開の repo に写り、public にすると全部読まれる・2026-11-17）
 // .eln の記録（レビューの記録）も写るので調べる
 // package-lock.json は外の部品の名前の一覧（npm の commander など）なので調べない
-const SKIP = new Set(['.git', 'node_modules', 'dist', 'ios', 'android', '.expo', 'package-lock.json']);
+const SKIP = new Set(['.git', 'node_modules', 'dist', 'ios', 'android', 'android-dist', '.expo', 'package-lock.json']); // android-dist は手元の build の AAB（.gitignore 済み）
 const BINARY = /\.(png|jpe?g|gif|webp|ico|icns|ttf|otf|woff2?|mp4|mov|pdf|zip|gz|tgz|wasm|car)$/i;
 // 語ごとに、置いてよいファイルを 1 つずつ決める（ほかのファイルに入ったら落とす）
 // 「Daily Times」はアプリの下のタブの名前（2026-11-14 承認の mock docs/mocks/app-chat-mock.html）。名前はこの 1 か所と、その試験だけに置く

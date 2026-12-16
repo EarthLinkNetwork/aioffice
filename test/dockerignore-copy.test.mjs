@@ -43,3 +43,26 @@ test('判定の形: 一覧の下は許し、一覧に無い兄弟は断る', () 
   assert.ok(!covered('plugins/office2', allow));
   assert.deepEqual(copySources(['COPY --from=runtime /a /b', 'COPY a b /dst/', 'COPY --chown=1:1 c /d']), ['a', 'b', 'c']);
 });
+
+// 2026-12-16 に secretary が board の case-lib.mjs を読むのに image に写しておらず、公開用の container の build が落ちた。
+// image に入れる plugin が相対の道で読む file は、全部 Dockerfile で写していること
+test('image に入れる plugin が読む外の file は、どれも Dockerfile で写している', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const root = new URL('..', import.meta.url).pathname;
+  const df = fs.readFileSync(path.join(root, 'packages/aioffice/Dockerfile'), 'utf8');
+  const copied = [...df.matchAll(/^COPY\s+(\S+)\s+\/src\/(\S+)/gm)].map(m => m[2].replace(/\/$/, ''));
+  const built = [...df.matchAll(/^COPY plugins\/([a-z-]+)\s+\/src\/plugins\/\1\s*$/gm)].map(m => m[1]);
+  assert.ok(built.length >= 6, `image に入れる plugin: ${built.join(',')}`);
+  const missing = [];
+  for (const p of built) {
+    const dir = path.join(root, 'plugins', p, 'src');
+    for (const f of fs.readdirSync(dir).filter(x => x.endsWith('.mjs') || x.endsWith('.js'))) {
+      for (const m of fs.readFileSync(path.join(dir, f), 'utf8').matchAll(/from '((?:\.\.\/)+[^']+)'/g)) {
+        const target = path.relative(root, path.resolve(dir, m[1]));
+        if (!copied.some(c => target === c || target.startsWith(c + '/'))) missing.push(`${p}/src/${f} → ${target}`);
+      }
+    }
+  }
+  assert.deepEqual(missing, []);
+});

@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHttpClient } from '../apps/mobile/src/notify/http.ts';
 import { createFakeClient } from '../apps/mobile/src/notify/fake.ts';
-import { tapTarget, tapTargetOf, pushReloads } from '../apps/mobile/src/notify/push-logic.ts';
+import { tapTarget, tapTargetOf, pushReloads, foregroundBehavior, createOpenThreads } from '../apps/mobile/src/notify/push-logic.ts';
+import { readFileSync } from 'node:fs';
 import { MAIN_TABS } from '../apps/mobile/src/chat/labels.ts';
 import {
   THINKING, MAX_TEXT, POLL_MS, POLL_MAX_MS, statusLabel, dayLabel, threadMeta, showThinking, nextPoll, mergeMessages, lastAt,
@@ -216,9 +217,9 @@ test('fake: 秘書との新しい話を作ると一覧に出て、少し後に�
 
 // ---- 下のタブ・画面の行き来
 
-test('下のタブは 受信箱・秘書・Daily Times・会社 の順（設定はタブに置かない）', () => {
-  assert.deepEqual(MAIN_TABS.map(t => t.label), ['受信箱', '秘書', 'Daily Times', '会社']);
-  assert.deepEqual(MAIN_TABS.map(t => t.icon), ['📥', '💬', '📰', '🏢']);
+test('下のタブは 受信箱・秘書・ボード・Daily Times・会社 の順（設定はタブに置かない）', () => {
+  assert.deepEqual(MAIN_TABS.map(t => t.label), ['受信箱', '秘書', 'ボード', 'Daily Times', '会社']);
+  assert.deepEqual(MAIN_TABS.map(t => t.icon), ['📥', '💬', '🗂️', '📰', '🏢']);
   assert.equal(MAIN_TABS.some(t => t.label === '設定'), false);
 });
 
@@ -377,6 +378,48 @@ test('push で届いた返事: 開いている話の時だけ読み直す', () =
   assert.equal(pushReloads({ bindingId: 'b1', cardId: 'c1' }, open), false);
   assert.equal(pushReloads({ bindingId: 'b1', threadId: 't1' }, null), false);
   assert.equal(pushReloads(null, open), false);
+});
+
+// ---- アプリを開いている間に届いた通知（2026-12-07 の決定 C・範囲 docs/review/2026-12-07-card-chat-notify-scope.md）
+// handler が無いと expo-notifications は開いている間の通知を出さない。受信箱にいる間に返事が来ても banner も音も無く、答えが戻らないと感じた
+
+const ON = { shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true, shouldSetBadge: true };
+const OFF = { shouldShowBanner: false, shouldShowList: false, shouldPlaySound: false, shouldSetBadge: false };
+
+test('開いている間の通知: 受信箱にいる→鳴る・同じ話を開いている→鳴らさない・別の話→鳴る・判断の件→鳴る・形の分からない通知→鳴る', () => {
+  const reply = { bindingId: 'b1', threadId: 't1', agentName: '事務担当' };
+  assert.deepEqual(foregroundBehavior(reply, []), ON); // 受信箱など話を出していない画面
+  assert.deepEqual(foregroundBehavior(reply, [{ bindingId: 'b1', threadId: 't1' }]), OFF); // その話を開いている（画面が読み直す）
+  assert.deepEqual(foregroundBehavior(reply, [{ bindingId: 'b1', threadId: 't2' }]), ON); // 別の話
+  assert.deepEqual(foregroundBehavior(reply, [{ bindingId: 'b2', threadId: 't1' }]), ON); // 別の会社の同じ id
+  assert.deepEqual(foregroundBehavior({ bindingId: 'b1', cardId: 'c1' }, [{ bindingId: 'b1', threadId: 't1' }]), ON); // 判断の件
+  assert.deepEqual(foregroundBehavior(null, [{ bindingId: 'b1', threadId: 't1' }]), ON);
+  assert.deepEqual(foregroundBehavior(reply, [{ bindingId: 'b9', threadId: 't9' }, { bindingId: 'b1', threadId: 't1' }]), OFF);
+});
+
+test('開いている話の一覧: 開いた画面が閉じたら外れる・同じ話を 2 つの画面が出していれば両方が閉じるまで残る・2 回閉じても数を崩さない', () => {
+  const o = createOpenThreads();
+  assert.deepEqual(o.list(), []);
+  const leave1 = o.enter({ bindingId: 'b1', threadId: 't1' });
+  const leave2 = o.enter({ bindingId: 'b1', threadId: 't1' });
+  assert.deepEqual(o.list(), [{ bindingId: 'b1', threadId: 't1' }]);
+  leave1(); leave1();
+  assert.deepEqual(o.list(), [{ bindingId: 'b1', threadId: 't1' }]);
+  leave2();
+  assert.deepEqual(o.list(), []);
+});
+
+test('開いている間の通知: native.ts が setNotificationHandler を foregroundBehavior で 1 回だけ登録し、App が呼び、話の画面が開いている話を知らせる', () => {
+  const native = readFileSync(new URL('../apps/mobile/src/native.ts', import.meta.url), 'utf8');
+  assert.equal(native.match(/Notifications\.setNotificationHandler\(/g)?.length, 1);
+  assert.match(native, /handleNotification: async n => foregroundBehavior\(tapTargetOf\(n\.request\.content, n\.request\.trigger\), openThreads\.list\(\)\)/);
+  assert.match(native, /if \(handlerInstalled\) return;/);
+  const app = readFileSync(new URL('../apps/mobile/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /installForegroundHandler\(\)/);
+  const hook = readFileSync(new URL('../apps/mobile/src/chat/useThread.ts', import.meta.url), 'utf8');
+  assert.match(hook, /openThreads\.enter\(\{ bindingId, threadId \}\)/);
+  const appJson = JSON.parse(readFileSync(new URL('../apps/mobile/app.json', import.meta.url), 'utf8'));
+  assert.equal(appJson.expo.version, '1.1.3'); assert.equal(appJson.expo.ios.buildNumber, '19');
 });
 
 // 独立レビュー P2（別の話を開いて別の話へ送る）: 通知から開くと積み重ねはいつも [秘書, 話] で長さが同じ。担当が通知に無い・同じ担当の時に

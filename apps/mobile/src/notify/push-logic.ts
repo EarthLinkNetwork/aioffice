@@ -42,6 +42,40 @@ export function tapTargetOf(content: { data?: unknown; title?: string | null } |
 export const pushReloads = (t: PushTarget | null, open: { bindingId: string; threadId: string } | null): boolean =>
   !!t && !!open && isThreadTarget(t) && t.bindingId === open.bindingId && t.threadId === open.threadId;
 
+// 今画面に出ている話（話の画面・判断カードの画面の「この件の話」）。useThread が開いた時に入れ、閉じた時に外す。
+// 同じ話を 2 つの画面が出していても、両方が閉じるまで残す（数で持つ）
+export type OpenThread = { bindingId: string; threadId: string };
+export function createOpenThreads() {
+  const open = new Map<string, { t: OpenThread; n: number }>();
+  const keyOf = (t: OpenThread) => JSON.stringify([t.bindingId, t.threadId]);
+  return {
+    enter(t: OpenThread): () => void {
+      const k = keyOf(t);
+      const cur = open.get(k);
+      if (cur) cur.n++; else open.set(k, { t: { bindingId: t.bindingId, threadId: t.threadId }, n: 1 });
+      let left = false;
+      return () => {
+        if (left) return;
+        left = true;
+        const c = open.get(k);
+        if (!c) return;
+        if (c.n <= 1) open.delete(k); else c.n--;
+      };
+    },
+    list: (): OpenThread[] => [...open.values()].map(x => x.t),
+  };
+}
+export const openThreads = createOpenThreads();
+
+// アプリを開いている間に届いた通知の出し方（expo-notifications の setNotificationHandler が返す形）。
+// 開いている話と同じ話の返事は、画面がその場で読み直すので banner も音も出さない。それ以外（受信箱など別の画面・別の話・判断の件・形の分からない通知）は
+// 閉じている時と同じに banner・一覧・音・バッジを出す（返事が来たことを別の画面にいる人に知らせる・2026-12-07 の決定 C）
+export type ForegroundBehavior = { shouldShowBanner: boolean; shouldShowList: boolean; shouldPlaySound: boolean; shouldSetBadge: boolean };
+export function foregroundBehavior(t: PushTarget | null, open: readonly OpenThread[]): ForegroundBehavior {
+  const show = !open.some(o => pushReloads(t, o));
+  return { shouldShowBanner: show, shouldShowList: show, shouldPlaySound: show, shouldSetBadge: show };
+}
+
 export type PushDeps = {
   requestPermission(): Promise<boolean>;
   getToken(): Promise<string>;

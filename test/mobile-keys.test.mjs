@@ -122,7 +122,7 @@ beforeEach(async () => {
   const notify = createNotifyClient({ baseUrl: srv.url, getKey: async () => KEY });
   const decisions = createDecisionsClient({ baseUrl: srv.url });
   const hostAuth = createHostAuthClient({ baseUrl: srv.url });
-  relay = createRelay({ ctx, notifyFor: async () => notify, decisionsFor: async () => decisions, hostAuthFor: async () => hostAuth, pageUrlFor: async () => 'https://paperclip.example.com/EXA/ai-office', now: () => clockRef.now });
+  relay = createRelay({ ctx, judgeCards: false, notifyFor: async () => notify, decisionsFor: async () => decisions, hostAuthFor: async () => hostAuth, pageUrlFor: async () => 'https://paperclip.example.com/EXA/ai-office', now: () => clockRef.now });
   h.members = [member('u1'), member('u2'), member('adm', 'owner')];
 });
 afterEach(() => srv.server.close());
@@ -263,7 +263,7 @@ test('お知らせしか無い間は、押された操作を取りに行かな�
 
 test('会社ごとの判断を読む設定（hostUrl）が無い会社では、お知らせを出さない', async () => {
   const notify = createNotifyClient({ baseUrl: srv.url, getKey: async () => KEY });
-  relay = createRelay({ ctx, notifyFor: async () => notify, decisionsFor: async () => null, hostAuthFor: async () => null, now: () => clockRef.now });
+  relay = createRelay({ ctx, judgeCards: false, notifyFor: async () => notify, decisionsFor: async () => null, hostAuthFor: async () => null, now: () => clockRef.now });
   await bind('u1');
   await relay.syncCompany(CO);
   assert.ok(!srv.s.puts.some(p => p.cid.includes(':notice.')));

@@ -10,7 +10,8 @@ import { definePlugin, runWorker } from '@paperclipai/plugin-sdk';
 import { mailStore, mailRoute, MAIL_ROUTE_KEYS } from './mail-worker.mjs';
 import { slackStore, slackStatus, slackPreview, slackConfirm, slackOff, slackTest, slackDeliver, createVerifyNonce, createSavedDest, nonceUrl, savedUrl } from './slack-worker.mjs';
 import {
-  checkTickBody, eventRow, makeBudget, singleFlight, serialQueue, mutex, reconcileApprovals, reconcileKind, selectStuck, decisionPage, unanswered, redactSecrets, safeTitle, RETENTION, failingAgents, stepStreaks, digestSlot, digestTitle, digestBody, noticeKey, t, EVENT_KINDS,
+  WITHHELD_EVENT_RE, withheldRow, withheldIds,
+  checkTickBody, eventRow, makeBudget, singleFlight, serialQueue, mutex, reconcileApprovals, reconcileKind, selectStuck, decisionPage, unanswered, proposalIssues, redactSecrets, safeTitle, RETENTION, failingAgents, stepStreaks, digestSlot, digestTitle, digestBody, noticeKey, t, EVENT_KINDS,
   LIMIT_KINDS, OPEN_STATUSES, defaultAiLimits, effectiveAiLimits, stopsOnSpend, limitGuardOn, openaiWindows, claudeWindows, limitState, creditsReading, creditsSpend, overageState, isQuotaFailure, limitResetAt,
   contractPeers, pauseTargets, pauseAction, toIso, providerGroup, liveWindows, betterUntil, pauseNotice, resumedNotice, budgetNotice, hardIncidents, keepOnly,
 } from './lib.mjs';
@@ -18,6 +19,15 @@ import {
 const NS_TABLES = ns => ({ events: `${ns}.events`, notices: `${ns}.notices`, pauses: `${ns}.limit_pauses` });
 const DIGEST = companyId => ({ scopeKind: 'company', scopeId: companyId, stateKey: 'digest' });
 const DSCAN = companyId => ({ scopeKind: 'company', scopeId: companyId, stateKey: 'decision_scan' });
+export const WITHHELD = companyId => ({ scopeKind: 'company', scopeId: companyId, stateKey: 'cards_withheld' });
+// 受信箱の plugin の出来事 cards-withheld を受けて、止めている問いの一覧を会社の state に残す（setup の中の受け口と試験が呼ぶ）
+export async function handleWithheld(deps, ev) {
+  if (!ev?.companyId || !WITHHELD_EVENT_RE.test(String(ev.eventType || ''))) return false;
+  const row = withheldRow(ev.payload, deps.now());
+  if (!row) return false;
+  await deps.state.set(WITHHELD(ev.companyId), row);
+  return true;
+}
 const STREAK = companyId => ({ scopeKind: 'company', scopeId: companyId, stateKey: 'fail_streak' }); // 担当ごとの続けての失敗の数
 // 上限の設定（aiLimits・flag）と同じ契約の担当の一覧。event の処理も読むので、/tick で受けた物を写しておく（範囲 7 の 9）
 export const LIMCFG = companyId => ({ scopeKind: 'company', scopeId: companyId, stateKey: 'ai_limits' });
@@ -434,11 +444,28 @@ export async function handleTick(deps, companyId, body) {
       // 判断待ち: 開いた課題を id の順に 1 回 50 件まで読み、続きの位置と見つけた知らせの key を会社の state に残す。
       // 見つけた知らせはその回に足す。消すのは全部を読み終えた周だけ（読んでいない課題の知らせを消さない・独立レビュー P1-3）
       const scan = (await deps.state.get(DSCAN(companyId))) || { cursor: null, keys: [] };
+      // 受信箱の plugin が出す前の判定で止めている問いは、判断待ちとして知らせない（出ている知らせは、周の終わりに消える）。一覧が古い時は知らせる
+      const held = withheldIds(await deps.state.get(WITHHELD(companyId)).catch(() => null), deps.now());
+      let heldSkipped = 0;
       const { page, last: pageLast } = decisionPage(issues, scan.cursor);
       let added = 0, finished = pageLast;
-      for (const i of page) {
+      // 秘書の提案は、巡回の順を待たずに確認待ちの全部（100 件まで・秘書が問いを付ける範囲と同じ）を毎回先に読む（仕様 2026-12-03-secretary-reach-user 保証 1: 作られてから 10 分以内）。
+      // 見つけた知らせの key は周の印（scan.keys）に入れず、この回の分だけ周の終わりに残す。通常の巡回では提案を読み飛ばす。
+      // 先に読む物と巡回で読む物の境をまたぐと、答えた物が残る・答えていない物が消える（codex P2 3 件）ので、境を作らない
+      const direct = proposalIssues(issues, 100); const directIds = new Set(direct.map(i => i.id)); const directKeys = [];
+      for (const i of direct) {
         if (budget.over()) { finished = false; out.partial = true; break; }
         for (const x of unanswered(await deps.issues.listInteractions(i.id, companyId))) {
+          if (held.has(x.id)) { heldSkipped++; continue; }
+          const n = { key: noticeKey('decision', x.id), kind: 'decision', originId: i.id, title: `${t(lang, 'decision_t')}: ${i.identifier ? `${i.identifier} ` : ''}${safeTitle(x.title || i.title || '', 160)}` };
+          await deps.store.addNotice(companyId, n); directKeys.push(n.key); added++;
+        }
+      }
+      for (const i of page) {
+        if (budget.over()) { finished = false; out.partial = true; break; }
+        if (directIds.has(i.id)) { scan.cursor = i.id; continue; }
+        for (const x of unanswered(await deps.issues.listInteractions(i.id, companyId))) {
+          if (held.has(x.id)) { heldSkipped++; continue; }
           const n = { key: noticeKey('decision', x.id), kind: 'decision', originId: i.id, title: `${t(lang, 'decision_t')}: ${i.identifier ? `${i.identifier} ` : ''}${safeTitle(x.title || i.title || '', 160)}` };
           await deps.store.addNotice(companyId, n); scan.keys.push(n.key); added++;
         }
@@ -446,11 +473,11 @@ export async function handleTick(deps, companyId, body) {
       }
       let removed = 0;
       if (finished) {
-        const keep = new Set(scan.keys);
+        const keep = new Set([...scan.keys, ...directKeys]);
         for (const n of (await deps.store.listNotices(companyId, { kinds: ['decision'] })).filter(n => n.kind === 'decision' && !keep.has(n.key))) { await deps.store.removeNotice(companyId, n.key); removed++; }
         await deps.state.set(DSCAN(companyId), { cursor: null, keys: [] });
       } else await deps.state.set(DSCAN(companyId), { cursor: scan.cursor, keys: [...new Set(scan.keys)] });
-      out.decision = { found: added, removed, scanDone: finished };
+      out.decision = { found: added, removed, scanDone: finished, ...(heldSkipped && { withheld: heldSkipped }) };
     }
     // 朝夕のまとめ（その回を過ぎて最初の見回りで 1 通・同じ回は二度作らない）
     const slot = digestSlot(deps.now(), settings.timeZone);
@@ -541,6 +568,7 @@ const plugin = definePlugin({
       // Slack への届け（S1〜S8）: 送りの記録の表・知らせの表・秘密・本体の外への口・起動係の照合の口
       slack: slackStore(ctx.db), notices: store, secrets: ctx.secrets, http: ctx.http, verifyNonce: createVerifyNonce(nonceUrl(process.env)), savedDest: createSavedDest(savedUrl(process.env)), sleep: ms => new Promise(r => setTimeout(r, ms)), slackFlight: singleFlight(),
       mail: mailStore(ctx.db), mailFlight: singleFlight() };
+    ctx.events.on('plugin.*', async ev => { try { await handleWithheld(D, ev); } catch (e) { warn(D, 'cards-withheld failed', e); } });
     for (const name of Object.keys(EVENT_KINDS)) {
       ctx.events.on(name, async ev => {
         const row = eventRow(ev);

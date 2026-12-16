@@ -9,7 +9,7 @@ import { base64url } from '../apps/mobile/src/notify/pkce.ts';
 const BASE = 'https://notify.example.test';
 const mem = (t = null) => ({ t, async get() { return this.t; }, async set(v) { this.t = v; }, async clear() { this.t = null; } });
 // routes: 'METHOD /path' -> {status, body} か関数
-function setup({ routes = {}, token = null, openAuth } = {}) {
+function setup({ routes = {}, token = null, openAuth, devicePlatform } = {}) {
   const calls = [];
   const fetch = async (url, init = {}) => {
     const u = new URL(url);
@@ -20,7 +20,7 @@ function setup({ routes = {}, token = null, openAuth } = {}) {
     return { status: res.status, json: async () => res.body };
   };
   const store = mem(token);
-  const client = createHttpClient({ baseUrl: BASE + '/', store, fetch, openAuth: openAuth ?? (async () => null) });
+  const client = createHttpClient({ baseUrl: BASE + '/', store, fetch, openAuth: openAuth ?? (async () => null), ...(devicePlatform ? { devicePlatform } : {}) });
   return { client, calls, store };
 }
 const card = (id, o = {}) => ({ v: 1, id, bindingId: 'b1', kind: 'approval', risk: 'internal', title: 't', summary: '', recommendation: '', options: [], deadline: null, sections: [], links: [], createdAt: null, actions: [{ id: 'approve', label: 'Approve' }], ...o });
@@ -99,6 +99,13 @@ test('端末の登録と解除: 生の device token・env・bundleId を送る',
   assert.deepEqual(calls[0].body, { platform: 'ios', token: 'ab12cd34ab12cd34ab12', env: 'sandbox', bundleId: 'jp.ne.eln.aioffice' });
   await client.unregisterDevice('ab12cd34ab12cd34ab12');
   assert.deepEqual(calls[1], { key: 'DELETE /api/v1/app/devices', search: '', auth: 'Bearer T', body: { token: 'ab12cd34ab12cd34ab12' } });
+});
+
+test('端末の登録: Android は platform android と FCM の token をそのまま送る', async () => {
+  const fcm = 'dQw4w9WgXcQ:APA91bH-abc_DEF123';
+  const { client, calls } = setup({ token: 'T', devicePlatform: 'android', routes: { 'POST /api/v1/app/devices': { status: 200, body: { ok: true } } } });
+  assert.equal(await client.registerDevice(fcm, 'production', BUNDLE_ID), true);
+  assert.deepEqual(calls[0].body, { platform: 'android', token: fcm, env: 'production', bundleId: 'jp.ne.eln.aioffice' });
 });
 
 test('401: token を消してサインイン画面へ戻す合図を出す', async () => {

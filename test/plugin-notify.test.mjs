@@ -467,3 +467,98 @@ test('P3: 英語のまとめで判断待ちの名前を重ねない・長い題�
   const s = 'see ' + jwt + ' then ' + 'x'.repeat(585 - 10 - jwt.length > 0 ? 585 - 10 - jwt.length : 70) + ' ghp_' + 'Z'.repeat(36) + ' end';
   for (let pad = 0; pad < 40; pad++) { const out = safeTitle('y'.repeat(pad) + s, 200); assert.ok(!/ghp_Z/.test(out), out); }
 });
+
+// 仕様 docs/design/2026-12-03-secretary-reach-user.md 保証 1: 秘書の提案は巡回の順を待たずに出る
+test('秘書の提案: 開いた課題が 50 件を超えても最初の回で判断のカードになり、周の終わりで消えず、答えた後に消える', async () => {
+  const issues = [];
+  for (let i = 0; i < 120; i++) issues.push(iss(`a${String(i).padStart(3, '0')}`, { status: 'todo', updatedAt: new Date(T0).toISOString() }));
+  issues.push(iss('zz-prop', { status: 'in_review', originKind: 'plugin:aioffice.secretary:proposal', title: '株引換を申し込むか', updatedAt: new Date(T0).toISOString() }));
+  issues.push(iss('zz-done', { status: 'done', originKind: 'plugin:aioffice.secretary:proposal', updatedAt: new Date(T0).toISOString() }));
+  const inter = { 'zz-prop': [{ id: 'q-prop', status: 'pending', title: '株引換を申し込むか' }], 'zz-done': [{ id: 'q-done', status: 'pending' }] };
+  const f = fakeDeps([], { now: T0, issues, interactions: inter });
+  const dec = () => [...f.notices.values()].filter(n => n.kind === 'decision').map(n => n.originId);
+  const r1 = await handleTick(f.deps, 'c1', {});
+  assert.equal(r1.body.decision.scanDone, false, '巡回はまだ途中');
+  assert.deepEqual(dec(), ['zz-prop'], '巡回の順で最後の提案も最初の回に出る（閉じた提案は出さない）');
+  for (let k = 0; k < 4; k++) await handleTick(f.deps, 'c1', {});
+  assert.deepEqual(dec(), ['zz-prop'], '周を読み終えても答えていない提案は残る');
+  inter['zz-prop'] = [{ id: 'q-prop', status: 'answered' }];
+  for (let k = 0; k < 4; k++) await handleTick(f.deps, 'c1', {});
+  assert.deepEqual(dec(), [], '答えた後の周の終わりで消える');
+});
+
+test('秘書の提案: 巡回の途中で答えると、その周の終わりに消える（codex P2）', async () => {
+  const issues = [];
+  for (let i = 0; i < 120; i++) issues.push(iss(`a${String(i).padStart(3, '0')}`, { status: 'todo', updatedAt: new Date(T0).toISOString() }));
+  issues.push(iss('zz-prop', { status: 'in_review', originKind: 'plugin:aioffice.secretary:proposal', title: 't', updatedAt: new Date(T0).toISOString() }));
+  const inter = { 'zz-prop': [{ id: 'q-prop', status: 'pending', title: 't' }] };
+  const f = fakeDeps([], { now: T0, issues, interactions: inter });
+  const dec = () => [...f.notices.values()].filter(n => n.kind === 'decision').map(n => n.originId);
+  const r1 = await handleTick(f.deps, 'c1', {});
+  assert.equal(r1.body.decision.scanDone, false);
+  assert.deepEqual(dec(), ['zz-prop']);
+  inter['zz-prop'] = [{ id: 'q-prop', status: 'answered' }];
+  let done = false;
+  for (let k = 0; k < 4 && !done; k++) done = (await handleTick(f.deps, 'c1', {})).body.decision.scanDone;
+  assert.ok(done, '周を読み終える');
+  assert.deepEqual(dec(), [], '答えた提案のカードは同じ周の終わりに消える');
+});
+
+test('秘書の提案: 周の途中で提案が増えても、答えていない古い提案のカードは消えず、答えた物は消える（codex P2・境を作らない）', async () => {
+  const issues = []; const inter = {};
+  for (let i = 0; i < 120; i++) issues.push(iss(`a${String(i).padStart(3, '0')}`, { status: 'todo', updatedAt: new Date(T0).toISOString() }));
+  const P = (id, k) => iss(id, { status: 'in_review', originKind: 'plugin:aioffice.secretary:proposal', createdAt: new Date(T0 - k * MIN).toISOString(), updatedAt: new Date(T0).toISOString() });
+  for (let i = 0; i < 21; i++) { const id = `p${String(i).padStart(2, '0')}`; issues.push(P(id, 100 - i)); inter[id] = [{ id: `q-${id}`, status: 'pending' }]; }
+  const f = fakeDeps([], { now: T0, issues, interactions: inter });
+  const dec = () => new Set([...f.notices.values()].filter(n => n.kind === 'decision').map(n => n.originId));
+  await handleTick(f.deps, 'c1', {});
+  assert.equal(dec().size, 21, '21 件とも最初の回に出る');
+  for (let i = 0; i < 3; i++) { const id = `n${i}`; issues.push(P(id, 0)); inter[id] = [{ id: `q-${id}`, status: 'pending' }]; }
+  inter.p00 = [{ id: 'q-p00', status: 'answered' }];
+  let done = false;
+  for (let k = 0; k < 5 && !done; k++) done = (await handleTick(f.deps, 'c1', {})).body.decision.scanDone;
+  assert.ok(done);
+  const d = dec();
+  assert.equal(d.has('p00'), false, '答えた最古の提案は同じ周の終わりに消える');
+  assert.equal(d.has('p01'), true, '答えていない古い提案は消えない');
+  assert.equal(d.size, 23);
+});
+
+test('秘書の提案: 答え待ちの古い提案が 20 件以上あっても、新しい提案は最初の回にカードになる（独立レビュー r2 P2）', async () => {
+  const issues = [];
+  const inter = {};
+  for (let i = 0; i < 120; i++) issues.push(iss(`a${String(i).padStart(3, '0')}`, { status: 'todo', updatedAt: new Date(T0).toISOString() }));
+  for (let i = 0; i < 25; i++) { const id = `p-old${String(i).padStart(2, '0')}`; issues.push(iss(id, { status: 'in_review', originKind: 'plugin:aioffice.secretary:proposal', createdAt: new Date(T0 - (100 - i) * MIN).toISOString(), updatedAt: new Date(T0).toISOString() })); inter[id] = [{ id: `q-${id}`, status: 'pending' }]; }
+  issues.push(iss('zz-new', { status: 'in_review', originKind: 'plugin:aioffice.secretary:proposal', createdAt: new Date(T0).toISOString(), updatedAt: new Date(T0).toISOString() }));
+  inter['zz-new'] = [{ id: 'q-new', status: 'pending' }];
+  const f = fakeDeps([], { now: T0, issues, interactions: inter });
+  await handleTick(f.deps, 'c1', {});
+  assert.ok([...f.notices.values()].some(n => n.kind === 'decision' && n.originId === 'zz-new'));
+});
+
+test('受信箱の plugin が出す前の判定で止めている問いは、判断待ちとして知らせない・一覧が 15 分より古ければ知らせる', async () => {
+  const { handleWithheld, WITHHELD } = await import('../plugins/notify/src/worker.mjs');
+  const issues = [iss('b', { status: 'todo', updatedAt: new Date(T0).toISOString() })];
+  const f = fakeDeps([], { now: T0, issues, interactions: { b: [{ id: 'q1', status: 'pending', title: 'Pick one' }, { id: 'q2', status: 'pending', title: 'Other' }] } });
+  const decisions = () => [...f.notices.values()].filter(n => n.kind === 'decision').map(n => n.key).sort();
+  await handleTick(f.deps, 'c1', { lang: 'en' });
+  assert.equal(decisions().length, 2);
+  // 出来事: 名前は本体が付ける（plugin.<出した plugin の id>.cards-withheld）。違う名前・形の違う中身・会社の無い物は受けない
+  assert.equal(await handleWithheld(f.deps, { eventType: 'plugin.aioffice.mobile.cards-withheld', companyId: 'c1', payload: { v: 1, issueIds: ['b'], interactionIds: ['q1', 5, 'bad id'] } }), true);
+  assert.equal(await handleWithheld(f.deps, { eventType: 'plugin.aioffice.mobile.questions', companyId: 'c1', payload: { v: 1, interactionIds: ['q2'] } }), false);
+  assert.equal(await handleWithheld(f.deps, { eventType: 'plugin.aioffice.mobile.cards-withheld', companyId: 'c1', payload: { v: 2, interactionIds: ['q2'] } }), false);
+  assert.equal(await handleWithheld(f.deps, { eventType: 'plugin.aioffice.mobile.cards-withheld', payload: { v: 1, interactionIds: ['q2'] } }), false);
+  assert.deepEqual((await f.deps.state.get(WITHHELD('c1'))).interactionIds, ['q1']);
+  const r = await handleTick(f.deps, 'c1', { lang: 'en' });
+  assert.equal(r.body.decision.withheld, 1);
+  assert.equal(decisions().length, 1, '止めている問いの知らせは消え、止めていない問いは残る');
+  // 一覧が 15 分より古い（受信箱の plugin が止まった）→ 知らせる側に倒す
+  f.setNow(T0 + 16 * 60000);
+  await handleTick(f.deps, 'c1', { lang: 'en' });
+  assert.equal(decisions().length, 2);
+  // 止めている物が無くなった（空の一覧）→ 知らせる
+  f.setNow(T0 + 17 * 60000);
+  await handleWithheld(f.deps, { eventType: 'plugin.aioffice.mobile.cards-withheld', companyId: 'c1', payload: { v: 1, issueIds: [], interactionIds: [] } });
+  await handleTick(f.deps, 'c1', { lang: 'en' });
+  assert.equal(decisions().length, 2);
+});

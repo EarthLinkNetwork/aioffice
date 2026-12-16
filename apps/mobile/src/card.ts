@@ -4,10 +4,14 @@ export type Risk = 'internal' | 'external-send' | 'money' | 'irreversible';
 export type CardKind = 'approval' | 'decision' | 'interaction' | string;
 
 // fields: 差出人・件名・宛先などの見出しと値（mock の .kv）。url: その欄から元を開く（例: メールで開く）
-export type CardSection = { kind: 'outgoing' | 'body' | 'field' | 'original' | 'caution' | string; label: string; text: string; fields?: { label: string; value: string }[]; url?: { label: string; href: string } };
+// full: brief に収まらない詳細を全文で送った body（plugin が付ける）。brief があっても落とさず、押すボタンより上に出す
+export type CardSection = { kind: 'outgoing' | 'body' | 'field' | 'original' | 'caution' | string; label: string; text: string; full?: boolean; fields?: { label: string; value: string }[]; url?: { label: string; href: string } };
 export type CardOption = { id: string; label: string; style?: 'primary' | 'default' | 'destructive'; note?: string };
-export type CardInput = { id: string; label: string; required: boolean; maxLength: number };
-export type CardAction = { id: string; label: string; needsNote?: boolean };
+// placeholder: 欄に何を書くか（plugin が欄ごとに付ける）。付いている欄は、label を見出しとしてそのまま出す（「<選択肢>を選ぶ時だけ: …」の形）
+export type CardInput = { id: string; label: string; required: boolean; maxLength: number; placeholder?: string };
+// needsNote: 理由が要る（空なら送らない）。noteOptional: 理由の欄つきのシートを挟むが、空でも送れる（取り下げなど・1 回のタップで送らない）
+// description: 選ぶとどうなるかの一行（plugin が付ける・80 字まで）。ボタンの下に出す
+export type CardAction = { id: string; label: string; needsNote?: boolean; noteOptional?: boolean; description?: string };
 // サーバーが付ける見出しの札（例: 「SNS の通知」）。アプリは色の種類だけを知る。
 export type CardTag = { tone: 'urgent' | 'money' | 'sns' | 'ok'; label: string };
 
@@ -30,14 +34,35 @@ export type Card = {
   ref?: string; // 元の課題の番号など（一覧の 2 行目に出す）
   bindingId?: string; // サーバーが付ける。どの会社の結びつけの件か（押す・見たにする時の宛先）
   requestedBy?: { agentId: string } | { userId: string } | null; // 件を作った・依頼した担当（「決められない — 担当と話す」の相手）
-  origin?: { issueId: string } | null; // 元の課題
+  // 出どころ（plugin が付ける 'secretary' | 'report' | 外の仕組みの名前）。古い plugin は元の課題 { issueId } をこの欄に入れている。
+  // どちらの形でも読めるよう originOf で読む（文字でなければ card の id と種類から推し量る）
+  origin?: CardOrigin | { issueId: string } | string | null;
+  brief?: CardBrief | null; // 元の課題・ここまで・今・決めてほしい事（plugin が付ける。briefOf で読む）
   // 送る card の飾り（plugin が人ごとに付ける・docs/design/2026-11-22-app-card-ux.md 2.0）
   from?: string | null; // 「会社 · 担当」
   summaryDerived?: boolean; // 要約が本文の先頭から作ったもの（画面では本文と 2 回出さない）
   status?: CardStatus | null; // 未解決・話の結論・最新にしています
   thread?: { id: string; agentId: string | null } | null; // この人がこの件で始めた話
   day?: string | null; // お知らせの日（閉じても翌日また出る形の印）
+  // 外の質問（plugin の outside-questions.mjs・別の plugin が出した質問）: 1 問は answerMode 'single'、2〜4 問は questions（1 問 1 画面で答え、全部そろえて 1 回で送る）
+  answerMode?: 'single' | string;
+  questions?: CardQuestion[];
 };
+// 課題の質問の連問（plugin の cards.mjs の questionsToCard）も同じ形で届く。足した欄（無い版の plugin は送らない・アプリは無くても描ける）:
+// help: 問いの説明・options[].description: 選ぶとどうなるかの一行・freeLabel / freePlaceholder: 書く欄の見出しと何を書くか・
+// freeIsChoice: 書く欄も選択肢の 1 つ（1 つを選ぶ問いでは、選ぶ物と書いた文のどちらか一方だけ）
+export type CardQuestion = {
+  id: string; text: string; options: { id: string; label: string; description?: string }[]; multiSelect: boolean; allowFreeText: boolean; recommended?: string;
+  help?: string; freeLabel?: string; freePlaceholder?: string; freeIsChoice?: boolean;
+};
+
+// お知らせの行に付ける番号。行の頭にもう番号（「1.」「2)」「３．」）があれば付けない（plugin が付けた番号と重ねない・TestFlight の指摘 2026-12-01 G3）
+const NUMBERED_RE = /^\s*[0-9０-９]+\s*[.)．、）]\s*/;
+export const numberedLines = (text: string): string[] => text.split('\n').map((line, k) => (NUMBERED_RE.test(line) ? line : `${k + 1}. ${line}`));
+// 判断に要る 4 つ（元の課題は何か・ここまでの経緯・今の状態・決めてほしい事。各 400 字まで）
+export type CardBrief = { what: string; history: string; now: string; ask: string };
+// 受信箱の出どころ: 秘書（個人の判断）・開発（外の仕組みが出した質問）・報告
+export type CardOrigin = 'secretary' | 'outside' | 'report';
 export type CardStatus = { state: 'open' | 'talked' | 'refreshing' | string; text: string };
 
 // 共通の操作（どれでもない・解決にする・判断を最新にする）。本体の選択肢と混ぜずに別の並びに出す
@@ -94,4 +119,71 @@ export function relTime(iso: string | null, now = Date.now()) {
 }
 
 export const sectionTitle = (s: CardSection) =>
-  s.kind === 'outgoing' ? '送る本文（全文）' : s.kind === 'original' ? s.label || '元の文' : s.kind === 'caution' ? '注意' : s.kind === 'steps' ? s.label || 'すること' : s.kind === 'body' ? '詳細' : s.label;
+  s.kind === 'outgoing' ? '送る本文（全文）' : s.kind === 'original' ? s.label || '元の文' : s.kind === 'caution' ? '注意' : s.kind === 'steps' ? s.label || 'すること' : s.kind === 'body' ? (s.full === true && s.label ? s.label : '詳細') : s.label;
+
+// ---- 出どころ（秘書・開発・報告）と、判断に要る 4 つ（TestFlight の指摘 F1・F2・F3） ----
+export const ORIGINS: { key: CardOrigin; label: string }[] = [
+  { key: 'secretary', label: '秘書' },
+  { key: 'outside', label: '開発' },
+  { key: 'report', label: '報告' },
+];
+export const originLabel = (o: CardOrigin): string => ORIGINS.find(x => x.key === o)?.label ?? '';
+// plugin が付けた出どころ: 'secretary'・'report' はそのまま、ほかの文字（外の仕組みの名前）は開発。
+// 文字で付いていない（古い plugin は { issueId } を入れる）時は推し量る: id に ':oq.' を含む（外の質問）= 開発、お知らせ・報告 = 報告、それ以外 = 秘書
+export function originOf(c: Pick<Card, 'id' | 'kind' | 'origin'>): CardOrigin {
+  if (typeof c.origin === 'string' && c.origin.trim()) return c.origin === 'secretary' || c.origin === 'report' ? c.origin : 'outside';
+  if (c.id.includes(':oq.')) return 'outside';
+  if (c.kind === 'notice' || c.kind === 'report') return 'report';
+  return 'secretary';
+}
+
+export const BRIEF_MAX = 400;
+export const BRIEF_PARTS: { key: keyof CardBrief; label: string }[] = [
+  { key: 'what', label: '元の課題' },
+  { key: 'history', label: 'ここまで' },
+  { key: 'now', label: '今' },
+  { key: 'ask', label: '決めてほしい事' },
+];
+const briefText = (v: unknown): string => (typeof v === 'string' ? v.trim().slice(0, BRIEF_MAX) : '');
+// サーバーの brief を描ける形にそろえる。形が違う・4 つとも空なら null（今の詳細を出す）
+export function briefOf(c: Pick<Card, 'brief'>): CardBrief | null {
+  const b = c.brief as Record<string, unknown> | null | undefined;
+  if (!b || typeof b !== 'object') return null;
+  const out: CardBrief = { what: briefText(b.what), history: briefText(b.history), now: briefText(b.now), ask: briefText(b.ask) };
+  return out.what || out.history || out.now || out.ask ? out : null;
+}
+
+// 同じ文の重なりを取り除く（同じ期限・止まっている・最後のコメントの文が 2 つの箱に 2 回出ていた）。
+// 前に出た行（seen: 要約など、上に出す文）と同じ行は落とし、行が全部消えた節（項目・リンクも無い）は出さない。
+// 送る本文・元の文は全文を見せる約束なので、行を落とさない（ほかの節の重なりを数える元にもしない）
+const keyOf = (line: string) => line.trim().replace(/\s+/g, ' ').replace(/[。．.]$/, '');
+export function dedupeSections(sections: CardSection[], seen: string[] = []): CardSection[] {
+  const done = new Set<string>();
+  for (const t of seen) for (const l of (t || '').split('\n')) { const k = keyOf(l); if (k) done.add(k); }
+  const out: CardSection[] = [];
+  for (const s of sections) {
+    // full（brief に収まらず全文で送った詳細）も「全文」の見出しのまま行を落とさない
+    if (s.kind === 'outgoing' || s.kind === 'original' || (s.kind === 'body' && s.full === true)) { out.push(s); continue; }
+    const lines = (s.text || '').split('\n').filter(l => {
+      const k = keyOf(l);
+      if (!k) return true;
+      if (done.has(k)) return false;
+      done.add(k);
+      return true;
+    });
+    const text = lines.join('\n').replace(/^\n+|\n+$/g, '').replace(/\n{3,}/g, '\n\n');
+    if (!text.trim() && !s.fields?.length && !s.url) continue;
+    out.push(text === s.text ? s : { ...s, text });
+  }
+  return out;
+}
+
+// 画面に出す節: brief があれば詳細（body）は 4 つに置き換える（全文の body = full は残す）。残りは要約と重なる行を落とす
+// summaryShown: その画面が要約を上に出すか。出さない画面（判断の画面で brief.ask がある時）は要約の行を落とさない（落とすと画面のどこにも出なくなる）
+export function shownSections(c: Card, opts: { summaryShown?: boolean } = {}): CardSection[] {
+  const brief = briefOf(c);
+  const base = brief ? c.sections.filter(s => s.kind !== 'body' || s.full === true) : c.sections;
+  const summary = opts.summaryShown === false ? '' : shownSummary(c);
+  const seen = [summary, ...(brief ? BRIEF_PARTS.map(p => brief[p.key]) : [])];
+  return dedupeSections(base, seen);
+}

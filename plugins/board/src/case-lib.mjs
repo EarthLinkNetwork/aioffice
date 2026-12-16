@@ -1,7 +1,77 @@
 // 件のページの計算（担当の書いた文から「概要・決めてほしい事・私なら・なぜなら…」を取り出す・会話の並び）。画面も API も持たない。
 // 設計: docs/design/2026-11-24-secretary-conversation-kanban.md §4.1。見出しの語は i18n.mjs の case_h_*（英語と日本語のどちらで書かれていても読む）
 
-export const SECTIONS = ['summary', 'ask', 'rec', 'why', 'evidence', 'did', 'notdid', 'split'];
+export const SECTIONS = ['summary', 'ask', 'options', 'rec', 'why', 'evidence', 'did', 'notdid', 'split'];
+
+// ── 選択肢（書いた担当が書く・仕様 2026-12-04「問いを出す前の判定」5 節）
+// 節「選択肢」の箇条 1 行 = 選択肢 1 つ。形: 「- 名前 — 押すと起きる事（推奨）」。区切りは「 — 」（前後に空白のある線）か、線が無ければ最初のコロン。
+// 名前の無い行・同じ名前の 2 つ目は捨てる。推奨の印は最初の 1 つだけ残す
+export const OPTIONS_MAX = 6;
+export const OPTION_REC_RE = /\s*[（(]\s*(?:推奨|recommended)\s*[）)]\s*$/i;
+export function optionLines(text) {
+  const out = []; let rec = false;
+  for (const raw of String(text ?? '').split(/\r?\n/)) {
+    const m = /^\s{0,3}(?:[-*・]|\d{1,2}[.)])\s+(.+)$/.exec(raw.slice(0, 600));
+    if (!m) continue;
+    let line = m[1].replace(/\*\*|__/g, '').trim();
+    const marked = OPTION_REC_RE.test(line);
+    line = line.replace(OPTION_REC_RE, '').trim();
+    const cut = /\s[—–―-]\s/.exec(line) || /[:：]\s/.exec(line);
+    let label = (cut ? line.slice(0, cut.index) : line).trim();
+    const effect = cut ? line.slice(cut.index + cut[0].length).trim() : '';
+    // 「名前（推奨） — 押すと起きる事」の形（印が名前の側にある）も読む
+    const inLabel = OPTION_REC_RE.test(label);
+    label = label.replace(OPTION_REC_RE, '').trim().slice(0, 80);
+    if (!label || out.some(o => o.label === label)) continue;
+    const recommended = !rec && (marked || inLabel);
+    rec = rec || recommended;
+    out.push({ label, effect: effect.slice(0, 300), recommended });
+    if (out.length >= OPTIONS_MAX) break;
+  }
+  return out;
+}
+// 問いの文が「答えとして」挙げた語（仕様 2026-12-04「問いを出す前の判定」(c)）。読むのは、答え方を言う語が付いた並びだけ:
+//   並びの形 = 1 つの鉤括弧の中を「／」「・」で区切った物（「ある／ない／不明」）か、鉤括弧が 2 つ以上続く物（「やった」「あとで」「やらない」）
+//   答え方を言う語 = 並びのすぐ後の「で教えて」「で答えて」「から選んで」「を選んで」「のどれ」「を指示して」など（ANSWER_CUE_AFTER）か、すぐ前の Answer・Choose など（ANSWER_CUE_BEFORE）
+// 並びの形だけでは読まない: 日付（「2026/12/05」の会議）・件名（「Re: 見積/請求」）・品名（「請求書・領収書」のメール）・branch の名前（"feat/a"）・宛先（「A 社」「B 社」に送りますか）は、
+// 記号が同じでも答えではない。記号を足し引きして見分けず、答え方を言う語の有無で決める。どれも 12 字まで（文の引用を答えにしない）。拾えない書き方は []（受け入れる限界）
+const ANSWER_LEN = 12;
+const ANSWER_CUE_AFTER = /^\s*(?:の\s*(?:中|うち|内)\s*(?=の|から|で|にて|を|どれ|どちら|いずれ))?(?:(?:の)?(?:どれ|どちら|いずれ)|(?:で|にて)\s*(?:教え|答え|お答え|回答|ご回答|返信|ご返信|返事|お返事|お知らせ|知らせ|指示|ご指示)|から\s*(?:選|お選び|(?:1|１|一|ひと)つ|どれ|どちら|いずれ)|を\s*(?:選|お選び|指示|ご指示))/;
+const ANSWER_CUE_BEFORE = /(?:^|[^a-z])(?:answer|reply|respond|choose|select|pick)(?:\s+(?:with|from|by|one|of|between|either|among))*\s*[:：]?\s*$/i;
+export function listedAnswers(text) {
+  const s = String(text ?? '').slice(0, 4000);
+  const quotes = [...s.matchAll(/[「『"“]([^「」『』"“”\n]{1,60})[」』"”]/g)].map(m => ({ text: m[1].trim(), start: m.index, end: m.index + m[0].length }));
+  const short = t => !!t && [...t].length <= ANSWER_LEN;
+  const uniq = list => [...new Set(list)].slice(0, OPTIONS_MAX);
+  // 並び（start〜end）に、答え方を言う語が付いているか
+  const cued = (start, end) => ANSWER_CUE_AFTER.test(s.slice(end, end + 24)) || ANSWER_CUE_BEFORE.test(s.slice(Math.max(0, start - 40), start));
+  for (const q of quotes) {
+    const parts = q.text.split(/\s*[／/・|｜]\s*/).map(x => x.trim()).filter(Boolean);
+    if (parts.length >= 2 && parts.every(short) && cued(q.start, q.end)) return uniq(parts);
+  }
+  const JOIN = /^\s*(?:[、,，・／/]|か|または|もしくは|or)?\s*$/i;
+  let run = [];
+  for (const q of [...quotes, null]) {
+    if (q && run.length && JOIN.test(s.slice(run[run.length - 1].end, q.start))) { run.push(q); continue; }
+    if (run.length >= 2 && run.every(x => short(x.text)) && cued(run[0].start, run[run.length - 1].end)) return uniq(run.map(x => x.text));
+    run = q ? [q] : [];
+  }
+  return [];
+}
+const normAnswer = t => String(t ?? '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+// 問いの文が挙げた答えのうち、選択肢の名前に無い物（名前が答えを含めば、ある）
+export function missingAnswers(ask, labels) {
+  const have = (labels || []).map(normAnswer).filter(Boolean);
+  return listedAnswers(ask).filter(a => !have.some(l => l.includes(normAnswer(a))));
+}
+// 判断の形から、持ち主が押せる選択肢を決める（画面とアプリの受信箱で同じ決まり）。picks = 担当が節「選択肢」に書いた物。
+// go = 決め打ちの「推奨で進める」を出すか: 節が無く、「私なら」があり、問いの文が答えを挙げていない時だけ
+export function caseChoices(kase) {
+  const picks = optionLines(kase?.options);
+  return { picks, go: !picks.length && !!String(kase?.rec || '').trim() && !listedAnswers(kase?.ask).length };
+}
+// 持ち主が選択肢を押した時に残す一言（押した人の名義。担当はこの文で、選ばれた選択肢を知る）
+export const pickComment = (template, label) => String(template).replace(/\{label\}/g, () => String(label));
 // 「サブタスクの案」の節の箇条（担当が「分けた方がよい事」を書いた物）。押した物だけがサブタスクになる
 export const SPLIT_MAX = 8;
 export function splitIdeas(text) {
@@ -63,6 +133,14 @@ export function chatItems(comments, myUserId = '') {
   return [...(comments || [])].filter(c => !c.deletedAt && String(c.body || '').trim())
     .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')))
     .map(c => ({ id: String(c.id), who: c.authorAgentId ? 'agent' : (myUserId && String(c.authorUserId || '') === String(myUserId) ? 'me' : 'person'), agentId: c.authorAgentId ? String(c.authorAgentId) : '', userId: c.authorUserId ? String(c.authorUserId) : '', body: String(c.body), at: c.createdAt || null }));
+}
+
+// 開いている人が自分で作った根の課題（秘書に話した時など）の本文を、会話の最初の発言として出す形にする。
+// 送った直後に「まだ会話はありません」と出て、頼んだ文が見えなくなるのを防ぐ。raw は書いたとおりに出す印（提案の JSON を隠さない）。それ以外の課題は空（本文は「概要」に出る）
+export function firstSay(issue, myUserId = '') {
+  const body = String(issue?.description || '').trim();
+  if (!body || !myUserId || issue.parentId || issue.originKind !== 'manual' || String(issue.createdByUserId || '') !== String(myUserId)) return [];
+  return [{ id: `first-${issue.id}`, who: 'me', agentId: '', userId: String(myUserId), body, raw: true, at: issue.createdAt || null }];
 }
 
 // 送る文の確かめ（空は送らない・長すぎは断る）
@@ -296,3 +374,6 @@ export function fitHeight({ viewH, top, covers = [] }) {
   const bottom = Math.min(viewH, ...tops);
   return Math.max(PAGE_MIN_H, Math.floor(bottom - Math.max(0, top || 0) - 8));
 }
+
+// 会話の吹き出しとコピーに出す文。担当の提案の JSON は隠し、自分が頼んだ文（raw）は書いたとおりに出す
+export const shownBody = m => (m.raw ? m.body : hideJson(m.body) || m.body);

@@ -1,0 +1,9 @@
+{
+  "name": "@aioffice/plugin-question-intake",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "AI Office question intake: outside systems (coding agents, scripts) push one unanswered question at a time; each becomes an issue with an answer box in the company inbox, and the sender can read back the answer by the question id.",
+  "paperclipPlugin": { "manifest": "./dist/manifest.js", "worker": "./dist/worker.js" }
+}

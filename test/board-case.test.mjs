@@ -8,6 +8,47 @@ import { parseProposals } from '../plugins/secretary/src/lib.mjs';
 
 const T = headingTable(DICT);
 
+// 仕様 2026-12-04「問いを出す前の判定」5 節: 担当が節「選択肢」に書いた選択肢を読む・問いの文が挙げた答えを拾う
+test('選択肢の節: 「- 名前 — 押すと起きる事（推奨）」を読む・推奨は 1 つ・名前の重なりと名前の無い行は捨てる・英語の形も読む', async () => {
+  const { optionLines, listedAnswers, missingAnswers, caseChoices, pickComment } = await import('../plugins/board/src/case-lib.mjs');
+  assert.deepEqual(optionLines('前置き\n- やった — 発送済みとして記録します（推奨）\n- あとで — 明日の朝に知らせます (推奨)\n* **やらない**: 相手に断りの文を出します\n- やった — 重なり\n- \n1. 10:30 に電話する — 先方に確かめます\n- 名前だけ'), [
+    { label: 'やった', effect: '発送済みとして記録します', recommended: true }, { label: 'あとで', effect: '明日の朝に知らせます', recommended: false },
+    { label: 'やらない', effect: '相手に断りの文を出します', recommended: false }, { label: '10:30 に電話する', effect: '先方に確かめます', recommended: false }, { label: '名前だけ', effect: '', recommended: false }]);
+  assert.deepEqual(optionLines('- Renew (recommended) — pay for one more year\n- Let it lapse - do nothing'), [{ label: 'Renew', effect: 'pay for one more year', recommended: true }, { label: 'Let it lapse', effect: 'do nothing', recommended: false }]);
+  assert.deepEqual(optionLines(''), []); assert.equal(optionLines(Array.from({ length: 9 }, (_, i) => `- o${i}`).join('\n')).length, 6);
+  // 問いの文が挙げた答え（TestFlight の 2 例の形）と、答えではない引用
+  assert.deepEqual(listedAnswers('心当たりがありますか。「ある／ない／不明」で教えてください。'), ['ある', 'ない', '不明']);
+  assert.deepEqual(listedAnswers('カードで「やった」「あとで」「やらない」を選んでください。'), ['やった', 'あとで', 'やらない']);
+  assert.deepEqual(listedAnswers('Answer "yes / no / unknown".'), ['yes', 'no', 'unknown']);
+  assert.deepEqual(listedAnswers('「承認する」か「承認しない」で答えてください'), ['承認する', '承認しない']);
+  for (const s of ['「請求書の件」のメールに返信しますか', '更新しますか、手放しますか。', '「山田商店から届いた見積もりの中身を確かめた上で」「返信の文を作って送ってよいか」', '']) assert.deepEqual(listedAnswers(s), [], s);
+  assert.deepEqual(missingAnswers('「ある／ない／不明」で教えてください', ['ある（自分で入った）', 'ない']), ['不明']);
+  // 方式: 並びの形だけでは読まず、答え方を言う語（で教えて・で答えて・から選んで・を選んで・のどれ・を指示して／Answer・Choose）が付いた並びだけを読む
+  for (const [s, want] of [
+    ['「更新する／手放す」から選んでください', ['更新する', '手放す']], ['「A」「B」「C」のどれにしますか', ['A', 'B', 'C']], ['「進める」「止める」のうちどちらかを指示してください', ['進める', '止める']],
+    ['「払う」か「払わない」を指示してください', ['払う', '払わない']], ['「はい・いいえ」でお答えください', ['はい', 'いいえ']], ['Choose one of "renew" or "lapse".', ['renew', 'lapse']], ['Please reply with "yes / no".', ['yes', 'no']],
+  ]) assert.deepEqual(listedAnswers(s), want, s);
+  // 答え方を言う語の無い並びは答えではない（日付・品名・branch の名前・件名・宛先を引いただけの問い。記号は答えの並びと同じ）
+  const QUOTED_ONLY = ['「2026/12/05」の会議に出ますか', '「請求書・領収書」のメールに返信しますか', 'PR "feat/a" を merge しますか', '件名「Re: 見積/請求」の返信を送りますか',
+    '「A 社」「B 社」に送りますか', '『冬のセール』『春のセール』のちらしを作りますか', 'The "build / deploy" job failed. Retry?', '「ある／ない／不明」', '担当は「yes/no」と書いていました。進めますか'];
+  for (const s of QUOTED_ONLY) {
+    assert.deepEqual(listedAnswers(s), [], s);
+    assert.deepEqual(missingAnswers(s, ['進める', 'やめる']), [], s);
+    // 担当のカード・画面: 引いただけの問いから「推奨で進める」を外さない
+    assert.deepEqual(caseChoices({ ask: s, rec: '進める' }), { picks: [], go: true }, s);
+  }
+  // 画面とアプリで同じ決まり: 節があればその選択肢・「推奨で進める」は節が無く、問いの文が答えを挙げていない時だけ
+  assert.deepEqual(caseChoices({ ask: '更新しますか', rec: '更新する' }), { picks: [], go: true });
+  assert.deepEqual(caseChoices({ ask: '「やった」「あとで」「やらない」を選んでください', rec: '今日やる' }), { picks: [], go: false });
+  assert.deepEqual(caseChoices({ ask: '更新しますか' }), { picks: [], go: false });
+  assert.equal(caseChoices({ ask: '更新しますか', rec: '更新する', options: '- 更新する — 払う\n- 手放す — 何もしない' }).go, false);
+  assert.equal(pickComment(DICT.ja.case_pick_comment, 'あとで'), '「あとで」を選びました。');
+  assert.equal(pickComment(DICT.en.case_pick_comment, '$& later'), 'I choose "$& later".');
+  // 画面（件のページ・秘書の画面）も同じ関数でボタンを出す
+  const { readFileSync } = await import('node:fs');
+  for (const f of ['case.mjs', 'desk.mjs']) { const src = readFileSync(new URL(`../plugins/board/src/${f}`, import.meta.url), 'utf8'); assert.ok(src.includes('caseChoices(kase)') && src.includes("pickComment(t('case_pick_comment')"), f); }
+});
+
 test('見出しの表: 7 つの節に英語と日本語の語がある', () => {
   for (const k of SECTIONS) assert.equal(T[k].length, 2, k);
   assert.deepEqual(T.ask, [DICT.en.case_h_ask.toLowerCase(), DICT.ja.case_h_ask]);

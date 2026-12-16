@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createNotifyClient, NOTIFY_API } from '../plugins/mobile/src/notify-client.mjs';
 import { createDecisionsClient, DECISION_PATHS } from '../plugins/mobile/src/decisions-client.mjs';
+import { hostWindow } from './host-list-window.mjs';
 import { createRelay, cardVersion, ACTION_TTL_MS, companyOfCardKey, cardKeyOf, kindOfCardKey, stoppedRows } from '../plugins/mobile/src/relay.mjs';
 
 const KEY = 'project-key-for-test-0123456789';
@@ -12,7 +13,7 @@ const CO = 'co1';
 
 // ---- 試験用の通知 API と本体の decisions の口 ----
 function startServer() {
-  const s = { cards: new Map(), puts: [], deletes: [], actions: [], results: new Map(), bindings: new Map(), requests: [], decisions: [], decided: [], dismissed: [], responded: [], moved: [], onMove: null, userKeys: new Map(), nextBinding: 1 };
+  const s = { cards: new Map(), puts: [], deletes: [], actions: [], results: new Map(), bindings: new Map(), requests: [], decisions: [], decided: [], dismissed: [], responded: [], moved: [], onMove: null, verdicted: [], onVerdicts: null, userKeys: new Map(), nextBinding: 1 };
   const server = http.createServer(async (req, res) => {
     let body = '';
     for await (const c of req) body += c;
@@ -42,6 +43,12 @@ function startServer() {
       if (req.method === 'POST' && (m = p.match(/^\/api\/issues\/([^/]+)\/interactions\/([^/]+)\/respond$/))) {
         s.responded.push({ issueId: decodeURIComponent(m[1]), id: decodeURIComponent(m[2]), user, ...json });
         return send(200, { ok: true });
+      }
+      if (req.method === 'POST' && (m = p.match(/^\/api\/issues\/([^/]+)\/interactions\/([^/]+)\/verdicts$/))) {
+        const rec = { issueId: decodeURIComponent(m[1]), id: decodeURIComponent(m[2]), user, ...json };
+        s.verdicted.push(rec);
+        const st = s.onVerdicts ? s.onVerdicts(rec) : 200;
+        return send(st, st === 200 ? { id: rec.id } : { error: 'refused' });
       }
       if (req.method === 'POST' && (m = p.match(/^\/api\/decisions\/([^/]+)\/dismiss$/))) {
         const d = s.decisions.find(x => x.id === decodeURIComponent(m[1]));
@@ -94,12 +101,13 @@ function fakeCtx() {
       decide: async (id, input) => { if (h.decideThrows) throw new Error('forbidden'); h.decideCalls.push({ id, ...input }); const a = h.approvals.find(x => x.id === id); a.status = input.action === 'approve' ? 'approved' : 'rejected'; return { approval: a, applied: true }; },
     },
     issues: {
-      list: async ({ status }) => h.issues.filter(i => i.status === status).map(i => (typeof i.description === 'string' && i.description.length > 1200 ? { ...i, description: i.description.slice(0, 1200) } : i)),
+      list: async ({ status, originId }) => originId ? h.issues.filter(i => i.originId === originId) : h.issues.filter(i => i.status === status).map(i => (typeof i.description === 'string' && i.description.length > 1200 ? { ...i, description: i.description.slice(0, 1200) } : i)),
       get: async id => h.issues.find(i => i.id === id) || null,
       listInteractions: async issueId => h.interactions.filter(i => i.issueId === issueId),
       listComments: async issueId => h.comments[issueId] || [],
       createComment: async (issueId, body, _co, opts) => { h.written.push({ issueId, body, ...opts }); return { id: `c${h.written.length}` }; },
       requestWakeup: async (issueId, _co, opts) => { h.wakes.push({ issueId, ...opts }); return { queued: true }; },
+      create: async input => { (h.created ||= []).push(input); return { id: `n${h.created.length}`, identifier: `T-N${h.created.length}` }; },
       respondInteraction: async (issueId, id, input) => { h.respondCalls.push({ issueId, id, ...input }); const i = h.interactions.find(x => x.id === id); i.status = input.action === 'accept' ? 'accepted' : 'rejected'; return { interaction: i, applied: true }; },
     },
   };
@@ -136,7 +144,8 @@ beforeEach(async () => {
   clock = Date.parse('2026-11-11T00:00:00Z');
   const notify = createNotifyClient({ baseUrl: srv.url, getKey: async () => KEY });
   const decisions = createDecisionsClient({ baseUrl: srv.url });
-  relay = createRelay({ ctx, notifyFor: async () => notify, decisionsFor: async () => decisions, now: () => clock });
+  // 判定の段（出す前の機械の判定）は test/mobile-judge.test.mjs で確かめる。ここの見本は前提の無い短い問いなので、段を外して送りと押しだけを見る
+  relay = createRelay({ ctx, notifyFor: async () => notify, decisionsFor: async () => decisions, now: () => clock, judgeCards: false });
   h.members = [member('u1'), member('u2')];
 });
 afterEach(() => srv.server.close());
@@ -357,11 +366,14 @@ test('通知 API のキー・判断の key をログと状態の外に出さな�
   assert.ok(!JSON.stringify([...srv.s.cards.values()]).includes(KEY));
 });
 
-test('口の path は 1 か所の定数にまとめてある・判断の key で呼ぶ口は読む・決める・閉じる・質問に答える・件を進める／取り下げるの 5 つだけ', () => {
-  assert.deepEqual(Object.keys(DECISION_PATHS).sort(), ['decide', 'dismiss', 'listOpen', 'moveIssue', 'respond']);
+test('口の path は 1 か所の定数にまとめてある・判断の key で呼ぶ口は 判断の 6 つ（読む・決める・閉じる・質問に答える・項目ごとの可否に答える・件を動かす）と、タスクボードを読む 3 つだけ', () => {
+  assert.deepEqual(Object.keys(DECISION_PATHS).sort(), ['decide', 'dismiss', 'issue', 'labels', 'listIssues', 'listOpen', 'moveIssue', 'respond', 'verdicts']);
+  // タスクボードを読む口は GET だけ
+  for (const k of ['issue', 'labels']) assert.equal(DECISION_PATHS[k]('x')[0], 'GET');
+  assert.equal(DECISION_PATHS.listIssues('x', { status: 'todo' })[0], 'GET');
   assert.deepEqual(DECISION_PATHS.moveIssue('is 1'), ['PATCH', '/api/issues/is%201']);
   assert.deepEqual(DECISION_PATHS.respond('is 1', 'q/1'), ['POST', '/api/issues/is%201/interactions/q%2F1/respond']);
-  assert.deepEqual(Object.keys(NOTIFY_API).sort(), ['bindingState', 'chatPending', 'chatSent', 'confirmBinding', 'createBindCode', 'deleteCard', 'pendingActions', 'postReply', 'putAgents', 'putCard', 'putThreadStatus', 'reportAction', 'revokeBinding']);
+  assert.deepEqual(Object.keys(NOTIFY_API).sort(), ['bindingState', 'chatPending', 'chatSent', 'confirmBinding', 'createBindCode', 'createThread','deleteCard', 'pendingActions', 'pendingRuleRequests', 'postReply', 'putAgents', 'putCard', 'putIssues', 'putRuleHistory', 'putRules', 'putThreadStatus', 'reportAction', 'reportIssueMove', 'reportRuleRequest', 'revokeBinding', 'listIssueMoves'].sort());
   assert.equal(cardVersion({ b: 1, a: [2] }), cardVersion({ a: [2], b: 1 }));
 });
 
@@ -764,7 +776,8 @@ test('質問（問い 1 つ・1 つを選ぶ）を宛先の人にだけ送り、
   assert.deepEqual(srv.s.puts.map(p => [p.bid, p.cid]), [[b1, 'interaction:co1:q1']]); // 宛先の u1 だけ
   const card = srv.s.cards.get(`${b1}|interaction:co1:q1`).card;
   assert.deepEqual(card.actions.map(x => x.id), ['tue', 'answer', 'aio:none']);
-  assert.deepEqual(card.inputs, [{ id: 'otherText', label: '回答', required: false, maxLength: 20000 }]);
+  // 見出しは選択肢の文をそのまま使わず「<選択肢>を選ぶ時だけ: <何を書くか>」にする（裁定 L62cb3004）
+  assert.deepEqual(card.inputs, [{ id: 'otherText', label: '「回答」を選ぶ時だけ: 答えの文を書く', placeholder: '答えの文を書く', required: false, maxLength: 20000 }]);
   const a = await press({ bindingId: b1, actionId: 'answer', values: { inputs: { otherText: '水曜の午後' } } });
   await relay.pollActions(CO);
   assert.deepEqual(srv.s.results.get(a.id), { ok: true });
@@ -786,14 +799,24 @@ test('質問: 選択肢を選ぶ・自由に書く選択肢の文が空なら断
   assert.deepEqual(srv.s.responded.at(-1).answers, [{ questionId: 'when', optionIds: ['answer'], otherText: 'どれでもない: 会議は要らない' }]);
 });
 
-test('質問: 選択肢を押すと otherText なしで答える・key が無い人には送らない・問いが 2 つの質問は送らない', async () => {
+test('質問: 選択肢を押すと otherText なしで答える・key が無い人には送らない・問いが 2 つの質問は連問の card、5 つ以上は「Paperclip で答える」お知らせにする', async () => {
   const b1 = await bind('u1');
-  await bind('u2');
+  const b2 = await bind('u2');
   await withDecisionKey('u1');
   h.interactions.push(question({ addresseeUserId: null }));
-  h.interactions.push(question({ id: 'q2', payload: { questions: [{ id: 'a', prompt: 'A', selectionMode: 'single', options: [{ id: 'x', label: 'X' }] }, { id: 'b', prompt: 'B', selectionMode: 'single', options: [{ id: 'y', label: 'Y' }] }] } }));
+  h.interactions.push(question({ id: 'q2', addresseeUserId: null, payload: { questions: [{ id: 'a', prompt: 'A', selectionMode: 'single', options: [{ id: 'x', label: 'X' }] }, { id: 'b', prompt: 'B', selectionMode: 'single', options: [{ id: 'y', label: 'Y' }] }] } }));
+  const five = Array.from({ length: 5 }, (_, k) => ({ id: `q${k}`, prompt: `P${k}`, selectionMode: 'single', options: [{ id: 'x', label: 'X' }] }));
+  h.interactions.push(question({ id: 'q5', addresseeUserId: null, payload: { questions: five } }));
   await relay.syncCompany(CO);
-  assert.deepEqual(srv.s.puts.map(p => [p.bid, p.cid]), [[b1, 'interaction:co1:q1']]);
+  assert.deepEqual(srv.s.puts.filter(p => p.cid.endsWith(':q1')).map(p => [p.bid, p.cid]), [[b1, 'interaction:co1:q1']]);
+  // 問いが 2 つの質問は、アプリで答える連問の card（答えに key が要るので key を持つ人だけ・TestFlight の指摘 2026-12-01 G1）
+  assert.deepEqual(srv.s.puts.filter(p => p.cid.endsWith(':q2')).map(p => p.bid), [b1]);
+  const q2c = srv.s.cards.get(`${b1}|interaction:co1:q2`).card;
+  assert.equal(q2c.kind, 'interaction'); assert.equal(q2c.questions.length, 2); assert.deepEqual(q2c.actions.map(x => x.id), ['oq:answers']); assert.equal(q2c.origin, 'secretary');
+  // 5 問以上は、押す操作の無い「Paperclip で答える」お知らせにする（key は要らない・受信箱から取りこぼさない）
+  assert.deepEqual(srv.s.puts.filter(p => p.cid.endsWith(':q5')).map(p => p.bid).sort(), [b1, b2].sort());
+  const q5c = srv.s.cards.get(`${b1}|interaction:co1:q5`).card;
+  assert.equal(q5c.kind, 'notice'); assert.equal(q5c.answerOnWeb, true); assert.deepEqual(q5c.actions, []);
   const a = await press({ bindingId: b1, actionId: 'tue' });
   await relay.pollActions(CO);
   assert.deepEqual(srv.s.results.get(a.id), { ok: true });
@@ -804,7 +827,8 @@ test('質問: カードにできない形（自由に書く選択肢が 2 つ・
   const { interactionToCard } = await import('../plugins/mobile/src/cards.mjs');
   const q = opts => interactionToCard(question({ payload: { questions: [{ id: 'w', prompt: 'P', selectionMode: 'single', options: opts }] } }));
   assert.equal(q([{ id: 'a', label: 'A', freeText: true }, { id: 'b', label: 'B', freeText: true }]), null);
-  assert.equal(q([{ id: 'aio:none', label: 'A' }]), null);
+  // aio: の id は 1 問のボタンにはできないが、連問の card（選択肢をボタンの操作にしない）なら答えられる
+  assert.deepEqual(q([{ id: 'aio:none', label: 'A' }]).actions.map(x => x.id), ['oq:answers']);
   assert.equal(q([{ id: 'a', label: '  ' }]), null);
   assert.equal(q([{ id: 'x'.repeat(161), label: 'A' }]), null);
   assert.ok(q([{ id: 'a', label: 'A' }]));
@@ -819,7 +843,7 @@ test('質問: 本体の口が無い会社にはカードを送らず、押され
   const a = await press({ bindingId: b1, actionId: 'tue' });
   // 口が無い間は取りに行っても反映しない（やり直し）。口が戻ると同じ操作で答えられる
   const notify = createNotifyClient({ baseUrl: srv.url, getKey: async () => KEY });
-  const noHost = createRelay({ ctx, notifyFor: async () => notify, decisionsFor: async () => null, now: () => clock });
+  const noHost = createRelay({ ctx, notifyFor: async () => notify, decisionsFor: async () => null, now: () => clock, judgeCards: false });
   await noHost.pollActions(CO);
   assert.equal(srv.s.results.has(a.id), false);
   assert.equal(srv.s.responded.length, 0);
@@ -831,7 +855,9 @@ test('質問: 本体の口が無い会社にはカードを送らず、押され
   clock += 60 * 1000; await relay.syncCompany(CO);
   assert.ok(srv.s.cards.has(`${b1}|interaction:co1:q3`));
   for (let i = 0; i < 2; i++) { clock += 60 * 1000; await noHost.syncCompany(CO); }
-  assert.equal(srv.s.cards.has(`${b1}|interaction:co1:q3`), false);
+  // 答えられない間は、押す操作の無い「Paperclip で答える」お知らせに置き換わる（受信箱から消さない）
+  const left = srv.s.cards.get(`${b1}|interaction:co1:q3`)?.card;
+  assert.equal(left?.answerOnWeb, true); assert.deepEqual(left.actions, []);
 });
 
 test('確認の件の「どれでもない」は理由つきの reject で返す', async () => {
@@ -871,9 +897,9 @@ test('件カード: 件の形で書かれた確認待ちの課題を、key を�
   assert.deepEqual(card.options.map(o => [o.id, o.style]), [['case:go', 'primary'], ['case:drop', 'destructive']]);
   assert.equal(card.options[0].note, 'A 社にします。');
   assert.deepEqual(card.sections.map(x => [x.kind, x.label]), [['field', '概要'], ['field', '決めてほしい事'], ['field', '私なら'], ['field', 'なぜなら']]);
-  assert.deepEqual(card.actions.map(a => [a.id, !!a.needsNote]), [['case:go', false], ['case:drop', true], ['aio:none', true]]);
+  assert.deepEqual(card.actions.map(a => [a.id, !!a.needsNote, !!a.noteOptional]), [['case:go', false, false], ['case:drop', false, true], ['aio:none', true, false]], '取り下げは理由を書かなくてよい（needsNote を付けると通知 API が空の理由を断る）');
   assert.match(card.summary, /名刺の発注先/);
-  assert.deepEqual(card.origin, { issueId: 'c1' }); assert.deepEqual(card.requestedBy, { agentId: 'g1' });
+  assert.equal(card.origin, 'secretary'); assert.equal(card.originIssueId, 'c1'); assert.deepEqual(card.requestedBy, { agentId: 'g1' });
   assert.deepEqual(srv.s.puts.filter(p => p.cid.includes(':case.')).map(p => p.push), [false], '初回は push しない');
   h.issues.push(caseIssue('c4')); h.comments.c4 = [agentSays('m4', CASE_BODY)];
   await relay.syncCompany(CO);
@@ -916,27 +942,66 @@ test('件カード: 同じ課題に判断カード・判断・承認がある件
 
 test('件カード: 推奨で進める・取り下げる・どれでもない は、押した人の key で状態と一言を 1 回で送る', async () => {
   const [b1] = await caseSetup(['u1']);
-  for (const id of ['c1', 'c2', 'c3']) { h.issues.push(caseIssue(id)); h.comments[id] = [agentSays(`m-${id}`, CASE_BODY)]; }
+  for (const id of ['c1', 'c2', 'c3', 'c4']) { h.issues.push(caseIssue(id)); h.comments[id] = [agentSays(`m-${id}`, CASE_BODY)]; }
   await relay.syncCompany(CO);
   await press({ cardId: 'interaction:co1:case.c1', bindingId: b1, actionId: 'case:go' });
   await press({ cardId: 'interaction:co1:case.c2', bindingId: b1, actionId: 'case:drop', values: { note: '今期は見送ります' } });
   await press({ cardId: 'interaction:co1:case.c3', bindingId: b1, actionId: 'aio:none', values: { note: 'B 社も見てください' } });
+  await press({ cardId: 'interaction:co1:case.c4', bindingId: b1, actionId: 'case:drop', values: { note: '  ' } });
   await relay.pollActions(CO);
   assert.deepEqual(srv.s.moved, [
     { issueId: 'c1', user: 'u1', status: 'todo', comment: '推奨のとおりに進めてください。' },
     { issueId: 'c2', user: 'u1', status: 'cancelled', comment: 'このタスクは取り下げます。進めないでください。\n理由: 今期は見送ります' },
     { issueId: 'c3', user: 'u1', status: 'todo', comment: 'どれでもない: B 社も見てください' },
+    { issueId: 'c4', user: 'u1', status: 'cancelled', comment: 'このタスクは取り下げます。進めないでください。' },
   ]);
-  assert.deepEqual([...srv.s.results.values()], [{ ok: true }, { ok: true }, { ok: true }]);
+  assert.deepEqual([...srv.s.results.values()], [{ ok: true }, { ok: true }, { ok: true }, { ok: true }], '理由の無い取り下げも通る（時間切れなど）');
   assert.equal(h.written.length, 0, 'コメントを別に書かない');
   assert.deepEqual(caseCards(), [], '押した件の card は消える');
 });
 
-test('件カード: 理由の無い取り下げ・確認待ちでなくなった件・中身が変わった件・本体が断った時は反映しない', async () => {
+// 仕様 docs/design/2026-12-04-question-judge-gate.md 5 節（書いた担当の選択肢）。TestFlight の AHzwixP-（「やった」「あとで」「やらない」を選んでください、なのに「推奨で進める」「取り下げる」だけ）の形
+const ASK_DONE = '## 概要\n荷物の発送の依頼が届いています。\n\n## 決めてほしい事\n発送対応について、カードで「やった」「あとで」「やらない」を選んでください。\n\n## 私なら\n今日中に発送します。';
+const OPTS_DONE = '\n\n## 選択肢\n- やった — 発送済みとして記録し、この課題を閉じます（推奨）\n- あとで — 明日の朝にもう一度知らせます\n- やらない — 発送しない旨を相手に伝える文の案を作ります';
+test('件カード: 担当が節「選択肢」に書いた選択肢がそのまま出て、押すと選んだ名前の一言つきで担当に戻る（決め打ちの「推奨で進める」は出ない）', async () => {
+  const [b1] = await caseSetup(['u1']);
+  h.issues.push(caseIssue('c1'), caseIssue('c2'));
+  h.comments.c1 = [agentSays('m1', ASK_DONE + OPTS_DONE)];
+  h.comments.c2 = [agentSays('m2', ASK_DONE + OPTS_DONE)];
+  await relay.syncCompany(CO);
+  const card = caseCards().find(([k]) => k.endsWith('case.c1'))[1];
+  assert.deepEqual(card.options.map(o => [o.id, o.label, o.style]), [['case:opt:1', 'やった', 'primary'], ['case:opt:2', 'あとで', 'default'], ['case:opt:3', 'やらない', 'default'], ['case:drop', '取り下げる', 'destructive']]);
+  assert.equal(card.options[0].note, '発送済みとして記録し、この課題を閉じます');
+  assert.deepEqual(card.actions.map(a => [a.id, a.label, a.description || '']), [
+    ['case:opt:1', 'やった', '発送済みとして記録し、この課題を閉じます'], ['case:opt:2', 'あとで', '明日の朝にもう一度知らせます'], ['case:opt:3', 'やらない', '発送しない旨を相手に伝える文の案を作ります'],
+    ['case:drop', '取り下げる', ''], ['aio:none', 'どれでもない（理由を書いて返す）', ''],
+  ]);
+  assert.ok(card.sections.some(x => x.label === '選択肢'), '長い「押すと起きる事」も節で全文を読める');
+  await press({ cardId: 'interaction:co1:case.c1', bindingId: b1, actionId: 'case:opt:2' });
+  await press({ cardId: 'interaction:co1:case.c2', bindingId: b1, actionId: 'case:opt:9' });
+  await relay.pollActions(CO);
+  assert.deepEqual(srv.s.moved, [{ issueId: 'c1', user: 'u1', status: 'todo', comment: '「あとで」を選びました。' }]);
+  assert.deepEqual([...srv.s.results.values()], [{ ok: true }, { ok: false, reason: 'unknown-action' }], 'card に無い番号は断る');
+});
+
+test('件カード: 問いの文が答えを挙げているのに節「選択肢」が無い時は「推奨で進める」を出さない・件名を引いただけの問いには残す', async () => {
+  await caseSetup(['u1']);
+  h.issues.push(caseIssue('c1'), caseIssue('c2'), caseIssue('c3'), caseIssue('c4'));
+  h.comments.c1 = [agentSays('m1', ASK_DONE)];
+  h.comments.c2 = [agentSays('m2', '## 決めてほしい事\n「請求書の件」のメールに返信しますか。\n\n## 私なら\n返信します。')];
+  // 区切りの入った鉤括弧を 1 つ引いただけの問い（日付・件名）は、答え方を言う語が無いので「推奨で進める」を残す
+  h.comments.c3 = [agentSays('m3', '## 決めてほしい事\n「2026/12/05」の会議に出ますか。\n\n## 私なら\n出ます。')];
+  h.comments.c4 = [agentSays('m4', '## 決めてほしい事\n件名「Re: 見積/請求」の返信を送りますか。\n\n## 私なら\n送ります。')];
+  await relay.syncCompany(CO);
+  const cards = Object.fromEntries(caseCards().map(([k, c]) => [k.split('case.')[1], c.options.map(o => o.id)]));
+  assert.deepEqual(cards, { c1: ['case:drop'], c2: ['case:go', 'case:drop'], c3: ['case:go', 'case:drop'], c4: ['case:go', 'case:drop'] });
+});
+
+test('件カード: 理由の無い「どれでもない」・確認待ちでなくなった件・中身が変わった件・本体が断った時は反映しない', async () => {
   const [b1] = await caseSetup(['u1']);
   for (const id of ['c1', 'c2', 'c3', 'c4']) { h.issues.push(caseIssue(id)); h.comments[id] = [agentSays(`m-${id}`, CASE_BODY)]; }
   await relay.syncCompany(CO);
-  await press({ cardId: 'interaction:co1:case.c1', bindingId: b1, actionId: 'case:drop' });
+  await press({ cardId: 'interaction:co1:case.c1', bindingId: b1, actionId: 'aio:none' });
   h.issues.find(i => i.id === 'c2').status = 'todo';
   await press({ cardId: 'interaction:co1:case.c2', bindingId: b1, actionId: 'case:go' });
   h.comments.c3 = [agentSays('m-new', CASE_BODY.replace('A 社にします。', 'B 社にします。'), '2026-11-11T00:00:00Z'), ...h.comments.c3];
@@ -950,6 +1015,8 @@ test('件カード: 理由の無い取り下げ・確認待ちでなくなった
 
 test('件カード: コメントは課題の更新時刻が変わった時だけ読み直す・読み残しがあっても覚えている件は出し続ける・片付いた件は 2 回で消す', async () => {
   const [b1] = await caseSetup(['u1']);
+  // 判断の前提（brief）の読みはこの試験の数えに入れない
+  relay = createRelay({ ctx, notifyFor: async () => createNotifyClient({ baseUrl: srv.url, getKey: async () => KEY }), decisionsFor: async () => createDecisionsClient({ baseUrl: srv.url }), now: () => clock, briefReadsMax: 0, judgeCards: false });
   for (let n = 1; n <= 35; n++) { h.issues.push(caseIssue(`c${n}`)); h.comments[`c${n}`] = [agentSays(`m${n}`, CASE_BODY)]; }
   let reads = 0; const orig = ctx.issues.listComments; ctx.issues.listComments = async (...a) => { reads++; return orig(...a); };
   await relay.syncCompany(CO);
@@ -996,6 +1063,17 @@ test('件カード: 鍵で呼ぶ口は、未着手と取り下げだけを、一
   await dc.moveIssue('c1', { status: 'todo', comment: 'はい', title: '書き換え', assigneeAgentId: 'x' }, 'key-u1');
   assert.deepEqual(srv.s.moved, [{ issueId: 'c1', user: 'u1', status: 'todo', comment: 'はい' }]);
   assert.equal(companyOfCardKey('interaction:co1:case.c1'), 'co1');
+});
+
+test('件カード: アプリの話の課題（返事の後に in_review で開けておく・0.15.8）は件カードにせず、コメントも読まない', async () => {
+  await caseSetup(['u1']);
+  h.issues.push(caseIssue('c1'), caseIssue('c2', { originKind: 'plugin:aioffice.mobile:chat' }));
+  for (const id of ['c1', 'c2']) h.comments[id] = [agentSays(`m-${id}`, CASE_BODY)];
+  const read = []; const orig = ctx.issues.listComments; ctx.issues.listComments = async (id, ...a) => { read.push(id); return orig(id, ...a); };
+  await relay.syncCompany(CO);
+  ctx.issues.listComments = orig;
+  assert.deepEqual(caseCards().map(([k]) => k.split('|')[1]), ['interaction:co1:case.c1']);
+  assert.ok(!read.includes('c2'));
 });
 
 test('件カード: 本文が件の形で長い課題（一覧では本文が切れる）も、全文で card を作り、押せる', async () => {
@@ -1098,6 +1176,8 @@ test('件カード: 前の版の印（casePrimed）が残っていても、直�
 // ---- 担当が止まっているお知らせ（範囲 docs/review/2026-11-25-app-agent-stopped-notice-scope.md） ----
 const STOP = 'interaction:co1:stopped.agents';
 const guardErr = { status: 'error', errorReason: 'AI Office guard: ChatGPT plan の利用枠が上限に近いため Codex を起動しません (token=abc /home/x)' };
+// 自動では戻らない error（すぐ出す・範囲 2026-12-04-writer-format 保証 B2）。文には秘密と道が混ざる
+const hardErr = { status: 'error', errorReason: 'spawn codex E2BIG token=abc /home/x/run' };
 
 test('止まり: kindOfCardKey が stopped を見分け、cardKeyOf が interaction の頭で作る', () => {
   assert.equal(cardKeyOf('stopped', CO, 'agents'), STOP);
@@ -1105,7 +1185,7 @@ test('止まり: kindOfCardKey が stopped を見分け、cardKeyOf が interact
   assert.equal(companyOfCardKey(STOP), CO);
 });
 
-test('止まり: error と 3 日以内の paused だけを数え、理由は決まった語・理由と名前の順に並べる', () => {
+test('止まり: error と 3 日以内の paused だけを数え、理由の種類（error・守り・枠・止めている）と名前の順に並べる・自動で戻る物に印', () => {
   const rows = stoppedRows([
     { name: '経理', ...guardErr },
     { name: 'Admin', status: 'error', errorReason: 'spawn E2BIG' },
@@ -1115,27 +1195,32 @@ test('止まり: error と 3 日以内の paused だけを数え、理由は決�
     { name: '開発', status: 'idle' },
     { name: '辞めた', status: 'terminated' },
   ], Date.parse('2026-11-25T00:00:00Z'));
-  assert.deepEqual(rows, [
-    { name: '秘書', reason: 'AI の利用枠の守り' }, { name: '経理', reason: 'AI の利用枠の守り' },
-    { name: 'Admin', reason: 'エラー' }, { name: '総務', reason: '止めています' },
+  assert.deepEqual(rows.map(r => [r.name, r.reason, r.auto]), [
+    ['Admin', 'エラー', false], ['秘書', 'AI の利用枠の守り', true], ['経理', 'AI の利用枠の守り', true], ['総務', '止めています', true],
   ]);
+  assert.equal(rows[0].gist, '起動の時に渡す中身が大きすぎて、担当を起動できません');
 });
 
 test('止まり: 出す・error の文は載せない・同じ日は push し直さない・翌日に 1 回催促・2 回続けて 0 人で消す', async () => {
   const b1 = await bind('u1'); const b2 = await bind('u2');
   await relay.syncCompany(CO); // 入れた最初の回（止まりなし）で専用の初回の印が立つ
-  h.agents = [{ id: 'g1', name: '秘書', ...guardErr }, { id: 'g2', name: 'Mail', ...guardErr }];
+  h.agents = [{ id: 'g1', name: '秘書', ...hardErr }, { id: 'g2', name: 'Mail', ...hardErr }];
   await relay.syncCompany(CO);
+  assert.equal(srv.s.puts.filter(p => p.cid === STOP).length, 0, 'エラーになった直後は出さない（次の回で戻る物を出さない・0.18.0）');
+  clock += 31 * 60 * 1000; await relay.syncCompany(CO);
   let puts = srv.s.puts.filter(p => p.cid === STOP);
   assert.deepEqual(puts.map(p => [p.bid, p.push]).sort(), [[b1, true], [b2, true]], '止まりの始まりに全員へ 1 回 push');
   const card = srv.s.cards.get(`${b1}|${STOP}`).card;
   assert.equal(card.title, '担当 2 人が止まっています');
   assert.doesNotMatch(JSON.stringify(card), /token=abc|\/home\/x|AI Office guard/, 'error の文は載せない');
-  assert.match(JSON.stringify(card), /Mail（AI の利用枠の守り）/);
+  assert.match(JSON.stringify(card), /Mail: 起動の時に渡す中身が大きすぎて、担当を起動できません/, '止まった理由の要点を書く');
+  assert.doesNotMatch(JSON.stringify(card), /オフィスの担当の画面/, '別の画面で理由を見て、と言わない');
+  assert.match(JSON.stringify(card), /秘書に調べて直させる: 「秘書と話す」を押して/);
   await relay.syncCompany(CO);
   assert.equal(srv.s.puts.filter(p => p.cid === STOP).length, 2, '中身が同じ回は送り直さない');
   h.agents.push({ id: 'g3', name: '経理', status: 'error', errorReason: 'x' });
   await relay.syncCompany(CO);
+  clock += 31 * 60 * 1000; await relay.syncCompany(CO);
   puts = srv.s.puts.filter(p => p.cid === STOP);
   assert.deepEqual(puts.slice(2).map(p => p.push), [false, false], '同じ日に増えても push しない（中身だけ送り直す）');
   clock += 24 * 60 * 60 * 1000;
@@ -1145,21 +1230,23 @@ test('止まり: 出す・error の文は載せない・同じ日は push し直
   h.agents = [{ id: 'g1', name: '秘書', status: 'idle' }];
   await relay.syncCompany(CO);
   assert.ok(srv.s.cards.has(`${b1}|${STOP}`), '1 回の 0 人では残る');
-  h.agents = [{ id: 'g1', name: '秘書', ...guardErr }];
+  h.agents = [{ id: 'g1', name: '秘書', ...hardErr }];
   await relay.syncCompany(CO);
   assert.equal(srv.s.puts.filter(p => p.cid === STOP && p.push).length, 4, '揺れで戻っても push し直さない');
   h.agents = [{ id: 'g1', name: '秘書', status: 'idle' }];
   await relay.syncCompany(CO); await relay.syncCompany(CO);
   assert.ok(!srv.s.cards.has(`${b1}|${STOP}`) && !srv.s.cards.has(`${b2}|${STOP}`), '2 回続けて 0 人で消える');
-  h.agents = [{ id: 'g1', name: '秘書', ...guardErr }];
+  h.agents = [{ id: 'g1', name: '秘書', ...hardErr }];
   await relay.syncCompany(CO);
+  clock += 31 * 60 * 1000; await relay.syncCompany(CO);
   assert.deepEqual(srv.s.puts.filter(p => p.cid === STOP).slice(-2).map(p => p.push), [true, true], '次の止まりは新しい始まりとして push');
 });
 
 test('止まり: 入れた最初の回からもう止まっている時は push しない・担当の一覧が読めない回は消さない', async () => {
   const b1 = await bind('u1');
-  h.agents = [{ id: 'g1', name: '秘書', ...guardErr }];
+  h.agents = [{ id: 'g1', name: '秘書', ...hardErr }];
   await relay.syncCompany(CO);
+  clock += 31 * 60 * 1000; await relay.syncCompany(CO);
   assert.deepEqual(srv.s.puts.filter(p => p.cid === STOP).map(p => p.push), [false]);
   const list = ctx.agents.list;
   ctx.agents.list = async () => { throw new Error('down'); };
@@ -1167,4 +1254,627 @@ test('止まり: 入れた最初の回からもう止まっている時は push 
   assert.ok(srv.s.cards.has(`${b1}|${STOP}`), '読めない回は何回でも消さない');
   assert.equal(srv.s.deletes.filter(d => d.cid === STOP).length, 0);
   ctx.agents.list = list;
+});
+
+test('止まり: 利用枠の守り・枠は、戻らないまま 6 時間たつまで出さない（出す時は待つ・別の手の選択肢）・途中で戻れば出さない', async () => {
+  const b1 = await bind('u1');
+  await relay.syncCompany(CO); // 専用の初回の印
+  h.agents = [{ id: 'g1', name: '秘書', ...guardErr }, { id: 'g2', name: 'Mail', status: 'error', errorReason: "You've hit your usage limit" }];
+  await relay.syncCompany(CO);
+  clock += 5 * 60 * 60 * 1000; await relay.syncCompany(CO);
+  assert.equal(srv.s.puts.filter(p => p.cid === STOP).length, 0, '6 時間たつまでは出さない');
+  clock += 60 * 60 * 1000; await relay.syncCompany(CO);
+  const puts = srv.s.puts.filter(p => p.cid === STOP);
+  assert.deepEqual(puts.map(p => p.push), [true], '戻らないまま 6 時間たった回に、始まりとして 1 回 push');
+  const s = JSON.stringify(srv.s.cards.get(`${b1}|${STOP}`).card);
+  assert.match(s, /秘書: 利用枠が上限に近いので、守りが担当の起動を止めています（[0-9/ :]+ から戻っていません）/);
+  assert.match(s, /Mail: AI の利用枠の上限に当たりました/);
+  assert.match(s, /枠が戻るのを待つ: 「閉じる」を押します。/);
+  assert.match(s, /秘書に別の手を探させる: 「秘書と話す」を押して/);
+  assert.doesNotMatch(s, /token=abc|\/home\/x|AI Office guard|秘書に調べて直させる/);
+  // 別の会社の頃合い: 戻った担当（idle）は次の止まりで最初から数え直す
+  h.agents = [{ id: 'g1', name: '秘書', status: 'idle' }];
+  await relay.syncCompany(CO); await relay.syncCompany(CO);
+  assert.ok(!srv.s.cards.has(`${b1}|${STOP}`));
+  h.agents = [{ id: 'g1', name: '秘書', ...guardErr }];
+  clock += 60 * 1000; await relay.syncCompany(CO);
+  clock += 60 * 60 * 1000; await relay.syncCompany(CO);
+  assert.ok(!srv.s.cards.has(`${b1}|${STOP}`), '戻ってからまた止まった担当は、また 6 時間待つ');
+});
+
+test('止まり: 「秘書と話す」の相手（設定の秘書）が止まっている時は、秘書に頼む選択肢を出さず、そのことを書く', async () => {
+  const b1 = await bind('u1');
+  relay = createRelay({ ctx, notifyFor: async () => createNotifyClient({ baseUrl: srv.url, getKey: async () => KEY }), decisionsFor: async () => createDecisionsClient({ baseUrl: srv.url }), now: () => clock, judgeCards: false, talkFor: async () => 'g1' });
+  await relay.syncCompany(CO); // 専用の初回の印
+  h.agents = [{ id: 'g1', name: '秘書', ...hardErr }, { id: 'g2', name: 'Mail', ...hardErr }];
+  await relay.syncCompany(CO);
+  clock += 31 * 60 * 1000; await relay.syncCompany(CO);
+  const s = JSON.stringify(srv.s.cards.get(`${b1}|${STOP}`).card);
+  assert.equal(h.created?.length || 0, 0, '秘書が止まっている時は、秘書に直させる課題を作らない');
+  assert.match(s, /秘書も止まっています（起動の時に渡す中身が大きすぎて、担当を起動できません）。今「秘書と話す」で送っても、秘書が戻るまで返事はありません。/);
+  assert.doesNotMatch(s, /秘書に調べて直させる/);
+  assert.match(s, /止めたままにする: 「閉じる」を押します。/);
+});
+
+test('止まり（0.18.0）: 30 分たっても戻らないエラーの担当は、秘書あての課題を 1 件作って直させ、カードは「秘書に直させています」の報告にする（持ち主に決めさせない）', async () => {
+  const b1 = await bind('u1');
+  relay = createRelay({ ctx, notifyFor: async () => createNotifyClient({ baseUrl: srv.url, getKey: async () => KEY }), decisionsFor: async () => createDecisionsClient({ baseUrl: srv.url }), now: () => clock, judgeCards: false, talkFor: async () => 'sec' });
+  await relay.syncCompany(CO); // 専用の初回の印
+  h.agents = [{ id: 'sec', name: '秘書', status: 'idle' }, { id: 'g2', name: 'Blog Schedule', status: 'error', errorReason: 'Process exited with code 1' }];
+  await relay.syncCompany(CO);
+  assert.equal(h.created?.length || 0, 0, '止まった直後は作らない');
+  clock += 31 * 60 * 1000; await relay.syncCompany(CO);
+  assert.equal(h.created.length, 1);
+  assert.deepEqual([h.created[0].assigneeAgentId, h.created[0].status, h.created[0].originKind], ['sec', 'todo', 'plugin:aioffice.mobile:stopped-fix']);
+  assert.match(h.created[0].title, /止まった担当を直す: Blog Schedule/);
+  const s = JSON.stringify(srv.s.cards.get(`${b1}|${STOP}`).card);
+  assert.match(s, /秘書に直させています/);
+  assert.match(s, /秘書が直しています（T-N1）/);
+  assert.doesNotMatch(s, /決めてください|止めたままにする/, '持ち主に「直すか止めたままにするか」を聞かない');
+  assert.equal(srv.s.puts.filter(p => p.cid === STOP && p.push).length, 0, '秘書が全部を直している時は鳴らさない');
+  await relay.syncCompany(CO); clock += 60 * 60 * 1000; await relay.syncCompany(CO);
+  assert.equal(h.created.length, 1, '同じ止まりには 1 件だけ');
+  // 秘書が起こして実行中 → また失敗: 課題が開いている間は作り直さない
+  h.issues.push({ id: 'n1', identifier: 'T-N1', status: 'in_progress' });
+  h.agents[1] = { id: 'g2', name: 'Blog Schedule', status: 'running' };
+  await relay.syncCompany(CO);
+  h.agents[1] = { id: 'g2', name: 'Blog Schedule', status: 'error', errorReason: 'x' };
+  await relay.syncCompany(CO); clock += 31 * 60 * 1000; await relay.syncCompany(CO);
+  assert.equal(h.created.length, 1, '開いている課題があれば作らない');
+  // 秘書が課題を閉じても、作ってから 24 時間は作り直さない（今までの選べる事を出す）
+  h.issues.find(i => i.id === 'n1').status = 'done';
+  await relay.syncCompany(CO);
+  assert.equal(h.created.length, 1);
+  assert.match(JSON.stringify(srv.s.cards.get(`${b1}|${STOP}`).card), /秘書に調べて直させる/);
+  clock += 24 * 60 * 60 * 1000; await relay.syncCompany(CO);
+  assert.equal(h.created.length, 2, '24 時間たって止まったままなら、新しい課題');
+});
+
+test('止まり（0.18.0）: 課題を作る前の記録が書けない回は作らない・作るのが落ちた回は今までの選べる事を出し、作りかけは出どころの id で見つける', async () => {
+  const b1 = await bind('u1');
+  relay = createRelay({ ctx, notifyFor: async () => createNotifyClient({ baseUrl: srv.url, getKey: async () => KEY }), decisionsFor: async () => createDecisionsClient({ baseUrl: srv.url }), now: () => clock, judgeCards: false, talkFor: async () => 'sec' });
+  await relay.syncCompany(CO);
+  h.agents = [{ id: 'sec', name: '秘書', status: 'idle' }, { id: 'g2', name: 'Mail', status: 'error', errorReason: 'x' }];
+  await relay.syncCompany(CO);
+  const set = ctx.state.set;
+  ctx.state.set = async (x, v) => { if (x.stateKey === 'stoppedFix') throw new Error('state down'); return set(x, v); };
+  clock += 31 * 60 * 1000; await relay.syncCompany(CO); await relay.syncCompany(CO);
+  assert.equal(h.created?.length || 0, 0, '記録が書けない回は作らない（作った後に覚えられず積まれるのを防ぐ）');
+  ctx.state.set = set;
+  const create = ctx.issues.create;
+  ctx.issues.create = async () => { throw new Error('timeout'); };
+  await relay.syncCompany(CO);
+  assert.match(JSON.stringify(srv.s.cards.get(`${b1}|${STOP}`).card), /秘書に直させています/, '作りかけの間は直している扱い');
+  // 実は作られていた（時間切れでも作られた）: 次の回に出どころの id で見つけて結び付け、作り直さない
+  const orig = (await ctx.state.get({ scopeKind: 'company', scopeId: CO, namespace: 'mobile', stateKey: 'stoppedFix' }))?.g2?.originId;
+  h.issues.push({ id: 'z1', identifier: 'T-Z1', status: 'todo', originKind: 'plugin:aioffice.mobile:stopped-fix', originId: orig });
+  ctx.issues.create = create;
+  await relay.syncCompany(CO);
+  assert.equal(h.created?.length || 0, 0, '見つけた物は作り直さない');
+  assert.match(JSON.stringify(srv.s.cards.get(`${b1}|${STOP}`).card), /秘書が直しています（T-Z1）/);
+});
+
+test('止まり（0.18.0）: 作るのが落ちて 10 分たっても見つからない時は、直している扱いをやめて今までの選べる事を出す', async () => {
+  const b1 = await bind('u1');
+  relay = createRelay({ ctx, notifyFor: async () => createNotifyClient({ baseUrl: srv.url, getKey: async () => KEY }), decisionsFor: async () => createDecisionsClient({ baseUrl: srv.url }), now: () => clock, judgeCards: false, talkFor: async () => 'sec' });
+  await relay.syncCompany(CO);
+  h.agents = [{ id: 'sec', name: '秘書', status: 'idle' }, { id: 'g2', name: 'Mail', status: 'error', errorReason: 'x' }];
+  await relay.syncCompany(CO);
+  const create = ctx.issues.create;
+  ctx.issues.create = async () => { throw new Error('timeout'); };
+  clock += 31 * 60 * 1000; await relay.syncCompany(CO);
+  clock += 11 * 60 * 1000; await relay.syncCompany(CO); await relay.syncCompany(CO);
+  const s = JSON.stringify(srv.s.cards.get(`${b1}|${STOP}`).card);
+  assert.doesNotMatch(s, /秘書に直させています/);
+  assert.match(s, /秘書に調べて直させる/, '今までの選べる事に戻る');
+  ctx.issues.create = create;
+});
+
+// ---- TestFlight の指摘（F1・F2・F3・F5）: 前提・選択肢の説明・出どころ・話す相手 ----
+// 期限の見張り（開発元の運用の部品）が作るカードの課題と問いと同じ形
+const watchCard = () => {
+  const lead = '期限 2026-11-28 10:00 を過ぎました。担当の今の状態: 止まっている（blocked）・最後のコメント「先方の返事待ち」';
+  const detail = ['推奨: 自分でやる（担当が止まっていて、人の操作が要る見込みがある）', '元の課題: [T-12](https://pc.example/T/issues/T-12)（請求書の再発行）'].join('\n');
+  const title = '期限を過ぎた: 請求書の再発行';
+  return {
+    issue: { title, description: `${lead}\n${detail}\nこの課題は期限の見張り（ops/deadline-watch.mjs）が作りました。下の問いに答えると、見張りが次の回（15 分以内）に扱い、この課題を閉じます。` },
+    interaction: { kind: 'ask_user_questions', title, continuationPolicy: 'none', payload: { version: 1, questions: [{ id: 'deadline', prompt: `${lead}\nT-12「請求書の再発行」をどうしますか`, helpText: detail, selectionMode: 'single', required: true, options: [
+      { id: 'wait', label: '担当に任せて待つ', description: '担当に任せる。見張りはこの課題の期限切れの知らせをもう出さない' },
+      { id: 'self', label: '自分でやる（推奨）', description: '見張りの起こし直しと知らせを止める。元の課題はあなたが進める' },
+      { id: 'extend', label: '期限を延ばす（新しい期限を YYYY-MM-DD HH:MM で書く）', freeText: true, description: '元の課題の期限を書き換え、見張りを数え直す' },
+    ] }] } },
+  };
+};
+test('期限の見張りのカード: 前提は元の課題（本文の「元の課題」）から作り、話す相手は元の課題の担当・選択肢に説明・出どころは secretary', async () => {
+  const b1 = await bind('u1');
+  await withDecisionKey('u1');
+  h.agents.push({ id: 'g2', name: '経理' });
+  const orig = { id: 'o1', identifier: 'T-12', title: '請求書の再発行', status: 'blocked', assigneeAgentId: 'g2', updatedAt: '2026-11-28T00:00:00Z', description: '期限: 2026-11-28 10:00\n取引先から請求書の宛名の直しを頼まれた。再発行して送る。' };
+  const c = watchCard();
+  h.issues.push(orig, { id: 'card1', identifier: 'T-99', title: c.issue.title, status: 'todo', assigneeAgentId: null, updatedAt: '2026-11-28T03:00:00Z', description: c.issue.description });
+  h.comments.o1 = [{ id: 'm1', authorAgentId: 'g2', authorType: 'agent', body: '宛名を直した請求書を作りました。\n結論: 先方の返事待ち', createdAt: '2026-11-28T01:00:00Z' }];
+  // 見張りの鍵の担当が作った問い（話す相手にしてはいけない）
+  h.interactions.push({ id: 'dq1', issueId: 'card1', status: 'pending', createdByAgentId: 'g1', createdAt: '2026-11-28T03:00:00Z', ...c.interaction });
+  await relay.syncCompany(CO);
+  const card = srv.s.cards.get(`${b1}|interaction:co1:dq1`).card;
+  assert.equal(card.origin, 'secretary');
+  assert.deepEqual(card.requestedBy, { agentId: 'g2' }, '話す相手は元の課題の担当（見張りの鍵の担当ではない・F5）');
+  assert.match(card.from, /経理/);
+  assert.match(card.brief.what, /^T-12 請求書の再発行\n取引先から請求書の宛名の直し/);
+  assert.equal(card.brief.history, '経理: 結論: 先方の返事待ち');
+  assert.match(card.brief.now, /^期限 2026-11-28 10:00 を過ぎました。\n状態: 止まっている（blocked）・担当: 経理$/);
+  assert.match(card.brief.ask, /^T-12「請求書の再発行」をどうしますか$/);
+  const all = Object.values(card.brief).join('\n');
+  assert.doesNotMatch(all, /期限の見張り/, '見張りの決まり文句を入れない');
+  assert.equal(all.split('先方の返事待ち').length - 1, 1, '同じ文を 2 回出さない');
+  assert.deepEqual(card.actions.filter(a => !a.id.startsWith('aio:')).map(a => !!a.description), [true, true, true], '選択肢ごとに説明');
+  assert.equal(card.actions[0].label, '担当に任せて待つ');
+  assert.equal(card.actions[1].label, '自分でやる（推奨）');
+  // 問いの文は brief に全部出ているので body のまま（新しいアプリは落とす）。補足（推奨の行など）は brief に無いので全文の field で残す（PR #267 のレビュー P1）
+  assert.deepEqual(card.sections.map(s => [s.kind, s.label]), [['body', 'Question'], ['body', '詳細（全文）'], ['body', 'Options']]);
+  // 前提は押した時の照合に入れない（コメントが増えても押せる）
+  h.comments.o1.push({ id: 'm2', authorAgentId: 'g2', authorType: 'agent', body: '追記', createdAt: '2026-11-28T02:00:00Z' });
+  const a = await press({ bindingId: b1, cardId: 'interaction:co1:dq1', actionId: 'self' });
+  await relay.pollActions(CO);
+  assert.deepEqual(srv.s.results.get(a.id), { ok: true });
+});
+
+test('普通の質問: 問いの全文を決めてほしい事にし（今の欄に混ぜない）、brief に収まらない補足・選択肢の長い説明は全文の節で残す（PR #267 のレビュー P1・P2）', async () => {
+  const b1 = await bind('u1');
+  await withDecisionKey('u1');
+  h.issues.push({ id: 'is1', identifier: 'T-7', title: '仕入れ先を決める', status: 'in_progress', assigneeAgentId: null, updatedAt: '2026-11-22T00:00:00Z', description: '展示会の備品の仕入れ先を決める' });
+  const prompt = '次の 2 社から選んでください。\nA 社: 3 万円・納期 3 日\nB 社: 2 万円・納期 10 日\nどちらにしますか';
+  const longDesc = `A 社に発注する。${'納期を守れる実績がある。'.repeat(15)}`;
+  h.interactions.push(question({ addresseeUserId: null, payload: { version: 1, questions: [{ id: 'which', prompt, helpText: '先方は来週月曜の展示会に使う。B 社だと間に合わない', selectionMode: 'single', options: [{ id: 'a', label: 'A 社', description: longDesc }, { id: 'b', label: 'B 社' }] }] } }));
+  await relay.syncCompany(CO);
+  const card = srv.s.cards.get(`${b1}|interaction:co1:q1`).card;
+  assert.ok(card.brief, '前提は付く');
+  assert.equal(card.brief.ask, prompt, '問いの全文が決めてほしい事');
+  assert.doesNotMatch(card.brief.now, /2 社|A 社|B 社/, '比べる材料を今の欄に入れない');
+  assert.match(card.brief.now, /^状態: 作業中（in_progress）/);
+  // 新しいアプリが brief で落とすのは full の無い body の節だけ。brief に無い補足・長い説明は body + full で全文が残る（押すボタンより上に出る）
+  const kept = card.sections.filter(s => s.kind !== 'body' || s.full === true).map(s => s.text).join('\n');
+  assert.match(kept, /B 社だと間に合わない/);
+  assert.ok(kept.includes(longDesc), '選択肢の説明は 80 字で切らず全文');
+  assert.ok(card.actions.find(a => a.id === 'a').description.endsWith('…'));
+  assert.ok(card.sections.every(s => s.kind === 'body'), '前提の節は body のまま（ボタンより上）');
+  assert.ok(card.sections.every(s => (s.label === 'Question') === (s.full !== true)), '問いの文だけ full 無し（brief に全部出ている）');
+});
+
+test('前提の読みは 1 回 20 件まで・課題が動かなければ読み直さない', async () => {
+  const b1 = await bind('u1');
+  await withDecisionKey('u1');
+  for (let n = 1; n <= 25; n++) { h.issues.push({ id: `p${n}`, identifier: `T-${n}`, title: `課題 ${n}`, status: 'in_progress', updatedAt: '2026-11-10T00:00:00Z', description: `本文 ${n}` }); h.interactions.push(question({ id: `pq${n}`, issueId: `p${n}`, addresseeUserId: null })); }
+  let reads = 0; const orig = ctx.issues.listComments; ctx.issues.listComments = async (...x) => { reads++; return orig(...x); };
+  await relay.syncCompany(CO);
+  assert.equal(reads, 20);
+  const withBrief = () => [...srv.s.cards.entries()].filter(([k, v]) => k.startsWith(`${b1}|`) && v.card.brief).length;
+  assert.equal(withBrief(), 20);
+  reads = 0; clock += 60 * 1000; await relay.syncCompany(CO);
+  assert.equal(reads, 5, '残りだけを読む'); assert.equal(withBrief(), 25);
+  reads = 0; clock += 60 * 1000; await relay.syncCompany(CO);
+  assert.equal(reads, 0, '動いていない課題は読み直さない');
+});
+
+test('記述だけの質問: 「担当に任せる」「自分でやる」を補い、押すと自由に書く選択肢に決まった文で答える（F5）', async () => {
+  const { QUESTION_SYNTH_ANSWERS } = await import('../plugins/mobile/src/cards.mjs');
+  const b1 = await bind('u1');
+  await withDecisionKey('u1');
+  h.interactions.push(question({ payload: { version: 1, questions: [{ id: 'how', prompt: 'どう進めますか', selectionMode: 'single', options: [{ id: 'text', label: '答え', freeText: true }] }] } }));
+  await relay.syncCompany(CO);
+  const card = srv.s.cards.get(`${b1}|interaction:co1:q1`).card;
+  assert.deepEqual(card.actions.map(x => x.id), ['q:delegate', 'q:self', 'text', 'aio:none']);
+  assert.ok(card.actions.slice(0, 2).every(x => x.description));
+  const a = await press({ bindingId: b1, actionId: 'q:self' });
+  await relay.pollActions(CO);
+  assert.deepEqual(srv.s.results.get(a.id), { ok: true });
+  assert.deepEqual(srv.s.responded[0].answers, [{ questionId: 'how', optionIds: ['text'], otherText: QUESTION_SYNTH_ANSWERS['q:self'] }]);
+});
+
+test('出どころ: お知らせは report・判断は secretary（前の origin.issueId は originIssueId）', async () => {
+  const b1 = await bind('u1');
+  h.interactions.push({ id: 'i1', issueId: 'is1', kind: 'request_confirmation', status: 'pending', title: '公開してよいか', payload: { prompt: '公開してよいか' }, createdAt: '2026-11-10T00:00:00Z' });
+  await relay.syncCompany(CO);
+  const card = srv.s.cards.get(`${b1}|interaction:co1:i1`).card;
+  assert.equal(card.origin, 'secretary'); assert.equal(card.originIssueId, 'is1');
+  const { decorate, keyNoticeCard } = await import('../plugins/mobile/src/cards.mjs');
+  assert.equal(decorate(keyNoticeCard({ id: 'key:u1', state: 'none' })).origin, 'report');
+  assert.equal(decorate({ id: 'oq:abc', kind: 'interaction', actions: [] }).origin, undefined, '外の質問には付けない（アプリが id で見分ける）');
+});
+
+test('「Paperclip で答える」お知らせは、入れた時に溜まっていた質問を一度に鳴らさず、後から出た質問だけ push する', async () => {
+  const b1 = await bind('u1');
+  // アプリで答えられない形（問いが 5 つ以上）の質問
+  const two = { questions: Array.from({ length: 5 }, (_, k) => ({ id: `q${k}`, prompt: `P${k}`, selectionMode: 'single', options: [{ id: 'x', label: 'X' }] })) };
+  await relay.syncCompany(CO); // 入れた最初の回
+  h.interactions.push(question({ id: 'old', addresseeUserId: null, payload: two, createdAt: new Date(clock - 86400000).toISOString() }));
+  clock += 60 * 1000; await relay.syncCompany(CO);
+  h.interactions.push(question({ id: 'new', addresseeUserId: null, payload: two, createdAt: new Date(clock).toISOString() }));
+  clock += 60 * 1000; await relay.syncCompany(CO);
+  assert.deepEqual(srv.s.puts.filter(p => p.bid === b1).map(p => [p.cid, p.push]), [['interaction:co1:old', false], ['interaction:co1:new', true]]);
+});
+
+// ---- TestFlight の指摘 2026-12-01: 課題の連問をアプリで答える（G1）・話す相手は課題の担当（G2）・お知らせの番号を重ねない（G3） ----
+const multiQ = (over = {}) => question({
+  id: 'mq', addresseeUserId: null, createdByAgentId: 'ad',
+  payload: { version: 1, questions: [
+    { id: 'tpl', prompt: '配る見本のテンプレートに、素材を入れますか？', helpText: '見本は社外にも配ります', selectionMode: 'single', options: [{ id: 'yes', label: '入れる（推奨）', description: '見本に素材が入る' }, { id: 'no', label: '入れない' }, { id: 'say', label: '自分で書く', freeText: true }] },
+    { id: 'voice', prompt: '声は、どの方針にしますか？', selectionMode: 'multi', options: [{ id: 'calm', label: '落ち着いた声' }, { id: 'bright', label: '明るい声' }] },
+  ] },
+  ...over,
+});
+const answersOf = (sel, free = {}) => ({ inputs: { ...Object.fromEntries(Object.entries(sel).map(([q, v]) => [`sel:${q}`, JSON.stringify(v)])), ...Object.fromEntries(Object.entries(free).map(([q, v]) => [`free:${q}`, v])) } });
+
+test('連問: 問いが 2 つの質問を 1 問 1 画面の card にし、全部そろえた答えを 1 回で本体の respond に渡す（G1）', async () => {
+  const b1 = await bind('u1');
+  await withDecisionKey('u1');
+  h.interactions.push(multiQ());
+  await relay.syncCompany(CO);
+  const card = srv.s.cards.get(`${b1}|interaction:co1:mq`).card;
+  assert.equal(card.kind, 'interaction');
+  assert.deepEqual(card.actions.map(x => x.id), ['oq:answers'], '「どれでもない」などの共通の操作は付けない');
+  assert.deepEqual(card.questions[0], {
+    id: 'tpl', text: '配る見本のテンプレートに、素材を入れますか？', help: '見本は社外にも配ります',
+    options: [{ id: 'yes', label: '入れる', description: '見本に素材が入る' }, { id: 'no', label: '入れない' }],
+    multiSelect: false, allowFreeText: true, freeLabel: '「自分で書く」を選ぶ時だけ: 答えの文を書く', freePlaceholder: '答えの文を書く', freeIsChoice: true, recommended: 'yes',
+  });
+  assert.equal(card.questions[1].multiSelect, true); assert.equal(card.questions[1].allowFreeText, false);
+  // 足りない問いがあれば断り、本体には何も渡さない（使った印も付けないので、そろえて押し直せる）
+  const short = await press({ bindingId: b1, actionId: 'oq:answers', values: answersOf({ tpl: ['yes'] }) });
+  await relay.pollActions(CO);
+  assert.deepEqual(srv.s.results.get(short.id), { ok: false, reason: 'incomplete-answers' });
+  // 1 つを選ぶ問いで、選んだ物と書いた文の両方は断る・知らない選択肢も断る
+  const both = await press({ bindingId: b1, actionId: 'oq:answers', values: answersOf({ tpl: ['yes'], voice: ['calm'] }, { tpl: '別の案' }) });
+  const bad = await press({ bindingId: b1, actionId: 'oq:answers', values: answersOf({ tpl: ['zzz'], voice: ['calm'] }) });
+  await relay.pollActions(CO);
+  assert.deepEqual(srv.s.results.get(both.id), { ok: false, reason: 'invalid-answers' });
+  assert.deepEqual(srv.s.results.get(bad.id), { ok: false, reason: 'invalid-answers' });
+  assert.equal(srv.s.responded.length, 0);
+  // 書いた文は、自由に書く選択肢の id と otherText にする。複数を選べる問いは 2 つ選べる
+  const ok = await press({ bindingId: b1, actionId: 'oq:answers', values: answersOf({ tpl: [], voice: ['calm', 'bright'] }, { tpl: '素材は後で決める' }) });
+  await relay.pollActions(CO);
+  assert.deepEqual(srv.s.results.get(ok.id), { ok: true });
+  assert.deepEqual(srv.s.responded, [{ issueId: 'is1', id: 'mq', user: 'u1', answers: [
+    { questionId: 'tpl', optionIds: ['say'], otherText: '素材は後で決める' },
+    { questionId: 'voice', optionIds: ['calm', 'bright'] },
+  ] }]);
+});
+
+test('連問: 中身が変わった後の押しは断る（押した時の照合を崩さない）・key の無い人には送らない', async () => {
+  const b1 = await bind('u1');
+  await bind('u2');
+  await withDecisionKey('u1');
+  h.interactions.push(multiQ());
+  await relay.syncCompany(CO);
+  assert.deepEqual(srv.s.puts.map(p => p.bid), [b1]);
+  const old = await press({ bindingId: b1, actionId: 'oq:answers', values: answersOf({ tpl: ['no'], voice: ['calm'] }) });
+  h.interactions[0].payload.questions[1].options.push({ id: 'soft', label: '柔らかい声' });
+  clock += 60 * 1000; await relay.syncCompany(CO);
+  await relay.pollActions(CO);
+  assert.deepEqual(srv.s.results.get(old.id), { ok: false, reason: 'stale' });
+  assert.equal(srv.s.responded.length, 0);
+});
+
+test('話す相手: 質問を作った担当でなく課題の担当。受け付けの担当の課題は子の課題の担当・担当のいない課題も子の課題の担当（G2）', async () => {
+  const b1 = await bind('u1');
+  await withDecisionKey('u1');
+  h.agents = [{ id: 'ad', name: 'Admin' }, { id: 'g1', name: '事務担当' }, { id: 'g2', name: '制作担当' }, { id: 'g3', name: '広報担当' }];
+  const routed = 'ほかの会社の [X-5](https://pc.example/X/issues/X-5) を、受け渡し係が「回し先: 本部」で渡しました。\n本文';
+  h.issues = [
+    { id: 'is1', status: 'in_progress', assigneeAgentId: 'g1' }, // 担当がいる
+    { id: 'is2', status: 'in_progress', assigneeAgentId: 'ad', description: routed }, // 受け付けの担当が受けて、子を回した
+    { id: 'is2c', status: 'todo', parentId: 'is2', assigneeAgentId: 'g2', updatedAt: '2026-11-30T00:00:00Z' },
+    { id: 'is3', status: 'in_progress' }, // 担当がいない
+    { id: 'is3c', status: 'todo', parentId: 'is3', assigneeAgentId: 'g3', updatedAt: '2026-11-30T00:00:00Z' },
+    { id: 'is4', status: 'in_progress' }, // 担当も子も無い
+  ];
+  h.interactions.push(multiQ({ id: 'm1', issueId: 'is1' }), multiQ({ id: 'm2', issueId: 'is2' }), multiQ({ id: 'm3', issueId: 'is3' }), multiQ({ id: 'm4', issueId: 'is4' }));
+  await relay.syncCompany(CO);
+  const talkOf = id => { const c = srv.s.cards.get(`${b1}|interaction:co1:${id}`).card; return [c.requestedBy?.agentId, c.from]; };
+  assert.deepEqual(talkOf('m1'), ['g1', '見本の会社 · 事務担当']);
+  assert.deepEqual(talkOf('m2'), ['g2', '見本の会社 · 制作担当']);
+  assert.deepEqual(talkOf('m3'), ['g3', '見本の会社 · 広報担当']);
+  assert.deepEqual(talkOf('m4'), ['ad', '見本の会社 · Admin'], 'どれも無ければ質問を作った担当');
+});
+
+test('お知らせ（Paperclip で答える）の問いの行に番号を付けない（アプリが付ける・「1. 1.」と重ねない・G3）', async () => {
+  const { questionLinkCard } = await import('../plugins/mobile/src/cards.mjs');
+  const c = questionLinkCard({ id: 'q', kind: 'ask_user_questions', title: 'T', payload: { questions: [{ id: 'a', prompt: '配る見本は？' }, { id: 'b', prompt: '声は？' }] } }, { identifier: 'T-1', href: 'https://pc.example/T/issues/T-1' });
+  assert.equal(c.sections[0].text, '配る見本は？\n声は？');
+});
+
+// ---- 受信箱の漏れ（0.10.5）: 項目ごとの可否の依頼を種類ごとに 1 枚・結びついた人が担当の課題を「あなたの番」に ----
+const URL_BASE = 'https://pc.example/T';
+const relayWith = (over = {}) => {
+  const notify = createNotifyClient({ baseUrl: srv.url, getKey: async () => KEY });
+  const decisions = createDecisionsClient({ baseUrl: srv.url });
+  relay = createRelay({ ctx, notifyFor: async () => notify, decisionsFor: async () => decisions, now: () => clock, issueUrlFor: async () => URL_BASE, judgeCards: false, ...over });
+};
+const verdictReq = (id, issueId, items, over = {}) => ({ id, issueId, kind: 'request_item_verdicts', status: 'pending', createdByAgentId: 'g1', createdAt: '2026-11-10T00:00:00Z',
+  payload: { version: 1, prompt: '書かない判断でよいか確かめてください', items: items.map(x => ({ id: x, label: `候補 ${x}`, description: `${x} は既に書いた記事と重なるので書かない` })) }, ...over });
+const blogIssues = () => [
+  { id: 'is1', identifier: 'T-1', status: 'in_progress', title: 'ブログ候補台帳の未調査を進める (毎時・5 件)', assigneeAgentId: 'g1' },
+  { id: 'is2', identifier: 'T-2', status: 'in_progress', title: 'ブログ候補台帳の未調査を進める (1 日 3 回・10 件)', assigneeAgentId: 'g1' },
+  { id: 'is3', identifier: 'T-3', status: 'todo', title: '見積の項目を確かめる', assigneeAgentId: 'g1' },
+];
+const verdictKeys = async () => Object.keys(await sentOf()).filter(k => k.includes(':verdicts.'));
+
+test('0.10.8: 項目ごとの可否の依頼を、題の括弧を除いた題と担当で種類ごとに 1 枚にし、5 つずつのページの問い・一覧で見る（https）を出す', async () => {
+  relayWith();
+  const b1 = await bind('u1');
+  await bind('u2');
+  await withDecisionKey('u1');
+  h.issues = blogIssues();
+  h.interactions.push(
+    verdictReq('v1', 'is1', ['a', 'b']),
+    verdictReq('v2', 'is2', ['c', 'd', 'e', 'f', 'g'], { createdAt: '2026-11-10T01:00:00Z', result: { version: 1, outcome: 'resolved', complete: false, items: [{ id: 'c', verdict: 'approve' }] } }),
+    verdictReq('v3', 'is3', ['x'], { createdAt: '2026-11-10T02:00:00Z' }),
+    verdictReq('v4', 'is1', ['z'], { status: 'answered' }),
+  );
+  await relay.syncCompany(CO);
+  const keys = await verdictKeys();
+  assert.equal(keys.length, 2, 'ブログの 2 つの題は 1 枚・見積は別の 1 枚');
+  const cards = keys.map(k => srv.s.cards.get(`${b1}|${k}`).card);
+  const blog = cards.find(c => c.title.includes('ブログ'));
+  assert.equal(blog.title, '確認待ちの項目 6 件 — ブログ候補台帳の未調査を進める（1/2 ページ）', '答えの済んだ項目 c と、答えの済んだ依頼 v4 は数えない');
+  assert.equal(blog.kind, 'interaction');
+  assert.equal(blog.origin, 'secretary');
+  assert.deepEqual(blog.actions.map(a => a.id), ['oq:answers'], '「どれでもない」などの共通の操作は付けない');
+  assert.deepEqual(blog.questions.map(q => q.text.split('　')[1]), ['候補 a', '候補 b', '候補 d', '候補 e', '候補 f']);
+  assert.equal(blog.sections[0].text.split('\n').length, 5, 'このページの 5 つ');
+  assert.deepEqual(blog.sections[1].url, { label: '一覧で見る', href: `${URL_BASE}/issues/T-1` });
+  // 押せる card は key を持つ人だけ・初めて入れた回は push しない
+  assert.ok(srv.s.puts.filter(p => p.cid.includes(':verdicts.')).every(p => p.bid === b1 && p.push === false));
+});
+
+test('0.10.8: 5 つの答えを送ると、認める・認めない（理由つき）を依頼ごとに押した本人の key で本体へ渡し、あとでは後ろに回して次のページを出す', async () => {
+  relayWith();
+  const b1 = await bind('u1');
+  await withDecisionKey('u1');
+  h.issues = blogIssues();
+  h.interactions.push(verdictReq('v1', 'is1', ['a', 'b']), verdictReq('v2', 'is2', ['c', 'd'], { createdAt: '2026-11-10T01:00:00Z' }));
+  srv.s.onVerdicts = rec => {
+    const i = h.interactions.find(x => x.id === rec.id);
+    i.result = { version: 1, outcome: 'resolved', complete: false, items: [...(i.result?.items || []), ...rec.verdicts.map(v => ({ id: v.id, verdict: v.verdict }))] };
+    return 200;
+  };
+  await relay.syncCompany(CO);
+  const [cardId] = await verdictKeys();
+  const inputs = { 'sel:q0': '["approve"]', 'sel:q1': '[]', 'free:q1': '既に書いた記事とは主題が違う', 'sel:q2': '["later"]', 'sel:q3': '["approve"]' };
+  const a = await press({ cardId, bindingId: b1, actionId: 'oq:answers', values: { inputs } });
+  await relay.pollActions(CO);
+  assert.deepEqual(srv.s.results.get(a.id), { ok: true });
+  assert.deepEqual(srv.s.verdicted, [
+    { issueId: 'is1', id: 'v1', user: 'u1', verdicts: [{ id: 'a', verdict: 'approve' }, { id: 'b', verdict: 'reject', reason: '既に書いた記事とは主題が違う' }] },
+    { issueId: 'is2', id: 'v2', user: 'u1', verdicts: [{ id: 'd', verdict: 'approve' }] },
+  ]);
+  // 次の回は、あとでにした c だけが残る
+  await relay.syncCompany(CO);
+  const next = srv.s.cards.get(`${b1}|${cardId}`).card;
+  assert.equal(next.title, '確認待ちの項目 1 件 — ブログ候補台帳の未調査を進める');
+  assert.deepEqual(next.questions.map(q => q.text.split('　')[1]), ['候補 c']);
+  // 同じ操作の 2 回目は反映しない
+  srv.s.results.delete(a.id);
+  await relay.pollActions(CO);
+  assert.equal(srv.s.verdicted.length, 2);
+  // 答えがそろわない・形の違う答えは断る（本体へは渡さない）
+  const bad = await press({ cardId, bindingId: b1, actionId: 'oq:answers', values: { inputs: { 'sel:q0': '["approve","later"]' } } });
+  await relay.pollActions(CO);
+  assert.equal(srv.s.results.get(bad.id).ok, false);
+  assert.equal(srv.s.verdicted.length, 2);
+});
+
+test('0.10.8: 送った後に項目が変わった時の押しは断る（押した時の照合）・途中で断られたら「断られた」で返し card を残す', async () => {
+  relayWith();
+  const b1 = await bind('u1');
+  await withDecisionKey('u1');
+  h.issues = blogIssues();
+  h.interactions.push(verdictReq('v1', 'is1', ['a']), verdictReq('v2', 'is2', ['b'], { createdAt: '2026-11-10T01:00:00Z' }));
+  await relay.syncCompany(CO);
+  const [cardId] = await verdictKeys();
+  h.interactions[1].payload.items.push({ id: 'b2', label: '候補 b2' });
+  const inputs = { 'sel:q0': '["approve"]', 'sel:q1': '["approve"]' };
+  const old = await press({ cardId, bindingId: b1, actionId: 'oq:answers', values: { inputs } });
+  await relay.pollActions(CO);
+  assert.deepEqual(srv.s.results.get(old.id), { ok: false, reason: 'stale' });
+  assert.equal(srv.s.verdicted.length, 0);
+  // 新しい版で押す。2 つ目の依頼が断られたら、1 つ目の分は本体に渡り、結果は「断られた」
+  await relay.syncCompany(CO);
+  srv.s.onVerdicts = rec => (rec.id === 'v2' ? 409 : 200);
+  const again = await press({ cardId, bindingId: b1, actionId: 'oq:answers', values: { inputs: { ...inputs, 'sel:q2': '["later"]' } } });
+  await relay.pollActions(CO);
+  assert.deepEqual(srv.s.results.get(again.id), { ok: false, reason: 'host-refused' });
+  assert.deepEqual(srv.s.verdicted.map(v => v.id), ['v1', 'v2']);
+});
+
+test('0.10.8: 答えを渡す口の無い会社・認めるのに理由が要る依頼は、押す操作の無い「一覧で見る」のお知らせにする（key の無い人にも出す）・一括を断る依頼は 1 つずつ答えられる', async () => {
+  relayWith({ decisionsFor: async () => null });
+  const b1 = await bind('u1');
+  h.issues = blogIssues();
+  h.interactions.push(verdictReq('v1', 'is1', ['a']));
+  await relay.syncCompany(CO);
+  const [k] = await verdictKeys();
+  const c = srv.s.cards.get(`${b1}|${k}`).card;
+  assert.equal(c.kind, 'notice');
+  assert.equal(c.answerOnWeb, true);
+  assert.equal(c.origin, 'secretary');
+  assert.deepEqual(c.actions, []);
+  assert.deepEqual(c.sections.at(-1).url, { label: '一覧で見る', href: `${URL_BASE}/issues/T-1` });
+  relayWith();
+  await withDecisionKey('u1');
+  h.interactions[0].payload.allowBulkApprove = false;
+  await relay.syncCompany(CO);
+  assert.equal(srv.s.cards.get(`${b1}|${k}`).card.kind, 'interaction');
+  h.interactions[0].payload.requireReasonOn = ['approve'];
+  await relay.syncCompany(CO);
+  assert.equal(srv.s.cards.get(`${b1}|${k}`).card.kind, 'notice');
+});
+
+test('0.10.5 A・B: 入れた時に既にあった種類は鳴らさず、入れた後に始まった種類だけ push する', async () => {
+  relayWith();
+  const b1 = await bind('u1');
+  await withDecisionKey('u1');
+  // 前の版で受信箱が動いていた会社（primed は立っている）に 0.10.5 を入れた
+  await ctx.state.set({ scopeKind: 'company', scopeId: CO, namespace: 'mobile', stateKey: 'primed' }, true);
+  h.issues = [...blogIssues(), { id: 'm1', identifier: 'T-9', status: 'in_review', title: '要対応: 【請求】11 月分', assigneeUserId: 'u1', createdAt: '2026-11-09T00:00:00Z' }];
+  h.interactions.push(verdictReq('v1', 'is1', ['a']));
+  await relay.syncCompany(CO);
+  const first = srv.s.puts.filter(p => /:(verdicts|mine)\./.test(p.cid));
+  assert.equal(first.length, 2);
+  assert.ok(first.every(p => p.push === false), '入れた時にあった物は鳴らさない');
+  // 入れた後に出た依頼で始まった種類は鳴らす
+  clock += 60 * 1000;
+  h.interactions.push(verdictReq('v9', 'is3', ['q'], { createdAt: new Date(clock).toISOString() }));
+  h.issues.push({ id: 'm2', identifier: 'T-10', status: 'todo', title: '確認: 契約の更新', assigneeUserId: 'u1', createdAt: new Date(clock).toISOString() });
+  await relay.syncCompany(CO);
+  const later = srv.s.puts.slice(first.length).filter(p => /:(verdicts|mine)\./.test(p.cid) && p.push);
+  assert.equal(later.length, 2);
+  assert.ok(later.every(p => p.bid === b1));
+});
+
+test('0.10.5 B: 結びついた人が担当の課題（見直し待ち・未着手・止まり）を、題の頭ごとに 1 枚の「あなたの番」にする（本人にだけ・最新 5 件と件数）', async () => {
+  relayWith();
+  const b1 = await bind('u1');
+  const b2 = await bind('u2');
+  const mk = (n, over) => ({ id: `m${n}`, identifier: `T-${n}`, title: `要対応: 【件名 ${n}】`, status: 'in_review', assigneeUserId: 'u1', createdAt: `2026-11-0${n}T00:00:00Z`, ...over });
+  h.issues = [
+    mk(1), mk(2, { status: 'todo' }), mk(3, { status: 'blocked' }), mk(4), mk(5), mk(6), mk(7),
+    mk(8, { status: 'in_progress' }), // 進行中は出さない
+    { id: 'o1', identifier: 'T-20', title: '会議の資料を見る', status: 'todo', assigneeUserId: 'u1', originKind: 'manual', createdAt: '2026-11-01T00:00:00Z' },
+    { id: 'o2', identifier: 'T-21', title: '要対応: 別の人の件', status: 'todo', assigneeUserId: 'u2', createdAt: '2026-11-01T00:00:00Z' },
+    { id: 'o3', identifier: 'T-22', title: '要対応: 質問つき', status: 'in_review', assigneeUserId: 'u1', createdAt: '2026-11-01T00:00:00Z' },
+    { id: 'o4', identifier: 'T-23', title: '要対応: 話', status: 'todo', assigneeUserId: 'u1', conversationAgentId: 'g1', createdAt: '2026-11-01T00:00:00Z' },
+  ];
+  h.interactions.push({ id: 'cq', issueId: 'o3', kind: 'request_confirmation', status: 'pending', title: '送ってよいですか', payload: { prompt: '送ってよいですか' }, createdAt: '2026-11-01T00:00:00Z' });
+  await relay.syncCompany(CO);
+  const mine = srv.s.puts.filter(p => p.cid.includes(':mine.'));
+  const ofB1 = mine.filter(p => p.bid === b1).map(p => srv.s.cards.get(`${b1}|${p.cid}`).card);
+  const ofB2 = mine.filter(p => p.bid === b2).map(p => srv.s.cards.get(`${b2}|${p.cid}`).card);
+  assert.deepEqual(ofB1.map(c => c.title).sort(), ['あなたの番: そのほか 1 件', 'あなたの番: 要対応 7 件']);
+  assert.deepEqual(ofB2.map(c => c.title), ['あなたの番: 要対応 1 件'], 'ほかの人の課題は、その人にだけ');
+  const c = ofB1.find(x => x.title.includes('要対応'));
+  assert.equal(c.kind, 'notice');
+  assert.equal(c.origin, 'secretary');
+  assert.deepEqual(c.actions, [], '状態を変える操作は付けない');
+  assert.match(c.summary, /見直し待ち 5・未着手 1・止まり 1/);
+  assert.deepEqual(c.sections[0].text.split('\n').map(l => l.split(' ')[0]), ['T-7', 'T-6', 'T-5', 'T-4', 'T-3'], '新しい順に 5 件');
+  assert.deepEqual(c.sections[1].url, { label: '最新の課題を開く', href: `${URL_BASE}/issues/T-7` });
+  assert.match(c.sections[1].text, /ほか 2 件/);
+  assert.equal(c.links.length, 4, '「最新の課題を開く」と同じ T-7 は links に重ねない');
+  assert.equal(c.links[0].url, `${URL_BASE}/issues/T-6`);
+  // 片付いた（担当が外れた）課題は 2 回続けて見えなければ card ごと消える
+  h.issues = h.issues.filter(i => !i.title.includes('会議'));
+  await relay.syncCompany(CO); await relay.syncCompany(CO);
+  assert.ok(srv.s.deletes.some(d => d.bid === b1 && d.cid.includes(':mine.')));
+});
+
+test('0.10.5 B: 承認のカードがある課題は「あなたの番」に出さない（件カードと同じ照合）', async () => {
+  relayWith();
+  const b1 = await bind('u1');
+  h.issues = [
+    { id: 'm1', identifier: 'T-31', status: 'in_review', title: '要対応: 発注の確認', assigneeUserId: 'u1', createdAt: '2026-11-01T00:00:00Z' },
+    { id: 'm2', identifier: 'T-32', status: 'todo', title: '要対応: 返事を書く', assigneeUserId: 'u1', createdAt: '2026-11-01T00:00:00Z' },
+    { id: 'm3', identifier: 'T-3', status: 'todo', title: '要対応: 番号の前方一致', assigneeUserId: 'u1', createdAt: '2026-11-01T00:00:00Z' },
+  ];
+  h.approvals.push({ id: 'ap1', type: 'request_board_approval', status: 'pending', payload: { title: 'T-31 の発注', summary: 'T-31 を送ってよいか' }, createdAt: '2026-11-01T00:00:00Z' });
+  await relay.syncCompany(CO);
+  const cards = srv.s.puts.filter(p => p.cid.includes(':mine.') && p.bid === b1).map(p => srv.s.cards.get(`${b1}|${p.cid}`).card);
+  assert.deepEqual(cards.map(c => c.title), ['あなたの番: 要対応 2 件']);
+  assert.equal(cards[0].sections[0].text.includes('T-31'), false);
+  assert.match(cards[0].sections[0].text, /T-3 /, 'T-31 の承認で T-3 を外さない');
+});
+
+test('0.10.5 B: 題の頭は決まった語だけを種類にし、時刻・URL・fix(api) などは出どころの種類か「そのほか」・種類は 1 人に 6 つまで', async () => {
+  const { mineGroupOf, mineCapOf, MINE_KINDS_MAX } = await import('../plugins/mobile/src/relay.mjs');
+  assert.equal(mineGroupOf({ title: '要対応: 請求' }), '要対応');
+  assert.equal(mineGroupOf({ title: '【確認】：契約' }), '確認');
+  assert.equal(mineGroupOf({ title: '09:30 の会議' }), 'そのほか');
+  assert.equal(mineGroupOf({ title: 'https://example.com/x を見る' }), 'そのほか');
+  assert.equal(mineGroupOf({ title: 'fix(api): 落ちる' }), 'そのほか');
+  assert.equal(mineGroupOf({ title: '09:30 の定例', originKind: 'routine_execution' }), '定期の仕事');
+  assert.equal(mineGroupOf({ title: '資料', originKind: 'plugin:x:operation' }), 'そのほか', '知らない出どころの種類はそのまま出さない');
+  assert.equal(MINE_KINDS_MAX, 6);
+  assert.deepEqual([...mineCapOf({ a: 1, b: 2 })].sort(), ['a', 'b']);
+  const kept = mineCapOf({ 要対応: 5, 確認: 4, 返信: 3, 承認: 3, 依頼: 2, 期限: 1, 通知: 1, そのほか: 1 });
+  assert.deepEqual([...kept].sort(), ['依頼', '承認', '確認', '要対応', '返信'].sort(), '件数の多い 5 つ（「そのほか」は残す枠に数えない）');
+  // 通しで: 8 種類ある人には 6 枚（5 種類と「そのほか」）だけ届く
+  relayWith();
+  const b1 = await bind('u1');
+  const heads = ['要対応', '確認', '返信', '承認', '依頼', '期限', '通知', '重複'];
+  h.issues = heads.map((w, n) => ({ id: `k${n}`, identifier: `T-${40 + n}`, status: 'todo', title: `${w}: 件 ${n}`, assigneeUserId: 'u1', createdAt: '2026-11-01T00:00:00Z' }));
+  await relay.syncCompany(CO);
+  const titles = srv.s.puts.filter(p => p.cid.includes(':mine.') && p.bid === b1).map(p => srv.s.cards.get(`${b1}|${p.cid}`).card.title);
+  assert.equal(titles.length, 6);
+  assert.ok(titles.includes('あなたの番: そのほか 3 件'));
+});
+
+test('0.10.5 B: あなたの番の push は、課題が人に渡された時（updatedAt）が入れた時より後の種類だけ', async () => {
+  relayWith();
+  const b1 = await bind('u1');
+  await ctx.state.set({ scopeKind: 'company', scopeId: CO, namespace: 'mobile', stateKey: 'primed' }, true);
+  h.issues = [{ id: 'old', identifier: 'T-50', status: 'todo', title: '要対応: 前からある', assigneeUserId: 'u1', createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-02T00:00:00Z' }];
+  await relay.syncCompany(CO);
+  assert.ok(srv.s.puts.filter(p => p.cid.includes(':mine.')).every(p => p.push === false));
+  // 作られたのはずっと前だが、入れた後に人へ渡された（updatedAt が後）課題で始まった種類は鳴らす
+  clock += 60 * 1000;
+  const n0 = srv.s.puts.length;
+  h.issues.push({ id: 'handed', identifier: 'T-51', status: 'todo', title: '確認: 前に作られた件', assigneeUserId: 'u1', createdAt: '2026-10-01T00:00:00Z', updatedAt: new Date(clock).toISOString() });
+  // 入れた後に始まった種類でも、渡されたのが入れた時より前の課題だけなら鳴らさない
+  h.issues.push({ id: 'stale', identifier: 'T-52', status: 'todo', title: '返信: 古い件', assigneeUserId: 'u1', createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-02T00:00:00Z' });
+  await relay.syncCompany(CO);
+  const later = srv.s.puts.slice(n0).filter(p => p.cid.includes(':mine.') && p.bid === b1);
+  const pushed = later.filter(p => p.push).map(p => srv.s.cards.get(`${b1}|${p.cid}`).card.title);
+  assert.deepEqual(pushed, ['あなたの番: 確認 1 件']);
+});
+
+test('0.10.5: 判断の key の口の verdicts は、値の形が合う答えだけを { verdicts } で送る', async () => {
+  const calls = [];
+  const dc = createDecisionsClient({ baseUrl: 'https://pc.example', fetch: async (url, init) => { calls.push([url, init.method, JSON.parse(init.body)]); return { ok: true, status: 200, json: async () => ({}) }; } });
+  await dc.verdicts('is 1', 'v/1', [{ id: 'a', verdict: 'approve' }, { id: 'b', verdict: 'maybe' }, { verdict: 'approve' }], 'k');
+  assert.deepEqual(calls, [['https://pc.example/api/issues/is%201/interactions/v%2F1/verdicts', 'POST', { verdicts: [{ id: 'a', verdict: 'approve' }] }]]);
+  await assert.rejects(dc.verdicts('i', 'v', [], 'k'));
+  assert.deepEqual(DECISION_PATHS.verdicts('i', 'v'), ['POST', '/api/issues/i/interactions/v/verdicts']);
+});
+
+// ---- 0.16.0: 担当の AI が居ない件で押した時（範囲 docs/review/2026-12-07-stuck-not-pile-scope.md の 2） ----
+test('件カード 0.16.0: 担当の AI が居ない件で「推奨で進める」を押すと、件を書いた担当を付けてから未着手に戻し、課題の id つきで起こす。付けられる担当が居なければ反映せずに断る', async () => {
+  const [b1] = await caseSetup(['u1']);
+  const ups = []; ctx.issues.update = async (id, patch) => { ups.push({ id, ...patch }); const is = h.issues.find(i => i.id === id); Object.assign(is, patch); return is; };
+  h.issues.push(caseIssue('c1', { assigneeAgentId: null, assigneeUserId: 'u1' }), caseIssue('c2'), caseIssue('c3', { assigneeAgentId: null }));
+  h.comments.c1 = [agentSays('m1', CASE_BODY)]; h.comments.c2 = [agentSays('m2', CASE_BODY)]; h.comments.c3 = [{ ...agentSays('m3', CASE_BODY), authorAgentId: 'gone' }];
+  await relay.syncCompany(CO);
+  await press({ cardId: 'interaction:co1:case.c1', bindingId: b1, actionId: 'case:go' });
+  await press({ cardId: 'interaction:co1:case.c2', bindingId: b1, actionId: 'case:go' });
+  await press({ cardId: 'interaction:co1:case.c3', bindingId: b1, actionId: 'case:go' });
+  await relay.pollActions(CO);
+  assert.deepEqual(ups, [{ id: 'c1', assigneeAgentId: 'g1', assigneeUserId: null }], '担当の AI が居ない件だけ、書いた担当を付ける（人の担当は外す）');
+  assert.deepEqual(srv.s.moved.map(m => [m.issueId, m.status]), [['c1', 'todo'], ['c2', 'todo']]);
+  assert.deepEqual(h.wakes.map(w => w.issueId), ['c1'], '付け直した件だけ起こす（担当が居た件は押した人の一言で起きる）');
+  assert.deepEqual([...srv.s.results.values()].map(r => r.reason || 'ok'), ['ok', 'ok', 'no-agent'], '付けられる担当が居ない件は未着手に戻さない（誰も拾わず To Do に残さない）');
+});
+
+test('件カード 0.16.1: 定期実行の回の件で押した時、開いた課題が 200 件を超え、同じ定期実行の回が一覧の先頭 200 件に無くても、その回の担当を付ける', async () => {
+  const [b1] = await caseSetup(['u1']);
+  // 本体の一覧と同じく limit・offset で切る（offset は 2 回掛かる・12-08 に blocked が 198 件の会社があった）
+  ctx.issues.list = async ({ status, limit, offset }) => hostWindow(h.issues.filter(i => i.status === status), { limit, offset });
+  const ups = []; ctx.issues.update = async (id, patch) => { ups.push({ id, ...patch }); const is = h.issues.find(i => i.id === id); Object.assign(is, patch); return is; };
+  for (let i = 0; i < 250; i++) h.issues.push(caseIssue(`f${i}`, { status: 'blocked' }));
+  h.issues.push(caseIssue('c1', { assigneeAgentId: null, originKind: 'routine_execution', originId: 'R1' }));
+  h.issues.push(caseIssue('run0', { status: 'blocked', assigneeAgentId: 'g1', originKind: 'routine_execution', originId: 'R1' }));
+  h.comments.c1 = [{ ...agentSays('m1', CASE_BODY), authorAgentId: 'gone' }];
+  await relay.syncCompany(CO);
+  await press({ cardId: 'interaction:co1:case.c1', bindingId: b1, actionId: 'case:go' });
+  await relay.pollActions(CO);
+  assert.deepEqual(ups, [{ id: 'c1', assigneeAgentId: 'g1', assigneeUserId: null }], '同じ routine の開いた回（一覧の 251 件目）の担当を付ける');
+  assert.deepEqual([...srv.s.results.values()].map(r => r.reason || 'ok'), ['ok']);
+});
+
+test('受信箱 0.16.1: 開いた課題がある状態で 200 件を超え、質問の付いた課題が一覧の 201 件目より後でも、カードにする（本体の口は offset が 2 回掛かる）', async () => {
+  await bind('u1');
+  ctx.issues.list = async ({ status, limit, offset }) => hostWindow(h.issues.filter(i => i.status === status), { limit, offset });
+  for (let i = 0; i < 250; i++) h.issues.push({ id: `f${i}`, status: 'blocked' });
+  h.issues.push({ id: 'late', status: 'blocked' });
+  h.interactions.push({ id: 'i9', issueId: 'late', kind: 'request_confirmation', status: 'pending', title: '公開してよいか', payload: { version: 1, prompt: '公開してよいか' }, createdAt: '2026-11-10T00:00:00Z' });
+  await relay.syncCompany(CO);
+  assert.deepEqual(srv.s.puts.map(p => p.cid), ['interaction:co1:i9'], '一覧の 251 件目の課題の質問もカードになる');
 });

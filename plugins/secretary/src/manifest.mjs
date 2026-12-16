@@ -7,22 +7,22 @@ const route = (routeKey, method, path) => ({ routeKey, method, path, auth: 'boar
 export default {
   id: 'aioffice.secretary',
   apiVersion: 1,
-  version: '0.1.0',
+  version: '0.2.6',
   displayName: 'AI Office secretary rounds',
-  description: 'Once an hour the secretary looks over what happened in the office, looks into what matters with its tools, and proposes what to check or do. It only proposes; the owner replies with a comment and the next round follows that.',
+  description: 'Once an hour (or at the interval set in roundIntervalMinutes) the secretary looks over what happened in the office, looks into what matters with its tools, and proposes what to check or do. It only proposes; the owner replies with a comment and the next round follows that.',
   author: 'AI Office',
   categories: ['automation'],
   capabilities: [
     'events.subscribe',
     'plugin.state.read', 'plugin.state.write',
     'database.namespace.migrate', 'database.namespace.read', 'database.namespace.write',
-    'issues.read', 'issue.comments.read', 'issue.comments.create', 'approvals.read', 'agents.read',
-    'issues.create', 'issues.update', 'issues.wakeup', 'issues.orchestration.read', 'issue.subtree.read',
+    'issues.read', 'issue.interactions.read', 'issue.comments.read', 'issue.comments.create', 'approvals.read', 'agents.read',
+    'issues.create', 'issues.update', 'issues.wakeup', 'issue.interactions.create', 'issues.orchestration.read', 'issue.subtree.read',
     'api.routes.register',
   ],
   entrypoints: { worker: './dist/worker.js' },
   // 持ち主の userId（起動係が書く・設計 docs/design/2026-11-23-public-office-multi-user.md 2.2b）
-  instanceConfigSchema: { type: 'object', properties: { ownerUserIds: OWNER_SCHEMA } },
+  instanceConfigSchema: { type: 'object', properties: { ownerUserIds: OWNER_SCHEMA, askUserId: { type: 'string', title: 'Who answers the secretary proposals (one of ownerUserIds; default: the first)' }, roundIntervalMinutes: { type: 'number', minimum: 60, maximum: 720, title: 'Minutes between secretary rounds (default 60). Events are carried over, so a longer interval only batches them.' } } },
   database: { namespaceSlug: 'secretary', migrationsDir: 'migrations' },
   apiRoutes: [
     route('tick', 'POST', '/tick'),

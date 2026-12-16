@@ -10,7 +10,7 @@ const secretRef = { type: 'object', properties: { type: { const: 'secret_ref' },
 export default {
   id: 'aioffice.mobile',
   apiVersion: 1,
-  version: '0.8.0',
+  version: '0.18.1',
   displayName: 'Mobile inbox',
   description: 'Sends the decisions that need a human to the mobile app through the notification API, applies the button a linked member pressed in their own name, and relays app chats with agents through issues.',
   author: 'AI Office',
@@ -20,7 +20,7 @@ export default {
     // アプリの話（チャット）: 課題を作る・開き直す・起こす・comment を読む／人の名前で書く・子の課題と実行の結果を読む・担当の一覧を読む
     'issues.create', 'issues.update', 'issues.wakeup', 'issue.comments.read', 'issue.comments.create', 'issue.comments.create_human_attributed',
     'issue.subtree.read', 'issues.orchestration.read', 'agents.read',
-    'events.subscribe', 'plugin.state.read', 'plugin.state.write', 'http.outbound', 'secrets.read-ref',
+    'events.subscribe', 'events.emit', 'plugin.state.read', 'plugin.state.write', 'http.outbound', 'secrets.read-ref',
     'api.routes.register', 'instance.settings.register', ...(UI_APPROVED ? ['ui.page.register', 'ui.sidebar.register'] : []),
   ],
   entrypoints: { worker: './dist/worker.js', ...(UI_APPROVED ? { ui: './dist/ui' } : {}) },
@@ -38,6 +38,43 @@ export default {
         additionalProperties: { type: 'array', items: { type: 'object', properties: { key: { type: 'string' }, name: { type: 'string' }, agentIds: { type: 'array', items: { type: 'string' } } }, required: ['name', 'agentIds'] } },
       },
       secretaryId: { type: 'object', additionalProperties: { type: 'string' }, title: 'Secretary agent id per company id (the default chat partner in the app)' },
+      // AI の判定（ai-judge.mjs）: 機械の判定を通ったカードを、出す前に判定の担当が読む。担当は judgeAgentId（無ければ secretaryId）。どちらも無い会社では行わない
+      judgeAgentId: { type: 'object', additionalProperties: { type: 'string' }, title: 'Judge agent id per company id: the agent that reads each card before it reaches the owner (default: the secretary of that company)' },
+      judge: {
+        type: 'object', title: 'Card check by the judge agent before a card is sent',
+        properties: {
+          enabled: { type: 'boolean', default: true, title: 'Let the judge agent read cards before they are sent' },
+          batchMax: { type: 'integer', minimum: 1, maximum: 10, default: 10, title: 'Cards per batch (one batch = one run of the judge agent)' },
+          perDay: { type: 'integer', minimum: 0, maximum: 48, default: 48, title: 'Batches per company per day' },
+          waitMinutes: { type: 'integer', minimum: 1, maximum: 30, default: 30, title: 'Minutes a new card waits for the check before it is sent with a "not checked yet" mark' },
+          batchWaitMinutes: { type: 'integer', minimum: 1, maximum: 30, default: 15, title: 'Minutes the oldest waiting card waits before a batch is made (cards that arrive meanwhile go into the same batch; at most half of waitMinutes)' },
+          lang: { type: 'string', enum: ['ja', 'en'], default: 'ja', title: 'Language of the instructions given to the judge agent' },
+          model: { type: 'string', default: '', title: 'Codex model for the card-check runs only (set on each check issue; the judge agent\'s own model is unchanged). Used only when the judge agent runs on codex_local. Empty (default) = use the agent\'s model; set a name only after its quality has been checked' },
+        },
+      },
+      // 外の質問の口（outside-questions.mjs・README.md）。別の plugin（plugin の id で書く）が出す質問を、決めた人の受信箱に送り、
+      // その人がアプリで押した答えだけをその plugin に出来事で返す。ここに無い plugin の質問は受けない
+      outsideQuestions: {
+        type: 'object', title: 'Questions from other plugins (outside questions): which plugin may ask which members',
+        properties: {
+          sources: {
+            type: 'object', title: 'Plugin id of the source -> company and members who receive and answer its questions',
+            additionalProperties: {
+              type: 'object',
+              properties: {
+                enabled: { type: 'boolean', default: true },
+                companyId: { type: 'string', title: 'Company id whose members receive the questions' },
+                members: { type: 'array', items: { type: 'string' }, title: 'Paperclip user ids who receive and may answer the questions' },
+                label: { type: 'string', maxLength: 60, title: 'Name shown as the sender of the cards' },
+              },
+              required: ['companyId', 'members'],
+            },
+          },
+        },
+      },
+      // 送れない相手への送信の承認を出す前に止める（card-judge.mjs の項目 l）。会社 id → 文字列の配列。既定は空（何も止めない）
+      sendableChannelsByCompany: { type: 'object', additionalProperties: { type: 'array', items: { type: 'string' } }, default: {}, title: 'Send channels the agents can actually use, per company id (e.g. gmail). An external-send approval with an empty channel or a channel not in this list is returned to the agent. Empty: nothing is returned' },
+      unsendableTargetsByCompany: { type: 'object', additionalProperties: { type: 'array', items: { type: 'string' } }, default: {}, title: 'Recipient marks the agents cannot send to, per company id (part of an address or domain, lower case). An external-send approval whose "to" contains one is returned to the agent. Empty: nothing is returned' },
       hostUrl: { type: 'string', pattern: '^https://', title: 'Public https URL the plugin uses to call this Paperclip (company decisions only; http, loopback and private addresses are not reachable)' },
     },
   },

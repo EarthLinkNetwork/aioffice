@@ -5,9 +5,10 @@ import * as Crypto from 'expo-crypto';
 import * as Notifications from 'expo-notifications';
 import * as Application from 'expo-application';
 import Constants from 'expo-constants';
+import { Platform } from 'react-native';
 import { createHttpClient, type HttpClient, type TokenStore } from './notify/http';
 import { makePkce } from './notify/pkce';
-import { pushEnv, tapTargetOf, type PushDeps, type PushTarget } from './notify/push-logic';
+import { foregroundBehavior, openThreads, pushEnv, tapTargetOf, type PushDeps, type PushTarget } from './notify/push-logic';
 
 const KEY = 'aioffice.appToken';
 const store: TokenStore = {
@@ -24,6 +25,7 @@ export const notifyBaseUrl = (): string | null => {
 
 export const createRealClient = (baseUrl: string): HttpClient => createHttpClient({
   baseUrl, store,
+  devicePlatform: Platform.OS === 'android' ? 'android' : 'ios',
   deviceToken: async () => String((await Notifications.getDevicePushTokenAsync()).data),
   pkce: () => makePkce({
     randomBytes: n => Crypto.getRandomBytesAsync(n),
@@ -37,15 +39,26 @@ export const createRealClient = (baseUrl: string): HttpClient => createHttpClien
 
 export const pushDeps = (client: HttpClient): PushDeps => ({
   async requestPermission() {
+    // Android 13 以降は、通知のチャンネルが無いと許可の問いが出ない。届いた通知もこのチャンネル（id default）に入る
+    if (Platform.OS === 'android') await ensureAndroidChannel();
     let s = await Notifications.getPermissionsAsync();
     if (s.status !== 'granted' && s.canAskAgain) s = await Notifications.requestPermissionsAsync({ ios: { allowAlert: true, allowBadge: true, allowSound: true } });
     return s.status === 'granted';
   },
-  // Expo の push サービスの token ではなく、APNs の生の device token
+  // Expo の push サービスの token ではなく、生の device token（iPhone は APNs・Android は FCM の登録 token）
   async getToken() { return String((await Notifications.getDevicePushTokenAsync()).data); },
-  async env() { return pushEnv(await Application.getIosPushNotificationServiceEnvironmentAsync().catch(() => null), __DEV__); },
+  // APNs の宛先（sandbox / production）。Android（FCM）には宛先の区別が無いので production を送る（notify は android では使わない）
+  async env() { return Platform.OS === 'android' ? 'production' : pushEnv(await Application.getIosPushNotificationServiceEnvironmentAsync().catch(() => null), __DEV__); },
   register: (t, e, b) => client.registerDevice(t, e, b),
 });
+
+// Android の通知のチャンネル（notify は channel_id default で送る）。何度呼んでも同じ
+export const ensureAndroidChannel = (): Promise<unknown> =>
+  Notifications.setNotificationChannelAsync('default', {
+    name: '判断と返事',
+    importance: Notifications.AndroidImportance.HIGH,
+    vibrationPattern: [0, 250, 250, 250],
+  }).catch(() => undefined);
 
 // token が変わった時に呼ばれる（APNs が token を替えた時）
 export const onPushTokenChange = (cb: (token: string) => void) => {
@@ -65,6 +78,18 @@ export function onNotificationOpen(cb: (t: PushTarget) => void): () => void {
   Notifications.getLastNotificationResponseAsync().then(handle);
   const s = Notifications.addNotificationResponseReceivedListener(handle);
   return () => s.remove();
+}
+
+// アプリを開いている間に届いた通知を出すかどうか。expo-notifications は handler が無いと、開いている間の通知を出さない
+// （banner も音も無い）。受信箱など別の画面にいる間に担当の返事が来ても気づけなかった（2026-12-05・06）。
+// 開いている話と同じ話の返事だけ出さず、ほかは banner・音つきで出す（foregroundBehavior）。何度呼んでも登録は 1 回
+let handlerInstalled = false;
+export function installForegroundHandler(): void {
+  if (handlerInstalled) return;
+  handlerInstalled = true;
+  Notifications.setNotificationHandler({
+    handleNotification: async n => foregroundBehavior(tapTargetOf(n.request.content, n.request.trigger), openThreads.list()),
+  });
 }
 
 // アプリを開いている間に届いた通知（話の返事なら、開いている話を読み直す）

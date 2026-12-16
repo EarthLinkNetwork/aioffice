@@ -4,6 +4,13 @@
 // - 出来事 issue.comment.created: 話の索引にある課題の、担当（課題の担当）が書いた comment だけを返事として通知 API に渡す
 // - sync（毎分）: 直近 24 時間に発言のあった話（最大 20）の comment を読み直して未送の返事を渡す・発言から 3 分たって返事も実行も無い時だけ 1 回起こす・
 //   最後の実行が失敗なら system の返事「返事できませんでした」・話の状態（waiting / done / failed・回した先）・担当の一覧（変わった時だけ）
+// - 今日の秘書（sync・毎分）: 見張りが秘書に作る課題「今日の秘書 <日>」を、その課題の本人（課題を作った人 = 見張りの鍵の持ち主）の結びつけだけで
+//   通知 API の POST /bindings/:b/threads で話にして索引に入れる（key で冪等）。あとは上の道で秘書のコメントが返事として push される。
+//   秘書の話は個人の予定を含むので、本人以外（同じ会社の持ち主を含む）には送らない（0.10.7）
+// - 返事の後は持ち主が読むまで話の課題を閉じない（0.15.8・docs/review/2026-12-07-card-chat-notify-scope.md）: 渡した返事の後に担当が done にしたら、
+//   sync が in_review に開け直す（返事 1 つにつき 1 回）。アプリへは返事の後の in_review を「済み」（done）で送る（「考えています…」を出さない）。
+//   閉じる（done）のは、既読（readAt・通知 API の既読の口が入ってから）が返事より後になった時か、最後のやり取りから 7 日たった時。
+//   持ち主の次の発言は前の返事を読んだ印として扱い、担当の次の番にする（in_review の課題には開き直しをせず comment だけで起こす）
 // 状態は plugin の状態（会社ごと・namespace mobile）に置く。発言の全文と鍵はログ・例外の文言に出さない。
 import { createHash } from 'node:crypto';
 
@@ -16,6 +23,18 @@ export const OTHER_DEPARTMENT = Object.freeze({ key: 'other', name: 'その他' 
 export const TITLE_CHARS = 40;
 // 通知 API の発言の上限（仕様 11）に合わせて、返事もこの長さで切る
 export const REPLY_MAX_CHARS = 4000;
+// 今日の秘書（ops/secretary-brief-lib.mjs の briefTitle・MARK と同じ形）
+export const BRIEF_TITLE_RE = /^今日の秘書 (\d{4}-\d{2}-\d{2})$/;
+export const BRIEF_MARK = '<!-- secretary-brief -->';
+// 秘書が止まっている時に、見張り（AI なし）が今日の秘書の課題に持ち主の名義で書く知らせの先頭（0.16.2）。system の返事としてアプリへ渡す
+export const STOP_MARK = '<!-- secretary-stopped -->';
+// 今日の秘書の課題を探す一覧の読み方（1 回で読む上限の件数・全部を読み直す間）。
+// 本体の plugin の口は offset を 2 回掛ける（SQL の offset の後に rows.slice(offset, offset + limit)・2026.1001.0）ので、offset で頁を読まず、1 回の大きな limit で読む
+export const BRIEF_SCAN_LIMIT = 2000;
+export const BRIEF_SCAN_MS = 5 * 60_000;
+// 返事の後、持ち主が読むまで話の課題を開けておく状態と、読まれないまま閉じるまでの長さ
+export const HELD_STATUS = 'in_review';
+export const READ_WAIT_MS = 7 * 24 * 60 * 60_000;
 const CLOSED = new Set(['done', 'cancelled']);
 const FAILED_RUNS = new Set(['failed', 'timed_out']);
 const NS = 'mobile';
@@ -31,7 +50,18 @@ const errText = e => String(e?.message ?? e).slice(0, 200);
 export const titleOf = text => [...String(text).replace(/\s+/g, ' ').trim()].slice(0, TITLE_CHARS).join('');
 const clip = text => { const a = [...String(text ?? '')]; return a.length > REPLY_MAX_CHARS ? `${a.slice(0, REPLY_MAX_CHARS - 1).join('')}…` : a.join(''); };
 // 返事 = その課題に、課題の担当（agent）が書いた comment
-const isReply = (c, issueId, agentId) => !!c && c.authorType === 'agent' && !!agentId && c.authorAgentId === agentId && (!c.issueId || c.issueId === issueId) && !c.deletedAt && !!String(c.body ?? '').trim();
+// （見張りが書く材料のコメント = 先頭が BRIEF_MARK は、書き手に依らず返事にしない）
+const isReply = (c, issueId, agentId) => !!c && c.authorType === 'agent' && !!agentId && c.authorAgentId === agentId && (!c.issueId || c.issueId === issueId) && !c.deletedAt && !!String(c.body ?? '').trim() && !String(c.body).trimStart().startsWith(BRIEF_MARK);
+// 止まりの知らせ = 今日の秘書の課題に、その課題の本人（e.briefUser）の名義で書かれた、先頭が STOP_MARK の comment（ほかの人の名義は渡さない）
+const isStopNotice = (c, issueId, e) => !!c && !!e?.brief && typeof e.briefUser === 'string' && !!e.briefUser && c.authorType === 'user' && c.authorUserId === e.briefUser
+  && (!c.issueId || c.issueId === issueId) && !c.deletedAt && String(c.body ?? '').trimStart().startsWith(STOP_MARK) && !!String(c.body).trimStart().slice(STOP_MARK.length).trim();
+const stopText = c => String(c.body).trimStart().slice(STOP_MARK.length).trim();
+// 索引の 1 件が渡す先の話（結びつけ × 話）。アプリから始まった話は 1 つ、今日の秘書は持ち主の結びつけごと（threads）
+const threadsOf = e => (Array.isArray(e?.threads) && e.threads.length ? e.threads : [{ bindingId: e?.bindingId, threadId: e?.threadId }]);
+const hasThread = (e, bindingId, threadId) => threadsOf(e).some(x => x.bindingId === bindingId && x.threadId === threadId);
+// 送り先が無くなった（結びつけが失効・話が無い）断り。その送り先だけを外して、ほかの送り先へは渡し続ける
+const goneErr = err => (err?.status === 410 && err?.code === 'binding-not-active') || (err?.status === 404 && err?.code === 'thread-not-found');
+const briefMark = issueId => `brief:${issueId}`;
 
 export function createChat({ ctx, notifyFor, configFor = async () => ({}), now = Date.now }) {
   const st = {
@@ -55,14 +85,14 @@ export function createChat({ ctx, notifyFor, configFor = async () => ({}), now =
     const rec = msgs[m.id];
     if (rec?.issueId && (rec.kind === 'created' || rec.commentId)) return { issueId: rec.issueId, commentId: rec.commentId || null, kind: rec.kind };
     const idx = await st.get(companyId, 'chatIssues', {});
-    const byThread = Object.keys(idx).find(id => idx[id].threadId === m.threadId && idx[id].bindingId === m.bindingId) || null;
+    const byThread = Object.keys(idx).find(id => hasThread(idx[id], m.bindingId, m.threadId)) || null;
     // 新しい話として記録した発言のやり直しは、索引に話が入っていても新しい話の道に戻す（originId で課題を見つける・comment にしない）
     if (rec?.kind === 'created') return newThread(companyId, m, text, rec, msgs, idx, { b, byThread });
     const target = rec?.issueId || m.threadIssueId || byThread;
     if (target) {
       const e = idx[target];
       // 話の課題は、その結びつけ・その話の物だけ（ほかの結びつけの課題に書かせない）
-      if (!e || e.bindingId !== m.bindingId || e.threadId !== m.threadId) return { skip: 'thread' };
+      if (!e || !hasThread(e, m.bindingId, m.threadId)) return { skip: 'thread' };
       return continueThread(companyId, m, text, b, target, rec, msgs, idx);
     }
     return newThread(companyId, m, text, rec, msgs, idx, { b, byThread });
@@ -100,6 +130,10 @@ export function createChat({ ctx, notifyFor, configFor = async () => ({}), now =
   }
 
   async function continueThread(companyId, m, text, b, issueId, rec, msgs, idx) {
+    // 今日の秘書の課題に書けるのは本人（e.briefUser）の結びつけだけ。本人が分からない索引（0.10.6 の古い分）には誰も書かせない（fail closed）。
+    // 続きの発言の道（deliver）と、やり直しで新しい話の道から続きに回る道（newThread）の両方がここを通る
+    const be = idx[issueId];
+    if (be?.brief && !(typeof be.briefUser === 'string' && be.briefUser && b.userId === be.briefUser)) return { skip: 'brief-owner' };
     const issue = await ctx.issues.get(issueId, companyId);
     if (!issue) return { skip: 'issue' };
     if (!rec) { msgs[m.id] = { kind: 'comment', threadId: m.threadId, bindingId: m.bindingId, issueId, at: iso(now()) }; await st.set(companyId, 'chatMessages', msgs); }
@@ -126,6 +160,7 @@ export function createChat({ ctx, notifyFor, configFor = async () => ({}), now =
     const e = idx[issueId];
     e.lastMessageId = m.id;
     e.lastMessageAt = Number.isFinite(ms(comment.createdAt)) ? iso(ms(comment.createdAt)) : iso(now());
+    if (!e.brief && e.repliedAt) e.settled = false; // 持ち主の番が終わった（前の返事は読んだ）。次の返事の後をまた見る
     await st.set(companyId, 'chatIssues', idx);
     msgs[m.id] = { ...msgs[m.id], issueId, commentId: comment.id };
     await st.set(companyId, 'chatMessages', msgs);
@@ -173,18 +208,53 @@ export function createChat({ ctx, notifyFor, configFor = async () => ({}), now =
     issue = issue || await ctx.issues.get(issueId, companyId);
     if (!issue) return 0;
     comments = comments || await ctx.issues.listComments(issueId, companyId);
-    const replied = new Set(e.replied || []);
+    const active = await activeBindings(companyId, e);
+    // 送り先ごとに「渡した comment」を持つ（今日の秘書は threads[i].replied・アプリの話は e.replied）
+    const multi = Array.isArray(e.threads) && e.threads.length > 0;
+    const targets = multi ? e.threads : [{ bindingId: e.bindingId, threadId: e.threadId, replied: e.replied || [] }];
     let n = 0;
+    let dirty = false;
+    let firstErr = null;
     try {
-      for (const c of comments) {
-        if (!isReply(c, issueId, issue.assigneeAgentId) || replied.has(c.id)) continue;
-        await notify.postReply(e.bindingId, e.threadId, { commentId: c.id, text: clip(c.body), role: 'agent' });
-        replied.add(c.id); n++;
+      for (const x of targets) {
+        if (!active.has(x.bindingId)) continue;
+        const replied = new Set(x.replied || []);
+        try {
+          for (const c of comments) {
+            const stop = isStopNotice(c, issueId, e);
+            if ((!stop && !isReply(c, issueId, issue.assigneeAgentId)) || replied.has(c.id)) continue;
+            await notify.postReply(x.bindingId, x.threadId, stop ? { commentId: c.id, text: clip(stopText(c)), role: 'system' } : { commentId: c.id, text: clip(c.body), role: 'agent' });
+            replied.add(c.id); x.replied = [...replied].slice(-REPLIED_KEEP); dirty = true; n++;
+            // アプリから始まった話: 最後に渡した返事（時刻と comment の id）を覚える。読まれるまで課題を閉じない印（syncThread）
+            if (!multi && !e.brief && Number.isFinite(ms(c.createdAt)) && !(ms(c.createdAt) < ms(e.repliedAt))) { e.repliedAt = iso(ms(c.createdAt)); e.lastReplyId = c.id; e.settled = false; }
+          }
+        } catch (err) {
+          // 失効・話が無い送り先は外して、ほかの送り先へ進む。一時的な失敗は、ほかの送り先へ渡してから投げ直す（次の回にやり直す）
+          if (goneErr(err)) { warn('mobile: chat reply target is gone', { status: err.status, code: err.code }); continue; }
+          firstErr = firstErr || err;
+        }
       }
     } finally {
-      if (n) { e.replied = [...replied].slice(-REPLIED_KEEP); await st.set(companyId, 'chatIssues', idx); }
+      if (dirty) { if (!multi) e.replied = targets[0].replied; await st.set(companyId, 'chatIssues', idx); }
     }
+    if (firstErr) throw firstErr;
     return n;
+  }
+
+  // 今日の秘書の話は、本人（e.briefUser）の結びつけだけに送る。本人が分からない今日の秘書の話には送らない（fail closed）
+  const activeBindings = async (companyId, e) => { const b = await st.get(companyId, 'bindings', {}); return new Set(Object.keys(b).filter(id => b[id]?.status === 'active' && (!e?.brief || (typeof e.briefUser === 'string' && e.briefUser && b[id].userId === e.briefUser)))); };
+  // 話の送り先（active な結びつけだけ）の全部に送る。失効・話が無い送り先は外して進み、一時的な失敗はほかへ送ってから投げ直す
+  async function sendAll(companyId, e, fn) {
+    const active = await activeBindings(companyId, e);
+    let firstErr = null;
+    for (const x of threadsOf(e)) {
+      if (!active.has(x.bindingId)) continue;
+      try { await fn(x); } catch (err) {
+        if (goneErr(err)) { warn('mobile: chat target is gone', { status: err.status, code: err.code }); continue; }
+        firstErr = firstErr || err;
+      }
+    }
+    if (firstErr) throw firstErr;
   }
 
   async function onCommentCreated(event) {
@@ -215,13 +285,30 @@ export function createChat({ ctx, notifyFor, configFor = async () => ({}), now =
     // 7: 発言の後の最後の実行が失敗し、その後に返事が無い
     let failed = false;
     const last = runs && [...runs].sort((a, b) => ms(b.createdAt) - ms(a.createdAt))[0];
-    if (last && FAILED_RUNS.has(last.status) && ms(last.createdAt) >= lastMsg && !agentReplies.some(c => ms(c.createdAt) >= ms(last.createdAt))) {
+    // 今日の秘書の話は、持ち主がアプリで書いた後の失敗だけ（見張りが起こした実行の失敗は見張りが起こし直す）
+    const ownerSpoke = !e.brief || e.lastMessageId !== briefMark(issueId);
+    if (ownerSpoke && last && FAILED_RUNS.has(last.status) && ms(last.createdAt) >= lastMsg && !agentReplies.some(c => ms(c.createdAt) >= ms(last.createdAt))) {
       failed = true;
       const done = new Set(e.failedRuns || []);
       if (!done.has(last.id)) {
-        await notify.postReply(e.bindingId, e.threadId, { commentId: `run-failed:${last.id}`, text: FAILED_TEXT, role: 'system' });
+        await sendAll(companyId, e, x => notify.postReply(x.bindingId, x.threadId, { commentId: `run-failed:${last.id}`, text: FAILED_TEXT, role: 'system' }));
         e.failedRuns = [...done, last.id].slice(-50); dirty = true; out.failed++;
       }
+    }
+    // 読まれるまで開けておく（アプリから始まった話・渡した返事がある時だけ。今日の秘書は見張りが開け直すので触らない）
+    const repliedAt = ms(e.repliedAt);
+    const answered = Number.isFinite(repliedAt) && repliedAt >= lastMsg; // 最後の持ち主の発言の後に返事を渡した
+    if (!e.brief && Number.isFinite(repliedAt) && e.settled === false) {
+      const read = answered && ms(e.readAt) >= repliedAt;
+      const expired = now() - Math.max(Number.isFinite(lastMsg) ? lastMsg : repliedAt, repliedAt) >= READ_WAIT_MS;
+      if (issue.status === 'done' && answered && !read && !expired && e.heldFor !== e.lastReplyId) {
+        // 担当が返事の後に閉じた: 持ち主が読むまで開け直す。同じ返事でもう一度閉じられたら、担当の判断として閉じたままにする
+        await ctx.issues.update(issueId, { status: HELD_STATUS }, companyId);
+        issue.status = HELD_STATUS; e.heldFor = e.lastReplyId; dirty = true; out.held++;
+      } else if (issue.status === HELD_STATUS && (read || expired)) {
+        await ctx.issues.update(issueId, { status: 'done' }, companyId);
+        issue.status = 'done'; e.settled = true; dirty = true; out.closed++;
+      } else if (CLOSED.has(issue.status) || expired) { e.settled = true; dirty = true; }
     }
     // 2: 発言から 3 分たって、返事も担当の実行も無い時だけ 1 回起こす（実行が読めない時は起こさない）
     if (runs && !failed && !CLOSED.has(issue.status) && e.woke !== e.lastMessageId && now() - lastMsg >= WAKE_AFTER_MS
@@ -230,7 +317,8 @@ export function createChat({ ctx, notifyFor, configFor = async () => ({}), now =
       e.woke = e.lastMessageId; dirty = true; out.woke++;
     }
     // 8: 話の状態と回した先
-    const status = failed ? 'failed' : CLOSED.has(issue.status) ? 'done' : 'waiting';
+    // 返事の後に開けておく課題（in_review）も「済み」で送る（アプリが返事の後も「考えています…」を出し続けない）
+    const status = failed ? 'failed' : CLOSED.has(issue.status) || (!e.brief && issue.status === HELD_STATUS && answered) ? 'done' : 'waiting';
     let handedTo = null;
     if (status === 'waiting') {
       const sub = await ctx.issues.getSubtree(issueId, companyId, { includeRoot: false, includeAssignees: true }).catch(err => { warn('mobile: chat subtree could not be read', { error: errText(err) }); return null; });
@@ -240,7 +328,7 @@ export function createChat({ ctx, notifyFor, configFor = async () => ({}), now =
     }
     const key = JSON.stringify([status, handedTo]);
     if (e.statusKey !== key) {
-      await notify.putThreadStatus(e.bindingId, e.threadId, { status, handedTo });
+      await sendAll(companyId, e, x => notify.putThreadStatus(x.bindingId, x.threadId, { status, handedTo }));
       e.statusKey = key; dirty = true; out.statuses++;
     }
     if (dirty) await st.set(companyId, 'chatIssues', idx);
@@ -284,16 +372,147 @@ export function createChat({ ctx, notifyFor, configFor = async () => ({}), now =
     });
   }
 
+  // 今日の秘書の課題を探す（0.16.1・範囲 docs/review/2026-12-08-brief-thread-paging-scope.md）。
+  // 本体の一覧は題で探せず、並びも作った日の順でないので、秘書の課題を 1 回の一覧で全部（上限 BRIEF_SCAN_LIMIT 件）読んで探す
+  // （12-08: 秘書の課題 352 件のうち今日の課題が先頭 100 件に無く、話が始まらなかった。offset の頁は本体の口で空になるので使わない）。
+  // 全部を読むのは BRIEF_SCAN_MS ごと。間の回は前に見つけた課題を 1 件ずつ読む（毎分の sync で大きな一覧を読まない）。
+  // 読み切れない（上限に達した・一覧が失敗した）時は warn を出し、読めた分と前に見つけた課題で続ける
+  async function findBriefs(companyId, sec, t, isBrief) {
+    const memo = await st.get(companyId, 'briefScan', null);
+    const known = memo && memo.sec === sec && Array.isArray(memo.ids) ? memo.ids.filter(id => typeof id === 'string' && id) : [];
+    const fresh = memo && memo.sec === sec && t - Number(memo.at) >= 0 && t - Number(memo.at) < BRIEF_SCAN_MS;
+    const found = new Map();
+    let scanned = false, complete = false;
+    if (!fresh) {
+      try {
+        const got = await ctx.issues.list({ companyId, assigneeAgentId: sec, limit: BRIEF_SCAN_LIMIT });
+        const list = Array.isArray(got) ? got : [];
+        for (const i of list) if (isBrief(i)) found.set(i.id, i);
+        complete = list.length < BRIEF_SCAN_LIMIT;
+        if (!complete) warn('mobile: brief issues were not all read', { read: list.length, limit: BRIEF_SCAN_LIMIT });
+        scanned = true;
+      } catch (e) { warn('mobile: brief issues could not be listed', { error: errText(e) }); }
+    }
+    // 前に見つけた課題は 1 件ずつ読む（間の回・一覧が読めない回・上限で読み切れない回）。全部を読み切った回は、一覧に無い物を読まない
+    for (const id of known) {
+      if (found.has(id) || complete) continue;
+      const i = await Promise.resolve().then(() => ctx.issues.get(id, companyId)).catch(() => null);
+      if (isBrief(i)) found.set(i.id, i);
+    }
+    const ids = [...found.keys()];
+    if (scanned) await st.set(companyId, 'briefScan', { sec, at: t, ids });
+    else if (ids.length !== known.length || ids.some((id, n) => id !== known[n])) await st.set(companyId, 'briefScan', { ...memo, sec, ids });
+    return [...found.values()];
+  }
+
+  // 今日の秘書: 秘書の担当の「今日の秘書 <日>」（作られて 24 時間の内・取り下げでない）を、会社の持ち主の active な結びつけごとに話にする。
+  // 話は通知 API が key（brief:<日>:<課題の id>）で 1 つに決める（2 回目の回も同じ threadId・新しい話を作らない）。
+  // 索引に入れた後は、アプリから始まった話と同じ道（出来事と sync）で秘書のコメントを返事として渡す。起こすのは見張りの仕事なので、
+  // 索引の woke を最初の印にして、持ち主が話に書くまでは起こさない
+  // created: 出来事（issue.created）で今できた課題。今日の秘書の課題なら、一覧を待たずにその場で話を始め、覚えた課題に足す（0.16.2）
+  async function startBriefs(companyId, notify, out, created = null) {
+    const cfg = (await configFor(companyId)) || {};
+    const sec = secretaryOf(cfg, companyId);
+    if (!sec) return;
+    const t = now();
+    const isBrief = i => !!i && i.assigneeAgentId === sec && i.status !== 'cancelled' && BRIEF_TITLE_RE.test(String(i.title ?? '')) && t - ms(i.createdAt) <= RECENT_MS;
+    let briefs;
+    if (created) {
+      if (!isBrief(created)) return;
+      briefs = [created];
+      const memo = await st.get(companyId, 'briefScan', null);
+      if (memo && memo.sec === sec && Array.isArray(memo.ids) && !memo.ids.includes(created.id)) await st.set(companyId, 'briefScan', { ...memo, ids: [...memo.ids, created.id] });
+    } else briefs = await findBriefs(companyId, sec, t, isBrief);
+    if (!briefs.length) return;
+    await serial(companyId, async () => {
+      const bindings = await st.get(companyId, 'bindings', {});
+      const idx = await st.get(companyId, 'chatIssues', {});
+      let dirty = false;
+      try {
+        for (const issue of briefs) {
+          const day = BRIEF_TITLE_RE.exec(String(issue.title))[1];
+          // 本人 = 課題を作った人（見張りの鍵の持ち主）。分からない課題は話にしない
+          const owner = typeof issue.createdByUserId === 'string' && issue.createdByUserId ? issue.createdByUserId : null;
+          if (idx[issue.id]?.brief) {
+            // 0.10.6 で作った索引に本人を入れ、本人でない結びつけの話を外す
+            const cur = idx[issue.id];
+            const keep = (cur.threads || []).filter(x => owner && bindings[x.bindingId]?.userId === owner);
+            if (cur.briefUser !== owner || keep.length !== (cur.threads || []).length) {
+              cur.briefUser = owner; cur.threads = keep;
+              // threads が空の時 threadsOf は上の段の bindingId / threadId に戻るので、本人の話でなければ消す
+              cur.bindingId = keep[0]?.bindingId ?? null; cur.threadId = keep[0]?.threadId ?? null;
+              dirty = true;
+            }
+          }
+          if (!owner) continue;
+          const targets = Object.keys(bindings).filter(id => bindings[id]?.status === 'active' && bindings[id].userId === owner);
+          if (!targets.length) continue;
+          const have = idx[issue.id] ? threadsOf(idx[issue.id]) : [];
+          // 話を始める結びつけには、課題にある秘書の返事のうち、その日の最初の 1 件（朝の全体像）と最新の 1 件だけを渡す
+          // （配った直後に溜まった返事を全部鳴らさない。朝の全体像は落とさない・0.16.2）
+          let seed = null;
+          for (const bid of targets) {
+            if (have.some(x => x.bindingId === bid)) continue;
+            if (!seed) {
+              const rs = (await ctx.issues.listComments(issue.id, companyId)).filter(c => isReply(c, issue.id, sec)).sort((a, b) => ms(a.createdAt) - ms(b.createdAt));
+              seed = rs.slice(1, -1).map(c => c.id).slice(-REPLIED_KEEP);
+            }
+            let r;
+            try { r = await notify.createThread(bid, { agentId: sec, title: issue.title, key: `brief:${day}:${issue.id}` }); }
+            catch (err) { warn('mobile: brief thread could not be started', { status: err?.status ?? null, code: err?.code ?? null }); continue; }
+            if (typeof r?.threadId !== 'string' || !r.threadId) { warn('mobile: brief thread answer has no threadId', {}); continue; }
+            const mark = briefMark(issue.id);
+            const e = idx[issue.id] || (idx[issue.id] = { threadId: r.threadId, bindingId: bid, agentId: sec, threads: [], brief: true, lastMessageId: mark,
+              lastMessageAt: Number.isFinite(ms(issue.createdAt)) ? iso(ms(issue.createdAt)) : iso(t), replied: [], failedRuns: [], woke: mark, statusKey: null, briefUser: owner });
+            e.threads = [...(e.threads || []).filter(x => x.bindingId !== bid), { bindingId: bid, threadId: r.threadId, replied: [...seed] }];
+            e.statusKey = null; // 足した話にも状態を送る
+            have.push({ bindingId: bid, threadId: r.threadId });
+            dirty = true; out.briefs++;
+          }
+        }
+      } finally { if (dirty) await st.set(companyId, 'chatIssues', idx); }
+    });
+  }
+
+  // 出来事 issue.created: 今日の秘書の課題ができたら、その場で話を始める（朝 8:00 の課題を、毎分の回と 5 分ごとの一覧を待たずに話にする・0.16.2）。
+  // 出来事の payload に題・担当があれば、今日の秘書でない課題は本体を読まずに捨てる
+  async function onIssueCreated(event) {
+    const companyId = event?.companyId;
+    const issueId = typeof event?.payload?.issueId === 'string' ? event.payload.issueId : event?.entityId;
+    if (!companyId || !issueId) return { ignored: true };
+    const p = event?.payload || {};
+    if (typeof p.title === 'string' && !BRIEF_TITLE_RE.test(p.title)) return { ignored: true };
+    const out = { briefs: 0 };
+    const cfg = (await configFor(companyId)) || {};
+    const sec = secretaryOf(cfg, companyId);
+    if (!sec || (typeof p.assigneeAgentId === 'string' && p.assigneeAgentId !== sec)) return out;
+    const issue = await ctx.issues.get(issueId, companyId).catch(() => null);
+    if (!issue || issue.assigneeAgentId !== sec || !BRIEF_TITLE_RE.test(String(issue.title ?? ''))) return out;
+    const notify = await notifyFor(companyId);
+    if (!notify) return out;
+    await startBriefs(companyId, notify, out, issue);
+    return out;
+  }
+
   async function sync(companyId) {
-    const out = { synced: false, threads: 0, replies: 0, woke: 0, failed: 0, statuses: 0, agents: 0 };
+    const out = { synced: false, threads: 0, replies: 0, woke: 0, failed: 0, statuses: 0, agents: 0, briefs: 0, held: 0, closed: 0 };
     const notify = await notifyFor(companyId);
     if (!notify) return out;
     out.synced = true;
     await syncAgents(companyId, notify, out).catch(e => warn('mobile: chat agents could not be sent', { error: errText(e) }));
+    await startBriefs(companyId, notify, out).catch(e => warn('mobile: brief threads could not be started', { error: errText(e) }));
     const idx = await st.get(companyId, 'chatIssues', {});
     const t = now();
-    const recent = Object.keys(idx).filter(id => t - ms(idx[id].lastMessageAt) <= RECENT_MS)
-      .sort((a, b) => ms(idx[b].lastMessageAt) - ms(idx[a].lastMessageAt)).slice(0, MAX_SYNC_THREADS);
+    const within = Object.keys(idx).filter(id => t - ms(idx[id].lastMessageAt) <= RECENT_MS);
+    // 今日の秘書の話（24 時間の内）は 20 件の枠の外で必ず読む（アプリの話が多くても秘書の語りかけを取りこぼさない）
+    const recent = [...within.filter(id => idx[id].brief),
+      ...within.filter(id => !idx[id].brief).sort((a, b) => ms(idx[b].lastMessageAt) - ms(idx[a].lastMessageAt)).slice(0, MAX_SYNC_THREADS)];
+    // 返事の後でまだ片付いていない話（読まれるまで開けておく・7 日で閉じる）は、24 時間の窓の外でも読む（別の枠で最大 20）。
+    // 古い順に読む（7 日を過ぎた話は最初の読みで片付き枠を空けるので、sync が止まっていた後でも閉じ損ねない）
+    const lastOf = e => Math.max(ms(e.lastMessageAt) || 0, ms(e.repliedAt) || 0);
+    const inWindow = new Set(within);
+    recent.push(...Object.keys(idx).filter(id => !inWindow.has(id) && !idx[id].brief && idx[id].settled === false && Number.isFinite(ms(idx[id].repliedAt)))
+      .sort((a, b) => lastOf(idx[a]) - lastOf(idx[b])).slice(0, MAX_SYNC_THREADS));
     for (const issueId of recent) {
       out.threads++;
       await serial(companyId, () => syncThread(companyId, notify, issueId, out)).catch(e => warn('mobile: chat thread could not be synced', { error: errText(e) }));
@@ -315,5 +534,5 @@ export function createChat({ ctx, notifyFor, configFor = async () => ({}), now =
     return out;
   }
 
-  return { poll, sync, onCommentCreated };
+  return { poll, sync, onCommentCreated, onIssueCreated };
 }
