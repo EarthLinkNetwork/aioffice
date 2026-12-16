@@ -98,6 +98,10 @@ const roundsTimer = setInterval(() => {
   // 失敗し続ける時は 10 回で止め、次の起動か担当を足した時に回す（毎分の全部の読み直しを終わらせる・実装レビュー P3-3）
   if (!caseSynced && !caseBusy && caseTries < 10 && store.get().done) { caseBusy = true; caseTries++; launcher.syncCase().then(ok => { caseSynced = ok; if (!ok && caseTries >= 10) console.log('aioffice: case-format sync gave up until the next start'); }).finally(() => { caseBusy = false; }); }
 }, 60_000);
+// 試験の口（AIOFFICE_CI_TEST_HOOKS=1）の時だけ、見回りの時刻の確かめを 3 秒ごとにも行う。e2e は rounds.json の lastRunAt を消して見回りを回させるので、
+// 毎分の確かめを待つと 1 回 1 分・限度の e2e だけで 82 回（約 82 分）待っていた（2026-12-16 の container の段 137 分のうち 89 分）。
+// 回すかどうかの判定（5 分ごと・重ねない）は maybeRun のままで、間隔の確かめだけを速める。本番（口が無い）は変わらない
+const roundsFastTimer = testHooksEnabled() ? setInterval(() => { if (!launcher.keyless()) rounds.maybeRun().catch(() => {}); }, 3000) : null;
 server.listen(PORT, '0.0.0.0', () => console.log(`aioffice: open http://localhost:${PORT}/ in your browser`)); // 外へは docker の -p 127.0.0.1:… で手元だけに出す
 startPaperclip();
 // 図書室の意味の近さの検索の Ollama（image に入っていて、止めていない時だけ）
@@ -105,7 +109,7 @@ const ollama = createOllama();
 ollama.start();
 
 function shutdown(sig) {
-  if (stopping) return; stopping = true; clearTimeout(restartTimer); clearInterval(roundsTimer);
+  if (stopping) return; stopping = true; clearTimeout(restartTimer); clearInterval(roundsTimer); if (roundsFastTimer) clearInterval(roundsFastTimer);
   console.log(`aioffice: ${sig}, stopping`);
   server.close();
   const ollamaDone = ollama.stop();
