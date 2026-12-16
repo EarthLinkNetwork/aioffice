@@ -1,0 +1,12 @@
+{
+  "name": "@aioffice/plugin-ai-company",
+  "version": "0.1.1",
+  "type": "module",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "AI Company console: one sidebar line that opens a full-screen management console (dashboard with pluggable frames, AI office, inbox, secretary, task board, the daily digest, company, settings), scoped to the companies the signed-in person belongs to.",
+  "paperclipPlugin": {
+    "manifest": "./dist/manifest.js",
+    "worker": "./dist/worker.js"
+  }
+}

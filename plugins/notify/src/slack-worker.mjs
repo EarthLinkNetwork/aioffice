@@ -1,3 +1,4 @@
+import { links } from '../../defaults.mjs';
 // Slack への届けの口（知らせの plugin の worker の中）。範囲: docs/review/2026-11-18-slack-notify-scope.md の S1〜S8
 // - 本体の http.fetch を呼ぶのは postSlack の 1 か所だけ。呼ぶ直前に会社の state を読み直し、ON で、今引いた宛先の指紋が ON の時の指紋と同じ時だけ送る（S2）
 // - 送る文は state に写した ON の時の設定（種類・形・言語・office の URL）からだけ作る。本体の plugin の設定の欄は宛先の参照のほかに使わない
@@ -272,7 +273,7 @@ export async function slackDeliver(deps, companyId) {
 export const LAUNCHER_PORT_DEFAULT = 3100;
 export function nonceUrl(env = {}) {
   const p = Number(env.AIOFFICE_LAUNCHER_PORT);
-  return `http://127.0.0.1:${Number.isInteger(p) && p > 0 && p < 65536 ? p : LAUNCHER_PORT_DEFAULT}/setup/internal/slack-nonce`;
+  return `${links.launcher}:${Number.isInteger(p) && p > 0 && p < 65536 ? p : LAUNCHER_PORT_DEFAULT}/setup/internal/slack-nonce`;
 }
 // 「この指紋は持ち主が保存した宛先か」を聞く口（同じ起動係・loopback）。答えは真偽だけ
 export const savedUrl = (env = {}) => nonceUrl(env).replace(/slack-nonce$/, 'slack-saved');

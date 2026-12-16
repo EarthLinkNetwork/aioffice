@@ -8,7 +8,7 @@ export const UI_SLOTS = [
 export default {
   id: 'aioffice.office',
   apiVersion: 1,
-  version: '0.1.0',
+  version: '0.1.1',
   displayName: 'AI Office',
   description: 'The office screen: rooms, the AI employees at their desks, and what each room can do.',
   author: 'AI Office',

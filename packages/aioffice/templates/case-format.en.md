@@ -58,4 +58,8 @@ The cards the owner called "the choices do not fit the question", "I cannot tell
 - **Before you send it, check by name for the three failures.** (a) The choices do not fit the question or are missing some. (b) The question cannot be understood from its own sentence. (c) Too much (the summary is longer than 2 lines, long paragraphs without headings, internal matters mixed in). If any one applies, do not send it: rewrite it. Check this together with the "four things" above.
 - **Keep sentences short.** One point per sentence.
 - **This shape comes first.** If another part of these instructions still has an older way of writing (putting the full outgoing text, recipient, subject, reasons or other options in the summary, and so on), follow this shape instead.
+## Handing over files you made
+- **Attach every file you made (PDF, image, sheet) to this issue.** Use `POST /api/companies/<company id>/issues/<issue id>/attachments` (multipart, field `file`, up to 10MB) and link the returned `contentPath` in your comment. If the requester named a shared place (SharePoint, Google Drive), put it there too and write its URL.
+- **Never write your own workspace paths (`/home/...`, `.paperclip/...`, `workspaces/...`) in comments, cards or reports.** That place is inside the company server, the requester cannot open it, and user names in the path make it look like someone else's folder.
+- If the file is over 10MB or cannot be attached, put it in the shared place, or ask with options where the requester can receive it.
 <!-- case-format:end -->

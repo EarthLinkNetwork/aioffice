@@ -15,16 +15,17 @@ export type { PushSignal };
 
 const dayKey = (iso: string) => { const d = new Date(Date.parse(iso)); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
 
-export function Chat({ client, bindingId, agentId, agentName, secretary, threadId: initial, latest, push, onThread, onToast, onCard }: {
+export function Chat({ client, bindingId, agentId, agentName, secretary, threadId: initial, latest, push, onThread, onToast, onCard, draft }: {
   client: NotifyClient; bindingId: string; agentId: string; agentName: string; secretary: boolean;
   threadId: string | null; latest?: boolean; // latest: その担当との直前の話の続きを開く（下のタブ「秘書」）
   push: PushSignal; onThread: (threadId: string) => void; onToast: (m: string) => void;
   onCard?: () => void; // 札「判断の件から」を押した時: 元の判断カードを開く（docs/design/2026-11-22-app-card-ux.md 2.3）
+  draft?: string; // 入力の欄に先に入れる下書き（予定とタスクの「秘書に話す」。送るのは本人が押した時だけ）
 }) {
   const c = useColors();
   const insets = useSafeAreaInsets();
   const [thread, setThread] = useState<Thread | null>(null);
-  const [text, setText] = useState('');
+  const [text, setText] = useState(draft ?? '');
   const scroll = useRef<ScrollView>(null);
   const t = useThread({ client, bindingId, threadId: initial, waitForThread: !!latest, push, onToast,
     onThread: (id, th) => { setThread(th); onThread(id); } });

@@ -83,7 +83,8 @@ function restartPaperclip() {
 // 見回りの係: 毎分起き、5 分ごとに会社ごとに知らせ・図書室の見回りの口を呼ぶ（plugin の job は会社の物を読めない・範囲の文書の実測 1・16・17）
 // AI の使用量の上限の値は、見回りで会社ごとに本体を読んで知らせの /tick に渡す（範囲 docs/review/2026-11-18-ai-usage-limit-scope.md 7 の 2）
 const limits = createLimitsCollector({ fetchFn: pcFetch, pcUrl: `http://127.0.0.1:${PC_PORT}`, getState: () => store.get(), updateState: fn => store.update(fn), overrides: limitOverrides });
-rounds = createRounds({ fetchFn: pcFetch, pcUrl: `http://127.0.0.1:${PC_PORT}`, dataDir: `${DATA}/aioffice`, getState: () => store.get(), installed: () => Object.keys(plugins.readRecord()), ready: () => Object.entries(plugins.readRecord()).filter(([, v]) => v.status === 'ready').map(([k]) => k), limits, mail });
+const extraRounds = process.env.AIOFFICE_WATCH === '1' ? ['aioffice.watch'] : [];
+rounds = createRounds({ fetchFn: pcFetch, pcUrl: `http://127.0.0.1:${PC_PORT}`, dataDir: `${DATA}/aioffice`, getState: () => store.get(), installed: () => [...Object.keys(plugins.readRecord()), ...extraRounds], ready: () => [...Object.entries(plugins.readRecord()).filter(([, v]) => v.status === 'ready').map(([k]) => k), ...extraRounds], limits, mail });
 let relayMailBusy = false;
 let caseSynced = false, caseBusy = false, caseTries = 0; // 判断の書き方を揃えるのは起動の後に成功するまで（範囲 docs/review/2026-11-25-case-format-in-public-scope.md）
 const roundsTimer = setInterval(() => {

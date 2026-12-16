@@ -1,3 +1,4 @@
+import { schedule } from '../../defaults.mjs';
 // 担当が止まっているお知らせ（範囲 docs/review/2026-12-04-writer-format-scope.md 保証 B1〜B6・前の範囲 2026-11-25-app-agent-stopped-notice-scope.md）。
 // 2026-12-04 の持ち主の画面（「これも、どうしろっていうの？」）: 理由が「エラー」の 1 語だけで、することが「オフィスの担当の画面で理由を見てください」だった。
 // ここでは、止まった理由（担当の errorReason）を読んで要点の文にし、自動で戻る物（利用枠・止めている担当）は戻らないまま 6 時間たつまで出さず、
@@ -88,7 +89,7 @@ export function talkDownOf(agents, talkId) {
   return null;
 }
 
-const jstClock = ms => { const d = new Date(Number(ms) + 9 * 3600 * 1000).toISOString(); return `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))} ${d.slice(11, 16)}`; };
+const jstClock = ms => { const d = new Date(Number(ms) + schedule.jstOffsetMs).toISOString(); return `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))} ${d.slice(11, 16)}`; };
 
 // 秘書に直させる（0.18.0）: 出す行のうち error の担当ごとに、秘書あての課題を 1 件。
 // fixes: { [担当の key]: { at（作った時刻）, originId, issueId, identifier, pending } }。open: key → 課題が開いているか（読めない時は null = 開いている扱い）

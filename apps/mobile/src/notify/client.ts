@@ -184,6 +184,8 @@ export interface NotifyClient {
   moveIssue(bindingId: string, issueId: string, to: BoardColumn): Promise<MoveResult>;
   // plugin の画面。口がまだ無い時は null（plugin のタブを出さない）。ほかの読む失敗は例外（前の画面を残す）
   listScreens(bindingId: string): Promise<ScreensPage | null>;
+  // 結びつけ（人）ごとの読むだけの文書（予定とタスクのプロジェクトごとの文書など）。無ければ null。ほかの読む失敗は例外
+  screenDoc(bindingId: string, pluginKey: string, docId: string): Promise<{ body: unknown; version: string; at: string } | null>;
   // plugin の画面の操作。失敗は例外にせず画面に出す文で返す（行の版が違えば conflict）
   screenAction(bindingId: string, pluginKey: string, a: ScreenActionInput): Promise<ScreenActionResult>;
   // 業務ルール。読む口はサーバーに口がまだ無い時は null（画面は「まだ使えません」）。ほかの読む失敗は例外（前の画面を残す）

@@ -16,6 +16,7 @@ import manifest from './manifest.mjs';
 import { createRelay } from './relay.mjs';
 import { createChat } from './chat.mjs';
 import { createBoardSync } from './board-sync.mjs';
+import { createTasksBridge, TASKS_PLUGIN_KEY, RESULT_EVENT as TASKS_RESULT_EVENT } from './tasks-bridge.mjs';
 import { OQ_EVENTS, SOURCE_ID_RE, sourceOfEvent } from './outside-questions.mjs';
 
 
@@ -23,6 +24,7 @@ let C = null;
 let relay = null;
 let chat = null;
 let board = null;
+let tasks = null;
 const sendKeysOf = cfg => (Array.isArray(cfg.sendKeys) && cfg.sendKeys.length ? cfg.sendKeys : DEFAULT_SEND_KEYS);
 const cfgOf = async companyId => (await C.config.get(companyId).catch(() => ({}))) || {};
 
@@ -160,6 +162,9 @@ const plugin = definePlugin({
     relay = createRelay({ ctx, notifyFor, decisionsFor, hostAuthFor, pageUrlFor, outsideFor, judgeFor, sendRulesFor, talkFor: async id => secretaryIdOf(await cfgOf(id), id), issueUrlFor: issueUrlBaseFor, emitEvent: (name, companyId, payload) => ctx.events.emit(name, companyId, payload), sendKeysFor: async id => sendKeysOf(await cfgOf(id)) });
     chat = createChat({ ctx, notifyFor, configFor: cfgOf });
     board = createBoardSync({ ctx, notifyFor, decisionsFor, urlBaseFor: issueUrlBaseFor });
+    // 予定とタスク（tasks-bridge.mjs）: 結びつけの人の名義で tasks の plugin に読む・書くを頼み、答えを結びつけごとの画面の文書にする
+    tasks = createTasksBridge({ ctx, notifyFor });
+    ctx.events.on(`plugin.${TASKS_PLUGIN_KEY}.${TASKS_RESULT_EVENT}`, async e => { await tasks.onResult(e).catch(err => ctx.logger.warn('mobile: tasks result failed', { error: String(err?.message || err).slice(0, 200) })); });
     // 承認は出た時の出来事で 1 分以内に送る・決まったら消す
     for (const ev of ['approval.created', 'approval.decided']) {
       ctx.events.on(ev, async e => { if (e.companyId) await relay.syncCompany(e.companyId).catch(err => ctx.logger.warn('mobile: sync failed', { error: String(err?.message || err) })); });
@@ -220,20 +225,34 @@ const plugin = definePlugin({
         const chatFailed = label => e => { C.logger.warn(`mobile: chat ${label} failed`, { error: String(e?.message || e).slice(0, 200) }); return { ok: false }; };
         // タスクボード（board-sync.mjs）も別に回す: sync で写しを送り、poll でアプリが頼んだ状態の変更を反映する
         const boardFailed = label => e => { C.logger.warn(`mobile: board ${label} failed`, { error: String(e?.message || e).slice(0, 200) }); return { ok: false }; };
-        const [out, chatOut, boardOut] = what === 'sync'
+        const tasksFailed = label => e => { C.logger.warn(`mobile: tasks ${label} failed`, { error: String(e?.message || e).slice(0, 200) }); return { ok: false }; };
+        const [out, chatOut, boardOut, tasksOut] = what === 'sync'
           ? await Promise.all([
             relay.syncCompany(input.companyId).then(() => ({ ok: true }), e => { C.logger.warn('mobile: sync failed', { error: String(e?.message || e) }); return { ok: false }; }),
             chat.sync(input.companyId).catch(chatFailed('sync')),
             // 写しの作成は人ごとに本体を読むので長くなりうる。tick は BOARD_TICK_WAIT_MS で返し、残りは会社の lock の中で続ける（30 秒の上限で tick が切れて見えないように）
             boardWithin(board.sync(input.companyId).catch(boardFailed('sync')), BOARD_TICK_WAIT_MS),
+            tasks.sync(input.companyId).catch(tasksFailed('sync')),
           ])
           : await Promise.all([
             relay.pollActions(input.companyId).catch(e => { C.logger.warn('mobile: poll failed', { error: String(e?.message || e) }); return { ok: false }; }),
             chat.poll(input.companyId).catch(chatFailed('poll')),
             board.poll(input.companyId).catch(boardFailed('poll')),
+            tasks.poll(input.companyId).catch(tasksFailed('poll')),
           ]);
-        return { status: 200, body: { v: 1, what, ...out, chat: chatOut, board: boardOut } };
+        return { status: 200, body: { v: 1, what, ...out, chat: chatOut, board: boardOut, tasks: tasksOut } };
       } finally { ticking.delete(lock); }
+    }
+    if (input.routeKey === 'dismiss') {
+      // 持ち主の答えで、押せないお知らせを取り下げる（0.21.0）。人は本体の認証で決まる actor の userId だけ（本文の人は使わない）
+      const b = input.body && typeof input.body === 'object' ? input.body : null;
+      if (!b || (typeof b.key !== 'string' && typeof b.reportKey !== 'string')) return { status: 400, body: { error: 'body must be { key } or { reportKey } (optional reason)' } };
+      const userId = input.actor?.actorType === 'user' && typeof input.actor.userId === 'string' ? input.actor.userId : null;
+      const r = await relay.dismiss(input.companyId, { userId, key: typeof b.key === 'string' ? b.key : null, reportKey: typeof b.reportKey === 'string' ? b.reportKey : null, reason: typeof b.reason === 'string' ? b.reason : '' });
+      if (r.ok) return { status: 200, body: { v: 1, ok: true, key: r.key, version: r.version, ...(r.already ? { already: true } : {}) } };
+      // notify-failed: 印は書いた（出し直さない）が、通知 API の削除が落ちた送り先が残る。毎分の sync が消し直す・同じ key でもう一度呼ぶと今消し直す
+      const status = { 'owner-only': 403, 'bad-key': 400, 'not-found': 404, 'not-dismissable': 409, 'not-configured': 503, 'notify-failed': 502 }[r.reason] || 500;
+      return { status, body: { v: 1, ok: false, error: r.reason, ...(r.reason === 'notify-failed' ? { key: r.key, version: r.version, pending: r.pending } : {}) } };
     }
     if (input.routeKey === 'inbox') {
       const list = await C.approvals.list({ companyId: input.companyId, status: 'pending' });

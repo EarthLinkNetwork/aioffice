@@ -1,6 +1,6 @@
 // 会社ごとの判断（本体の decisions）を、結びついた人ごとの board API key で読む・決める。
 // 本体の SDK に decisions の口が無いため（SDK に口ができたらそちらへ移り、key を失効させる）。
-// key で呼んでよいのは下の口だけ（判断の 6 つと、タスクボードを読む 3 つ。ほかの口は作らない・test で止める）。dismiss は「どれでもない／解決にする」（docs/design/2026-11-22-app-card-ux.md 2.1）。key はログ・例外・戻り値に出さない。
+// key で呼んでよいのは下の口だけ（判断の 8 つと、タスクボードを読む 3 つ。ほかの口は作らない・test で止める）。dismiss は「どれでもない／解決にする」（docs/design/2026-11-22-app-card-ux.md 2.1）。key はログ・例外・戻り値に出さない。
 const enc = encodeURIComponent;
 export const DECISION_PATHS = {
   listOpen: companyId => ['GET', `/api/companies/${enc(companyId)}/decisions?status=open&limit=100`],
@@ -8,6 +8,10 @@ export const DECISION_PATHS = {
   dismiss: decisionId => ['POST', `/api/decisions/${enc(decisionId)}/dismiss`],
   // 課題の質問（ask_user_questions）に押した本人の名義で答える（回覧の設計 2.1-3・SDK に答えの中身を渡す口が無いため）
   respond: (issueId, interactionId) => ['POST', `/api/issues/${enc(issueId)}/interactions/${enc(interactionId)}/respond`],
+  // 選んで返す確認（request_checkbox_confirmation）に、押した本人の名義で答える
+  // （@paperclipai/shared の acceptIssueThreadInteractionSchema { selectedOptionIds }・rejectIssueThreadInteractionSchema { reason }）
+  accept: (issueId, interactionId) => ['POST', `/api/issues/${enc(issueId)}/interactions/${enc(interactionId)}/accept`],
+  reject: (issueId, interactionId) => ['POST', `/api/issues/${enc(issueId)}/interactions/${enc(interactionId)}/reject`],
   // 項目ごとの可否の依頼（request_item_verdicts）に、押した本人の名義で項目ごとの答えを渡す（本体の POST .../verdicts・本文 { verdicts: [{ id, verdict }] }・@paperclipai/shared の submitIssueThreadInteractionVerdictsSchema）
   verdicts: (issueId, interactionId) => ['POST', `/api/issues/${enc(issueId)}/interactions/${enc(interactionId)}/verdicts`],
   // 件カード（担当が件の形で書いた件）を、押した本人の名義で進める・取り下げる。状態と一言を 1 回で送る（別々に送ると本体が担当を 2 回起こす・docs/ops/agent-runtime.md）
@@ -75,6 +79,14 @@ export function createDecisionsClient({ baseUrl, fetch = globalThis.fetch, timeo
     // 問いが 2 つ以上・複数を選ぶ形の答え（cards.mjs の questionsAnswerOf が組んだ [{ questionId, optionIds, otherText? }]）を 1 回で渡す
     respondAnswers: (issueId, interactionId, answers, key) =>
       call('respond', [issueId, interactionId], key, { answers: (Array.isArray(answers) ? answers : []).map(a => ({ questionId: a.questionId, optionIds: a.optionIds, ...(a.otherText ? { otherText: String(a.otherText).slice(0, 20000) } : {}) })) }),
+    // 選んだ物の id で受ける。0 件でも必ず配列を渡す（省くと、本体が担当の初めの選びで受けてしまう）
+    acceptSelected: (issueId, interactionId, selectedOptionIds, key) =>
+      (Array.isArray(selectedOptionIds) ? call('accept', [issueId, interactionId], key, { selectedOptionIds }) : Promise.reject(new DecisionsError('accept', 0))),
+    // 断る（理由は任意・空なら欄ごと送らない）
+    rejectInteraction: (issueId, interactionId, { reason }, key) => {
+      const text = String(reason || '').trim().slice(0, 4000);
+      return call('reject', [issueId, interactionId], key, text ? { reason: text } : {});
+    },
     // 項目ごとの可否の答え（[{ id, verdict }]）を 1 回で渡す。値の形が違う物は送らない
     verdicts: (issueId, interactionId, verdicts, key) => {
       const list = (Array.isArray(verdicts) ? verdicts : []).filter(v => v && typeof v.id === 'string' && v.id && VERDICT_VALUES.includes(v.verdict)).map(v => ({ id: v.id, verdict: v.verdict, ...(typeof v.reason === 'string' && v.reason.trim() ? { reason: v.reason.trim().slice(0, 4000) } : {}) }));

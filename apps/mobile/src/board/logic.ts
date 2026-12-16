@@ -12,10 +12,11 @@ export const COLUMNS: { key: BoardColumn; label: string }[] = [
 ];
 export const columnLabel = (k: BoardColumn): string => COLUMNS.find(c => c.key === k)?.label ?? '';
 
-export type QuickKey = 'mine' | 'week';
+export type QuickKey = 'mine' | 'week' | 'today';
 export const QUICK: { key: QuickKey; label: string }[] = [
   { key: 'mine', label: '自分が決める' },
   { key: 'week', label: '今週が期限' },
+  { key: 'today', label: '今日動いた' },
 ];
 const quickLabel = (k: string) => QUICK.find(q => q.key === k)?.label ?? k;
 
@@ -48,8 +49,21 @@ export const dueThisWeek = (x: BoardIssue, now: number): boolean => {
   return new Date(y, m - 1, d).getTime() < dayStart(now) + 7 * DAY;
 };
 
+// JST（UTC+9）で「今日」かを見る。updatedAt・コメントの時は ISO（UTC）なので、JST の日の区切りに合わせて判定する
+const JST = 9 * 3600000;
+const jstDay = (ms: number): number => Math.floor((ms + JST) / DAY);
+export const isTodayJst = (iso: string | undefined, now: number): boolean => {
+  if (!iso) return false;
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return false;
+  return jstDay(t) === jstDay(now);
+};
+// 今日動いた課題: 状態などが今日変わった（updatedAt が今日）か、今日コメントが付いた（recent のどれかの時が今日）
+export const updatedToday = (x: BoardIssue, now: number): boolean =>
+  isTodayJst(x.updatedAt, now) || !!x.recent?.some(r => isTodayJst(r.at, now));
+
 const inGroup = (x: BoardIssue, g: Group, v: string, now: number): boolean =>
-  g === 'quick' ? (v === 'mine' ? !!x.mine : dueThisWeek(x, now))
+  g === 'quick' ? (v === 'mine' ? !!x.mine : v === 'week' ? dueThisWeek(x, now) : updatedToday(x, now))
   : g === 'st' ? x.column === v
   : g === 'lab' ? x.labels.includes(v)
   : x.agentName === v;
@@ -118,7 +132,10 @@ const md = (iso: string) => { const s = iso.slice(5, 10); return s.length === 5 
 // 札の下の小さい文字（担当・期限・完了・自分が決める）
 export const dueText = (x: BoardIssue): string | null => (x.due ? `期限 ${md(x.due)}` : null);
 export const doneText = (x: BoardIssue): string | null => (x.doneAt ? `${md(x.doneAt)} 完了` : null);
-export const issueA11y = (x: BoardIssue): string => `${x.title}（長押しで状態を変える）`;
+// 今日動いた課題に出すバッジ（札の上）。読み上げにも足す
+export const TODAY_BADGE = '今日更新';
+export const issueA11y = (x: BoardIssue, now?: number): string =>
+  `${now !== undefined && updatedToday(x, now) ? `${TODAY_BADGE}・` : ''}${x.title}（長押しで状態を変える）`;
 
 // 長押しで出る「状態を変える」の選択（今の状態に印。差し戻しは「未着手＋差し戻しのラベル」で送る = Web のボードと同じ）
 export type StatusOpt = { key: BoardColumn; label: string; note?: string; current: boolean };

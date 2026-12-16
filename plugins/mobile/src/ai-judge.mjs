@@ -1,3 +1,4 @@
+import { schedule } from '../../defaults.mjs';
 // AI の判定: 機械の判定（judge-stage.mjs）を通ったカードを、判定の担当（既定はその会社の秘書）が「自分が受け取ったら、この中身だけで答えられるか」で読む段。
 // 仕様: docs/design/2026-12-04-question-judge-gate.md の 3。範囲: docs/review/2026-12-04-ai-judge-scope.md。試験: test/mobile-ai-judge.test.mjs
 // - カードを束（待ちの一番古い物が 5 分たつか 10 枚）で 1 つの課題（origin JUDGE_ORIGIN）にして担当に渡し、課題の id つきで起こす。開いた束は会社に 1 つ
@@ -54,14 +55,14 @@ const one = (t, n) => clip(str(t).replace(/\s+/g, ' '), n);
 // カードの中身の 1 行の欄（題・連問の問い・選択肢）: 空白をつめ、切った時は同じ印を同じ行に付ける
 const oneFor = (t, n, note) => cutFor(str(t).replace(/\s+/g, ' '), n, note).replace('\n', ' ');
 const hash = v => createHash('sha256').update(JSON.stringify(v)).digest('hex').slice(0, 24);
-const dayOf = t => new Date(t + 9 * 60 * MIN).toISOString().slice(0, 10);
+const dayOf = t => new Date(t + schedule.jstOffsetMs).toISOString().slice(0, 10);
 const DAY_MS = 24 * 60 * MIN;
 // その時刻までに使ってよい束の数（日本時間の 0 時に perDay の 1/6、あとは 1 日に均して足し、遅くとも 23 時台までに perDay に届く・48 なら 20 時）。
 // 書き直しが 15 分ごとに 1 枚ずつ届くと、5 分待ちの束が 1 枚ずつ作られ、朝のうちに 1 日の上限を使い切る（12-05 の実物: 8:42 に 24 束・残りの 14 時間は確かめ無し）。
 // 10 枚（AI.batchMax・会社の設定で下げた batchMax ではない）たまった束は均さない（1 束で多く読むので上限の使い方が良い）。上限そのもの（perDay）は越えない
 export const paceOf = (now, perDay) => {
   if (!(perDay > 0)) return 0;
-  const into = ((now + 9 * 60 * MIN) % DAY_MS + DAY_MS) % DAY_MS;
+  const into = ((now + schedule.jstOffsetMs) % DAY_MS + DAY_MS) % DAY_MS;
   return Math.min(perDay, Math.ceil(perDay / AI.paceStartDiv) + Math.floor(perDay * into / DAY_MS));
 };
 

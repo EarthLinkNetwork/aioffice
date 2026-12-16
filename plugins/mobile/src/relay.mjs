@@ -1,3 +1,4 @@
+import { schedule } from '../../defaults.mjs';
 // 判断待ちを通知 API へ送り、押された操作を取りに行って本体に反映する。
 // - 送る: 承認（approval.created の出来事と 30 秒ごと）・課題ごとの判断カード（30 秒ごと）・会社ごとの判断（key がある人の分だけ・30 秒ごと）・件カード（件の形で書かれた確認待ちの課題・key がある人の分だけ）
 // - 消す: 片付いた件（2 回続けて見えなかった件）・宛先から外れた人の card
@@ -8,7 +9,7 @@
 //   key の無い人には、その人の受信箱にだけ「承認が要ります」のお知らせ（押す操作なし・push しない）を置く
 // 状態は plugin の状態（会社ごと・namespace mobile）に置く。key・通知 API のキーはログ・戻り値に出さない。
 import { createHash } from 'node:crypto';
-import { approvalToCard, decisionToCard, interactionToCard, caseToCard, CASE_ACTIONS, casePickLabel, keyNoticeCard, reportCard, reportDigestCard, stuckDigestCard, fixCard, INTERACTION_KINDS, QUESTION_OTHER, QUESTION_SYNTH_ANSWERS, QUESTIONS_ACTION, questionsAnswerOf, questionLinkCard, verdictsCard, unresolvedItemsOf, VERDICTS_ACTION, VERDICT_PICK, laterKeyOf, mineCard, MINE_STATUSES, DEFAULT_SEND_KEYS, decorate, conclusionOf, isCommonAction, AIO, jstDay, ensureClosable } from './cards.mjs';
+import { approvalToCard, decisionToCard, interactionToCard, caseToCard, CASE_ACTIONS, casePickLabel, keyNoticeCard, reportCard, reportDigestCard, stuckDigestCard, fixCard, checkboxAnswerOf, QUESTION_OTHER, QUESTION_SYNTH_ANSWERS, QUESTIONS_ACTION, questionsAnswerOf, questionLinkCard, verdictsCard, unresolvedItemsOf, VERDICTS_ACTION, VERDICT_PICK, laterKeyOf, mineCard, MINE_STATUSES, DEFAULT_SEND_KEYS, decorate, conclusionOf, isCommonAction, AIO, jstDay, ensureClosable } from './cards.mjs';
 import { briefOf, deadlineRefOf, splitPrompt } from './brief.mjs';
 import { stoppedRows, stoppedVisible, stoppedCard, talkDownOf, watchRowsOf, watchVisible, watchPushOf, watchStoppedCard, stoppedFixPlan, stoppedFixIssue, STOPPED_FIX_ORIGIN } from './stopped.mjs';
 import { pickCase, headingTable, pickComment } from '../../board/src/case-lib.mjs';
@@ -27,6 +28,42 @@ const OPEN_ISSUE_STATUSES = ['backlog', 'todo', 'in_progress', 'in_review', 'blo
 // 本体の plugin の口は offset を 2 回掛ける（SQL の offset の後に rows.slice(offset, offset + limit)・2026.1001.0）ので、
 // offset で頁を読むと 2 頁目から空になる。頁に分けず、1 回の大きな limit で読み、上限に届いた時は warn を出す
 const OPEN_LIST_LIMIT = 2000;
+// 親子（2026-12-22 持ち主「子の作業が動いているのに親を聞き直した」）: 子の課題が動いている間は、親の課題の問い・判断・件を受信箱に出さない。
+// 「動いている子」は、閉じていない子（OPEN_ISSUE_STATUSES のどれか）のうち、AI の担当が付いた todo・in_progress だけ（AI が進めている・これから拾う）。
+// blocked・in_review・backlog の子は数えない: 子が持ち主の答えか親の決めを待っているかもしれず、隠すと誰も動かない（保守的に出す）。人の担当の子も数えない
+const CHILD_MOVING_STATUSES = new Set(['todo', 'in_progress']);
+// 子が動いていても隠さない: 期限（card の deadline）が 24 時間以内の物（隠したまま切れるのを防ぐ）
+const PARENT_HIDE_SOON_MS = 24 * 60 * 60 * 1000;
+const PARENT_HIDE_KINDS = new Set(['interaction', 'decision', 'case', 'approval']);
+// 子が動いていると数えるのは、子の更新時刻がこの時間の内の物だけ（todo のまま起こされずに止まった子が、親の問いを持ち主に永久に届けなくするのを防ぐ）
+export const CHILD_FRESH_MS = 24 * 60 * 60 * 1000;
+// 担当の AI が止まっている状態（ensureAgent と同じ: 辞めた・承認待ち・一時停止）
+const CHILD_AGENT_DOWN = new Set(['terminated', 'pending_approval', 'paused']);
+// 動いている子を持つ課題の id（issues: 読めた開いている課題）。
+// nowMs: 今の時刻（子の更新時刻が CHILD_FRESH_MS の内でなければ数えない・更新時刻の無い子も数えない）。
+// agents: 会社の担当の一覧（読めた回だけ）。読めた回は、担当が一覧に居て止まっていない子だけを数える。
+// waiting: 持ち主の答えを待っている課題の id（承認の中身に書かれた課題など）。その子は動いていない扱い
+export function parentsWithMovingChildren(issues, { nowMs = Date.now(), agents = null, waiting = null } = {}) {
+  const out = new Set();
+  const list = Array.isArray(agents) ? agents : null;
+  for (const c of Array.isArray(issues) ? issues : []) {
+    if (!c || c.parentId == null || !CHILD_MOVING_STATUSES.has(c.status) || !c.assigneeAgentId) continue;
+    if (String(c.parentId) === String(c.id)) continue;
+    const t = Date.parse(isoOf(c.updatedAt));
+    if (!(Number.isFinite(t) && nowMs - t <= CHILD_FRESH_MS)) continue;
+    if (list && !list.some(a => a?.id === c.assigneeAgentId && !CHILD_AGENT_DOWN.has(a.status))) continue;
+    if (waiting && waiting.has(String(c.id))) continue;
+    out.add(String(c.parentId));
+  }
+  return out;
+}
+// 受信箱から外す項目か（親の課題の問い・判断・件・承認で、子が動いていて、期限が 24 時間より先か無い物）。
+// issueIds: 項目が結び付く課題の id（既定は it.issueId。承認は中身に書かれた課題・inApprovalOf）。全部が動いている子を持つ親の時だけ外す
+export function hiddenForMovingChild(it, moving, nowMs, issueIds = it?.issueId ? [it.issueId] : []) {
+  if (!it || !PARENT_HIDE_KINDS.has(it.kind) || !issueIds.length || !issueIds.every(id => moving.has(String(id)))) return false;
+  const dl = Date.parse(it.card?.deadline || '');
+  return !(Number.isFinite(dl) && dl - nowMs <= PARENT_HIDE_SOON_MS);
+}
 const NS = 'mobile';
 export const RENEW_BEFORE_MS = 7 * 24 * 60 * 60 * 1000; // 期限の 7 日前に入れ替える
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -124,7 +161,7 @@ export const REPORT_KEYS_MAX = 200; // まとまりの鍵の数の上限（repor
 export const REPORT_FIXED_KEEP_MS = 7 * DAY_MS; // 「直った」の報告を受信箱に置く長さ
 export const REPORT_STATE_KEEP_MS = 30 * DAY_MS; // reportState を最後に見てから残す長さ
 export const REPORT_CHECKS_MAX = 10; // 回ごとに課題が消えたかを確かめる数
-export const REPORT_DIGEST_MIN = 8 * 60 + 30; // 朝のまとめを作る日本時間（分）
+export const REPORT_DIGEST_MIN = schedule.digestMinute; // 朝のまとめを作る日本時間（分）
 // 保証 9: 書き手が担当（agent）で、6 行の形・状態の 4 語・各行 300 字までに合うコメントだけを報告にする。合わない物は null
 export function parseReport(c) {
   if (!c || typeof c !== 'object' || c.authorType !== 'agent' || c.deletedAt || typeof c.body !== 'string') return null;
@@ -188,7 +225,7 @@ export function pruneReportState(state = {}, nowMs) {
   const kept = Object.fromEntries(Object.entries(state || {}).filter(([, v]) => v && typeof v === 'object' && nowMs - (v.seenAt || 0) <= REPORT_STATE_KEEP_MS));
   return capByLastSeen(kept, REPORT_KEYS_MAX);
 }
-const jstMinutes = ms => { const d = new Date(ms + 9 * 3600 * 1000); return d.getUTCHours() * 60 + d.getUTCMinutes(); };
+const jstMinutes = ms => { const d = new Date(ms + schedule.jstOffsetMs); return d.getUTCHours() * 60 + d.getUTCMinutes(); };
 // 保証 7: 朝のまとめ。日本時間 8:30 の後の最初の回に、前のまとめから後に「直った」を見た数を 1 つにし、その日のうちに 1 回だけ鳴らす。0 なら出さない。
 // その日の残りの回（と次のまとめまで）は同じ card を鳴らさずに出し続ける（出さないと 2 回で消えるため）
 export function digestItem({ state = {}, digest = {}, nowMs }) {
@@ -260,6 +297,42 @@ export const companyOfCardKey = cardId => {
   const m = typeof cardId === 'string' ? cardId.match(/^(approval|interaction|decision|notice):([^:]+):./) : null;
   return m ? m[2] : null;
 };
+// ---- 持ち主の答えで、押せないお知らせを取り下げる（0.21.0・README の「持ち主の答えでお知らせを取り下げる」） ----
+// 持ち主が受信箱の外（AI との対話など）で「閉じる」と答えたお知らせを、持ち主の鍵で呼ぶ口（POST /v1/dismiss）で消す。
+// 消してよいのは押す口の無いお知らせの種類だけ。問い・判断・承認・件・外の質問は、答えを元の口で返す（ここでは消さない）
+export const DISMISSABLE_KINDS = Object.freeze(['notice', 'stopped', 'report', 'report-digest', 'stuck-digest', 'fix', 'mine', 'verdicts']);
+export const DISMISSED_MAX = 500; // 取り下げた印（key → その時の版）の数の上限
+export const DISMISS_LOG_MAX = 200; // 取り下げた記録の数の上限
+export const DISMISS_KEEP_MS = 90 * DAY_MS; // 印と記録を残す長さ
+export const DISMISS_REASON_MAX = 200;
+// 呼び手が渡す key を、この会社の card の key にする。形は 3 つ: 全部の key（interaction:<会社>:report.<hash>）・短い形（report.<hash>）・報告のまとまりの鍵（reportKey）
+export function dismissKeyOf(companyId, { key, reportKey } = {}) {
+  if (typeof reportKey === 'string' && reportKey.trim()) return cardKeyOf('report', companyId, reportKeyHash(reportKey.trim()));
+  const k = typeof key === 'string' ? key.trim() : '';
+  if (!k || k.length > 400) return null;
+  const full = /^(approval|interaction|decision):/.test(k) ? k : /^[a-z-]+\.[^:]+$/.test(k) ? `interaction:${companyId}:${k}` : null;
+  return full && companyOfCardKey(full) === companyId ? full : null;
+}
+// 印の新しさ: 取り下げた時（at）か、同じ版がまだ出ようとしていた最後の回（seenAt）の新しい方。今も出ようとしている印は古くならない
+const markFresh = v => Math.max(Number(v?.at) || 0, Number(v?.seenAt) || 0);
+// 印と記録の掃除: 古い物（DISMISS_KEEP_MS）を消し、数の上限を超えたら古い物から消す。記録は新しい順
+export function pruneDismissed({ dismissed = {}, log = [], nowMs }) {
+  const kept = Object.entries(dismissed || {}).filter(([, v]) => v && typeof v === 'object' && nowMs - markFresh(v) <= DISMISS_KEEP_MS)
+    .sort(([, a], [, b]) => markFresh(b) - markFresh(a)).slice(0, DISMISSED_MAX);
+  const lg = (Array.isArray(log) ? log : []).filter(e => e && nowMs - (Date.parse(e.at || 0) || 0) <= DISMISS_KEEP_MS)
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, DISMISS_LOG_MAX);
+  return { dismissed: Object.fromEntries(kept), log: lg };
+}
+// ---- 消せなかったカード（通知 API の削除が落ちた送り先）。送った記録から外した後も、消えるまで毎回の sync でやり直す（0.21.0） ----
+// 形: { [card の key]: { [bindingId]: 最初に落ちた時刻 } }。消えた・404/410（もう無い）・同じ key を新しく送れた送り先は外す
+export const UNDELETED_KEEP_MS = 7 * DAY_MS; // これより長く消せない送り先は諦める（結びつけが壊れた等）
+export const UNDELETED_MAX = 500; // 残す key の数の上限（古い物から外す）
+export function pruneUndeleted(undeleted = {}, nowMs) {
+  const rows = Object.entries(undeleted || {}).map(([key, bids]) => [key, Object.fromEntries(Object.entries(bids || {}).filter(([, at]) => nowMs - (Number(at) || 0) <= UNDELETED_KEEP_MS))])
+    .filter(([, bids]) => Object.keys(bids).length)
+    .sort(([, a], [, b]) => Math.max(...Object.values(b)) - Math.max(...Object.values(a))).slice(0, UNDELETED_MAX);
+  return Object.fromEntries(rows);
+}
 // 送り先ごとの版 { bindingId: version }（前の形 recipients: [bindingId] と version は読み替える）
 const recipsOf = s => (Array.isArray(s?.recipients) ? Object.fromEntries(s.recipients.map(b => [b, s.version])) : { ...(s?.recipients || {}) });
 // 片付いたとみなすまでに続けて見えなかった回数（課題は状態ごと・offset で読むので、並びが変わると 1 回取りこぼすことがある）
@@ -378,11 +451,13 @@ export function createRelay({ ctx, notifyFor, decisionsFor = async () => null, h
               grp.entries.push({ issueId: is.id, identifier: ident, interaction: i, href: urlBase && ident ? `${urlBase}/issues/${encodeURIComponent(ident)}` : null });
               continue;
             }
-            if (i.status !== 'pending' || !INTERACTION_KINDS.includes(i.kind)) continue;
+            if (i.status !== 'pending') continue;
+            // 担当の AI に宛てた問いは人の受信箱に出さない（0.22.0 から扱う種類だけ。前からの 2 つの種類の動きは変えない）
+            if (!['request_confirmation', 'ask_user_questions'].includes(i.kind) && i.addresseeAgentId && !i.addresseeUserId) continue;
             let card = interactionToCard(i);
-            // アプリで答えられない形の質問（問いが 5 つ以上など・連問の card は cards.mjs の questionsToCard）と、答えを渡す口の無い会社の質問は、
-            // 捨てずに「Paperclip で答える」お知らせにする（受信箱から取りこぼさない・押す操作なし）
-            if (i.kind === 'ask_user_questions' && (!card || (card.question && !canAnswer))) {
+            // アプリで答えられない形の質問（問いが 5 つ以上など・連問の card は cards.mjs の questionsToCard）と、アプリで扱えない種類の問い
+            // （interactionToCard が null）と、答えを渡す口の無い会社の質問は、捨てずに「Paperclip で答える」お知らせにする（受信箱から取りこぼさない・押す操作なし）
+            if (!card || (card.question && !canAnswer)) {
               const ident = String(is.identifier || '').trim();
               card = questionLinkCard({ ...i, issueId: i.issueId || is.id }, { identifier: ident, href: urlBase && ident ? `${urlBase}/issues/${encodeURIComponent(ident)}` : null });
             }
@@ -424,7 +499,23 @@ export function createRelay({ ctx, notifyFor, decisionsFor = async () => null, h
     // 件カードの読みが落ちても、ほかの 3 種の送りは止めない（その回は件カードを足さず消さない）
     const caseAll = await collectCases(companyId, { items, ok, sure, inReview, pendingApprovals, canMove: !!dc && holders.length > 0 })
       .catch(e => { ok.delete('case'); sure.delete('case'); warn('mobile: case cards could not be collected', { error: String(e?.message || e).slice(0, 200) }); return false; });
-    return { items, ok, sure, caseAll, index, pendingApprovals, decisionsListed };
+    // 子の課題が動いている親の問い・判断・件は出さない（出した card は「見えない」として次の回からの片付けで取り下がる・子が片付けば次の回に出る）。
+    // 件カードを集めた後で外す（先に外すと、同じ親に件カードが代わりに出る）
+    // 承認は課題の id を持たないので、中身に書かれた課題（inApprovalOf・件カードと「あなたの番」と同じ照合）に結ぶ。
+    // 結んだ課題が全部「動いている子を持つ親」の時だけ外す（子の課題が出した承認は、子が持ち主を待っているので外さない・子も動いていない扱い）
+    const open = [...index.byId.values()];
+    const approvalIssues = new Map();
+    for (const it of items) if (it.kind === 'approval') { const text = approvalTextOf([it.approval]); approvalIssues.set(it, open.filter(is => inApprovalOf(text, is)).map(is => String(is.id))); }
+    const waiting = new Set([...approvalIssues.values()].flat());
+    // 担当の止まり（辞めた・一時停止）は、担当の一覧を読めた回だけ見る（読めない回は止まりを見ずに数える）
+    const hasChildren = open.some(c => c && c.parentId != null && CHILD_MOVING_STATUSES.has(c.status) && c.assigneeAgentId);
+    const agents = hasChildren ? await Promise.resolve().then(() => ctx.agents?.list?.({ companyId, limit: 500 })).then(a => (Array.isArray(a) ? a : null), () => null) : null;
+    const moving = parentsWithMovingChildren(open, { nowMs: now(), agents, waiting });
+    if (moving.size) {
+      const keep = items.filter(it => !hiddenForMovingChild(it, moving, now(), it.kind === 'approval' ? approvalIssues.get(it) || [] : undefined));
+      items.splice(0, items.length, ...keep);
+    }
+    return { items, ok, sure, caseAll, index, pendingApprovals, decisionsListed, moving };
   }
 
   // 判断・質問のカードの前提（brief.mjs）。元の課題とそのコメントを読み、課題の更新時刻・問いの文が変わった時か 1 時間たった時だけ読み直す。
@@ -865,6 +956,9 @@ export function createRelay({ ctx, notifyFor, decisionsFor = async () => null, h
       const known = await st.get(companyId, 'known', {});
       const missing = await st.get(companyId, 'missing', {});
       const cleared = await st.get(companyId, 'cleared', {});
+      // 持ち主の答えで取り下げたお知らせ（key → 取り下げた時の版）。同じ版は出さない・版が変われば出して印を外す・片付いたら印を外す
+      const dismissed = await st.get(companyId, 'dismissed', {});
+      const dismissedBefore = JSON.stringify(dismissed);
       const iso = () => new Date(now()).toISOString();
       // この回の日本時間の日付（あなたの番・見張りの止まりの「閉じる」用。午前 0 時をまたいだ回でもカードごとに日付がずれない・0.17.2）
       const syncDay = jstDay(now());
@@ -877,7 +971,7 @@ export function createRelay({ ctx, notifyFor, decisionsFor = async () => null, h
       const activeUsers = new Set(active.map(([, b]) => b.userId));
       // 判断の key の手入れ（承認された依頼の確かめ・入れ替え・外れた人の失効）。失敗しても送る処理は続ける
       const keys = await maintainKeys(companyId, { members, activeUsers, bindings }).catch(e => { warn('mobile: decision keys could not be maintained', { error: String(e?.message || e).slice(0, 200) }); return null; }) ?? await st.get(companyId, 'decisionKeys', {});
-      const { items, ok, sure, caseAll, index, pendingApprovals, decisionsListed } = await collect(companyId, keys, activeUsers);
+      const { items, ok, sure, caseAll, index, pendingApprovals, decisionsListed, moving } = await collect(companyId, keys, activeUsers);
       // 件カードの初回（この版を入れた後、確認待ちを全部読み終えるまで）は push しない
       const casePrimed = !!(await st.get(companyId, 'caseReady', false));
       // 「Paperclip で答える」お知らせ（0.10.3 から）は、入れた時より後に出た質問だけ push する（入れた時に溜まっていた質問を一度に鳴らさない）
@@ -889,7 +983,8 @@ export function createRelay({ ctx, notifyFor, decisionsFor = async () => null, h
       if (!gapsSince) { gapsSince = now(); await st.set(companyId, 'gapsSince', gapsSince); }
       // 「あなたの番」: 結びついた人が担当の課題（見直し待ち・未着手・止まり）を、題の頭か出どころの種類ごとに 1 枚にする。
       // 判断のカード・承認がある課題（承認は件カードと同じ照合）と話の課題は除く。課題の一覧と承認が読めた回だけ作る（読めない回は足さず消さない）。
-      // 種類は 1 人に MINE_KINDS_MAX まで（超えた分は「そのほか」）
+      // 種類は 1 人に MINE_KINDS_MAX まで（超えた分は「そのほか」）。
+      // 子の課題が動いている親（collect の moving）も除く（親の問いを隠した代わりに「あなたの番」が出ないように）
       if (ok.has('interaction') && ok.has('approval') && index) {
         const busy = new Set(items.flatMap(it => [it.issueId, ...(it.issueIds || [])]).filter(Boolean));
         const approvalText = approvalTextOf(pendingApprovals);
@@ -897,7 +992,7 @@ export function createRelay({ ctx, notifyFor, decisionsFor = async () => null, h
         const byUser = new Map();
         for (const is of index.byId.values()) {
           const u = is.assigneeUserId;
-          if (!u || !activeUsers.has(u) || !MINE_STATUSES.includes(is.status) || is.conversationAgentId || busy.has(is.id) || inApprovalOf(approvalText, is)) continue;
+          if (!u || !activeUsers.has(u) || !MINE_STATUSES.includes(is.status) || is.conversationAgentId || busy.has(is.id) || moving?.has(String(is.id)) || inApprovalOf(approvalText, is)) continue;
           (byUser.get(u) || byUser.set(u, []).get(u)).push({ is, label: mineGroupOf(is) });
         }
         const groups = new Map();
@@ -1078,10 +1173,23 @@ export function createRelay({ ctx, notifyFor, decisionsFor = async () => null, h
       const fixes = fixPlan({ unreachable: judged.unreachable, userOf: it => recipientsOf(it).map(bid => bindings[bid]?.userId).filter(Boolean), hrefOf: u => (fixUrlBase && u.identifier ? `${fixUrlBase}/issues/${encodeURIComponent(u.identifier)}` : null) });
       if (fixes) { for (const it of fixes) shown.push({ ...it, only: active.filter(([, b]) => b.userId === it.user).map(([bid]) => bid) }); ok.add('fix'); }
       const stats = { put: 0, pushed: 0, deleted: 0 };
+      // 前の回までに消せなかったカードを、新しく送る前に消し直す（送った記録から外れているので、ここでしか消えない）
+      const undeleted = await st.get(companyId, 'undeleted', {});
+      const undeletedBefore = JSON.stringify(undeleted);
+      stats.deleted += await retryUndeleted(notify, undeleted);
       const current = new Set();
       for (const it of shown) {
         const key = cardKeyOf(it.kind, companyId, it.id); current.add(key); delete missing[key];
         const base = cardVersion(it.card);
+        if (dismissed[key]) {
+          if (dismissed[key].version === base) { // 取り下げた版のまま: 出さない（送った記録は取り下げの時に外した）
+            known[key] = known[key] || iso();
+            // 今も出ようとしている印は掃除で消さない（1 日に 1 回だけ「最後に見た」を書く・毎分は書かない）
+            if (now() - (Number(dismissed[key].seenAt) || 0) >= DAY_MS) dismissed[key] = { ...dismissed[key], seenAt: now() };
+            continue;
+          }
+          delete dismissed[key]; // 中身が変わった: また出す
+        }
         const prev = sent[key];
         const bases = { ...(prev?.bases || {}) };
         // 前の形の記録（bases なし）から移る最初の回: 送っていた版はそのまま元の版だった
@@ -1107,6 +1215,7 @@ export function createRelay({ ctx, notifyFor, decisionsFor = async () => null, h
           try {
             await notify.putCard({ bindingId: bid, cardId: key, version, push, card });
             nextR[bid] = version; stats.put++; if (push) stats.pushed++;
+            if (undeleted[key]?.[bid]) { delete undeleted[key][bid]; if (!Object.keys(undeleted[key]).length) delete undeleted[key]; } // 新しく送れた: 古いカードは上書きされた（消し直すと新しい方を消す）
           } catch (e) {
             putFailed.add(key);
             if (e?.status === 404 || e?.status === 410) { bindings[bid].status = 'revoked'; bindings[bid].updatedAt = iso(); }
@@ -1116,7 +1225,7 @@ export function createRelay({ ctx, notifyFor, decisionsFor = async () => null, h
         }
         for (const bid of Object.keys(prevR)) {
           if (want.includes(bid)) continue;
-          await notify.deleteCard({ bindingId: bid, cardId: key }).then(() => stats.deleted++, e => warn('mobile: card could not be deleted', { status: e?.status ?? null }));
+          if (await deleteOne(notify, bid, key)) stats.deleted++; else noteUndeleted(undeleted, key, [bid]);
         }
         const shown = decorate(it.card).actions || [];
         const actions = shown.map(a => a.id);
@@ -1138,11 +1247,12 @@ export function createRelay({ ctx, notifyFor, decisionsFor = async () => null, h
         const miss = (missing[key] || 0) + 1;
         if (miss < MISSES_TO_RESOLVE && !sure.has(kind) && companyOfCardKey(key) === companyId) { missing[key] = miss; continue; }
         if (sent[key]) {
-          stats.deleted += await removeCard(notify, key, sent[key]);
+          const r = await removeCard(notify, key, sent[key]);
+          stats.deleted += r.deleted; noteUndeleted(undeleted, key, r.failed);
           cleared[key] = { at: now(), reason: sure.has(kind) && kind !== 'oq' ? 'key-required' : 'already-resolved' };
           delete sent[key];
         }
-        delete known[key]; delete missing[key];
+        delete known[key]; delete missing[key]; delete dismissed[key];
       }
       for (const [k, v] of Object.entries(cleared)) if (now() - v.at > USED_KEEP_MS) delete cleared[k];
       // 送れた人を「鳴らし終えた」にする。送りが落ちた人は、次の回に同じ版で送り直して鳴らす（作り直さない・同じ日に 2 枚にしない: id は日と人で決まる）。
@@ -1162,6 +1272,10 @@ export function createRelay({ ctx, notifyFor, decisionsFor = async () => null, h
       await st.set(companyId, 'known', known);
       await st.set(companyId, 'missing', missing);
       await st.set(companyId, 'cleared', cleared);
+      const dismissedNow = pruneDismissed({ dismissed, nowMs: now() }).dismissed;
+      if (JSON.stringify(dismissedNow) !== dismissedBefore) await st.set(companyId, 'dismissed', dismissedNow);
+      const undeletedNow = pruneUndeleted(undeleted, now());
+      if (JSON.stringify(undeletedNow) !== undeletedBefore) await st.set(companyId, 'undeleted', undeletedNow);
       // card がある間は、最後の card が片付いた後にも 1 回は押された操作を取りに行く印を立てる
       if (Object.values(sent).some(x => x.actions.length) && !(await st.get(companyId, 'drain', false))) await st.set(companyId, 'drain', true);
       if (ok.has('stopped')) {
@@ -1182,10 +1296,77 @@ export function createRelay({ ctx, notifyFor, decisionsFor = async () => null, h
     });
   }
 
+  // 1 枚を消す。消えた・もう無い（404/410）は true。落ちた時は false（呼び手が「消せなかったカード」に残し、次の回にやり直す）
+  const deleteOne = (notify, bid, key) => notify.deleteCard({ bindingId: bid, cardId: key }).then(() => true, e => {
+    if (e?.status === 404 || e?.status === 410) return true;
+    warn('mobile: card could not be deleted', { status: e?.status ?? null });
+    return false;
+  });
+  const noteUndeleted = (undeleted, key, bids) => { if (bids.length) undeleted[key] = { ...(undeleted[key] || {}), ...Object.fromEntries(bids.map(b => [b, undeleted[key]?.[b] || now()])) }; };
+  // 送った記録の送り先全部から消す。戻り値 { deleted: 消せた数, failed: [消せなかった bindingId] }
   async function removeCard(notify, key, s) {
+    let deleted = 0; const failed = [];
+    for (const bid of Object.keys(recipsOf(s))) { if (await deleteOne(notify, bid, key)) deleted++; else failed.push(bid); }
+    return { deleted, failed };
+  }
+  // 消せなかったカードを消し直す（undeleted を書き換える）。戻り値: 消せた数
+  async function retryUndeleted(notify, undeleted) {
     let n = 0;
-    for (const bid of Object.keys(recipsOf(s))) await notify.deleteCard({ bindingId: bid, cardId: key }).then(() => n++, e => warn('mobile: card could not be deleted', { status: e?.status ?? null }));
+    for (const [key, bids] of Object.entries(undeleted)) {
+      for (const bid of Object.keys(bids || {})) if (await deleteOne(notify, bid, key)) { delete bids[bid]; n++; }
+      if (!Object.keys(bids || {}).length) delete undeleted[key];
+    }
     return n;
+  }
+
+  // 持ち主の答えで、押せないお知らせを取り下げる（0.21.0）。持ち主 = 会社の有効な member で役割が owner の人（本体の actor の userId）。
+  // 消してよいのは送った記録で押す口（actions）が空で、種類が DISMISSABLE_KINDS の物だけ。取り下げた時の版を印に残し、同じ版は二度と出さない
+  // 戻り値: { ok: true, key, version } か { ok: false, reason: owner-only | bad-key | not-found | not-dismissable | not-configured }
+  async function dismiss(companyId, { userId = null, key = null, reportKey = null, reason = '' } = {}) {
+    if (typeof userId !== 'string' || !userId) return { ok: false, reason: 'owner-only' };
+    const role = (await activeMembers(companyId)).get(userId);
+    if (role !== 'owner') return { ok: false, reason: 'owner-only' };
+    const cardKey = dismissKeyOf(companyId, { key, reportKey });
+    if (!cardKey) return { ok: false, reason: 'bad-key' };
+    return serial(companyId, async () => {
+      const sent = await st.get(companyId, 'sent', {});
+      const s = sent[cardKey];
+      if (!s) {
+        const mark = (await st.get(companyId, 'dismissed', {}))[cardKey];
+        return mark ? redismiss(companyId, cardKey, mark) : { ok: false, reason: 'not-found' };
+      }
+      const kind = kindOfCardKey(cardKey);
+      if (!DISMISSABLE_KINDS.includes(kind) || !Array.isArray(s.actions) || s.actions.length) return { ok: false, reason: 'not-dismissable' };
+      const notify = await notifyFor(companyId);
+      if (!notify) return { ok: false, reason: 'not-configured' };
+      const undeleted = await st.get(companyId, 'undeleted', {});
+      const { failed } = await removeCard(notify, cardKey, s);
+      // 消せなかった送り先は「消せなかったカード」に残し、毎回の sync で消し直す。印は書く（次の sync で出し直さない）が、答えは失敗にする（持ち主に「閉じた」と言わせない）
+      noteUndeleted(undeleted, cardKey, failed);
+      delete sent[cardKey];
+      const at = now();
+      const p = pruneDismissed({
+        dismissed: { ...(await st.get(companyId, 'dismissed', {})), [cardKey]: { version: s.version, at } },
+        log: [{ at: new Date(at).toISOString(), key: cardKey, kind, version: s.version, userId, reason: String(reason || '').replace(/\s+/g, ' ').trim().slice(0, DISMISS_REASON_MAX), ...(failed.length ? { pending: failed.length } : {}) }, ...(await st.get(companyId, 'dismissLog', []))],
+        nowMs: at,
+      });
+      await st.set(companyId, 'sent', sent);
+      await st.set(companyId, 'dismissed', p.dismissed);
+      await st.set(companyId, 'dismissLog', p.log);
+      if (failed.length) await st.set(companyId, 'undeleted', pruneUndeleted(undeleted, at));
+      return failed.length ? { ok: false, reason: 'notify-failed', key: cardKey, version: s.version, pending: failed.length } : { ok: true, key: cardKey, version: s.version };
+    });
+  }
+  // 取り下げ済みの key をもう一度呼んだ時: 消せなかった送り先が残っていれば今消し直す。残りが無ければ取り下げ済みとして ok
+  async function redismiss(companyId, cardKey, mark) {
+    const undeleted = await st.get(companyId, 'undeleted', {});
+    if (!undeleted[cardKey]) return { ok: true, key: cardKey, version: mark.version, already: true };
+    const notify = await notifyFor(companyId);
+    if (!notify) return { ok: false, reason: 'not-configured' };
+    await retryUndeleted(notify, { [cardKey]: undeleted[cardKey] }).then(() => { if (!Object.keys(undeleted[cardKey]).length) delete undeleted[cardKey]; });
+    await st.set(companyId, 'undeleted', undeleted);
+    const pending = Object.keys(undeleted[cardKey] || {}).length;
+    return pending ? { ok: false, reason: 'notify-failed', key: cardKey, version: mark.version, pending } : { ok: true, key: cardKey, version: mark.version, already: true };
   }
 
   // 押す操作のある card だけを数える（お知らせしか無い間は取りに行かない）
@@ -1444,7 +1625,7 @@ export function createRelay({ ctx, notifyFor, decisionsFor = async () => null, h
       oqAnswer = built.answer;
     }
     // 質問: 本体の口が無い・自由に書く選択肢の文が空なら、使った印を付ける前に断る（印の後だと、やり直しが二重押しで断られる・PR #108 のレビュー）
-    let multiAnswers = null;
+    let multiAnswers = null, checkboxAnswer = null;
     if (s.question) {
       if (!(await decisionsFor(companyId).catch(() => null))) return { ok: false, reason: 'unavailable', retry: true };
       // 連問（問いが 2 つ以上・複数を選ぶ形）: 全部の問いの答えを、使った印を付ける前に組んで確かめる
@@ -1452,6 +1633,10 @@ export function createRelay({ ctx, notifyFor, decisionsFor = async () => null, h
         const built = questionsAnswerOf(s.question, a.values?.inputs);
         if (!built.ok) return built;
         multiAnswers = built.answers;
+        if (s.question.checkbox) {
+          checkboxAnswer = checkboxAnswerOf(s.question, multiAnswers);
+          if (!checkboxAnswer.ok) return checkboxAnswer;
+        }
       }
       const other = typeof a.values?.inputs?.[QUESTION_OTHER] === 'string' ? a.values.inputs[QUESTION_OTHER].trim() : '';
       if (a.actionId === s.question.free && !other) return { ok: false, reason: 'note-required' };
@@ -1481,6 +1666,11 @@ export function createRelay({ ctx, notifyFor, decisionsFor = async () => null, h
       }
       if (s.kind === 'interaction' && s.question?.multi) {
         if (a.actionId !== QUESTIONS_ACTION || !multiAnswers) return { ok: false, reason: 'unknown-action' };
+        if (checkboxAnswer) {
+          const dc = await decisionsFor(companyId);
+          const r = checkboxAnswer.action === 'accept' ? await dc.acceptSelected(s.issueId, s.id, checkboxAnswer.selectedOptionIds, key) : await dc.rejectInteraction(s.issueId, s.id, { reason: checkboxAnswer.reason }, key);
+          return { ok: true, applied: r?.status !== 'expired' }; // 確かめる相手の文書が古い時、本体は 200 で expired を返す
+        }
         await (await decisionsFor(companyId)).respondAnswers(s.issueId, s.id, multiAnswers, key);
         return { ok: true, applied: true };
       }
@@ -1591,7 +1781,8 @@ export function createRelay({ ctx, notifyFor, decisionsFor = async () => null, h
           const sent = await st.get(companyId, 'sent', {});
           const s = sent[a.cardId];
           if (s) {
-            await removeCard(notify, a.cardId, s); delete sent[a.cardId]; await st.set(companyId, 'sent', sent);
+            const { failed } = await removeCard(notify, a.cardId, s); delete sent[a.cardId]; await st.set(companyId, 'sent', sent);
+            if (failed.length) { const undeleted = await st.get(companyId, 'undeleted', {}); noteUndeleted(undeleted, a.cardId, failed); await st.set(companyId, 'undeleted', pruneUndeleted(undeleted, now())); }
             const cleared = await st.get(companyId, 'cleared', {});
             cleared[a.cardId] = { at: now(), reason: 'already-resolved' };
             await st.set(companyId, 'cleared', cleared);
@@ -1915,5 +2106,5 @@ export function createRelay({ ctx, notifyFor, decisionsFor = async () => null, h
     has: async (companyId, userId) => !!validKey(await st.get(companyId, 'decisionKeys', {}), userId),
   };
 
-  return { syncCompany, pollActions, applyAction, hasOpenCards, onReportComment, judgeStatus, setWatch, outside: outsideApi, bindings: bindingsApi, decisionKeys: decisionKeysApi };
+  return { syncCompany, pollActions, applyAction, hasOpenCards, onReportComment, judgeStatus, setWatch, dismiss, outside: outsideApi, bindings: bindingsApi, decisionKeys: decisionKeysApi };
 }

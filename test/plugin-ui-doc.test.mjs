@@ -88,23 +88,16 @@ t('中核のタブの名前は使わせない', () => {
   assert.deepEqual(parseDoc({ tab: { label: '在庫' }, screens: [] }, 'k').doc.tab, { label: '在庫' });
 });
 
-// タブの決め方（2-6・2-8）: タブは 5 つのまま・ボードの位置に出す
-import { slotOf, tabsFor } from '../apps/mobile/src/plugin-ui/tabs.ts';
+// 入口の決め方（2-6・2-8 を予定とタスクの仕様 2 の 48 で改めた形）: 下のタブは 5 つで固定・plugin の画面は会社のタブの中の行
+import { pluginRowsOf, tabsFor } from '../apps/mobile/src/plugin-ui/tabs.ts';
 const D = (pluginKey, label) => ({ pluginKey, tab: label ? { label } : null, screens: [{ id: 's', title: 't', components: [] }] });
-t('plugin の画面が無ければタブは今のまま', () => {
-  assert.deepEqual(tabsFor(slotOf([])).map(x => x.id), ['inbox', 'secretary', 'board', 'daily', 'company']);
-  assert.deepEqual(slotOf([D('a', null)]), { kind: 'none' }); // タブの無い文書はタブにしない
+t('下のタブは 受信箱・秘書・予定とタスク・号・会社 で固定（plugin の画面があっても変えない）', () => {
+  assert.deepEqual(tabsFor().map(x => x.id), ['inbox', 'secretary', 'tasks', 'daily', 'company']);
 });
-t('plugin の画面があればボードの位置を「その他」にし、ボードと画面を並べる', () => {
-  const s = slotOf([D('sample.screen', '備品')]);
-  assert.deepEqual(s, { kind: 'more', items: [{ kind: 'core', id: 'board', label: 'ボード' }, { kind: 'plugin', pluginKey: 'sample.screen', label: '備品' }] });
-  assert.deepEqual(tabsFor(s).map(x => x.label).length, 5);
-  assert.equal(tabsFor(s)[2].label, 'その他');
-});
-t('ボードが plugin に移った後、画面が 1 つならそのタブ・2 つ以上なら「その他」', () => {
-  assert.deepEqual(slotOf([D('aioffice.board', 'ボード')]), { kind: 'single', pluginKey: 'aioffice.board', label: 'ボード' });
-  assert.equal(tabsFor(slotOf([D('aioffice.board', 'ボード')]))[2].id, 'plugin');
-  assert.equal(slotOf([D('aioffice.board', 'ボード'), D('x', '在庫')]).kind, 'more');
+t('plugin の画面は会社のタブの行にする。タブの無い文書・予定とタスクは行にしない', () => {
+  assert.deepEqual(pluginRowsOf([]), []);
+  assert.deepEqual(pluginRowsOf([D('a', null)]), []);
+  assert.deepEqual(pluginRowsOf([D('sample.screen', '備品'), D('aioffice.tasks', '予定'), D('x', '在庫')]), [{ pluginKey: 'sample.screen', label: '備品' }, { pluginKey: 'x', label: '在庫' }]);
 });
 
 // 独立レビュー（PR #249）の差し戻し: 形の崩れた部品で落とさない・送ってよい操作・中核の名前・道と画面の形
@@ -147,12 +140,8 @@ t('中核の名前: 同じ名前と 2 文字以上の名前を含む名前は断
   assert.equal(reservedTab('その他の物'), true);
 });
 t('今の道が画面の形に合わない時を見分ける（空の画面に取り残さない）', () => {
-  const one = [D('sample.screen', '備品')]; // ボード + 備品 = その他
-  assert.equal(fitsSlot([{ name: 'more' }], one), true);
-  assert.equal(fitsSlot([{ name: 'more' }], []), false);
-  assert.equal(fitsSlot([{ name: 'more' }, { name: 'pscreen', pluginKey: 'sample.screen' }], one), true);
-  assert.equal(fitsSlot([{ name: 'more' }, { name: 'pscreen', pluginKey: 'gone' }], one), false);
-  assert.equal(fitsSlot([{ name: 'plugin' }], [D('aioffice.board', 'ボード')]), true);
-  assert.equal(fitsSlot([{ name: 'plugin' }], one), false);
+  const one = [D('sample.screen', '備品')];
+  assert.equal(fitsSlot([{ name: 'company' }, { name: 'pscreen', pluginKey: 'sample.screen' }], one), true);
+  assert.equal(fitsSlot([{ name: 'company' }, { name: 'pscreen', pluginKey: 'gone' }], one), false);
   assert.equal(fitsSlot([{ name: 'inbox' }, { name: 'card' }], []), true);
 });

@@ -6,12 +6,15 @@ import { deptRows, type DeptRow } from '../chat/logic';
 import { countLine, hasNew } from '../rules/logic';
 import { useColors, type Colors } from '../theme';
 import { Avatar, Chip, Sec, T } from '../ui';
+import { COMPANY_BOARD_LABEL } from '../chat/labels';
 
 // 頭文字の丸の色（mock: 緑・紫・青・赤の順）
 const avColor = (c: Colors, i: number) => [c.ok, c.sns, c.accent, c.urgent][i % 4];
 
-export function Company({ client, bindingId, onDept, onRules, onToast }: {
+export function Company({ client, bindingId, onDept, onRules, onBoard, plugins = [], onPlugin, onToast }: {
   client: NotifyClient; bindingId: string; onDept: (row: DeptRow, color: number) => void; onRules: () => void; onToast: (m: string) => void;
+  onBoard: () => void; // 会社のタスクボード（今までの下のタブの「ボード」と同じ画面・mock docs/mocks/tasks-app.html の ②）
+  plugins?: { pluginKey: string; label: string }[]; onPlugin?: (row: { pluginKey: string; label: string }) => void; // 会社の plugin の画面
 }) {
   const c = useColors();
   const [ov, setOv] = useState<Overview | null>(null);
@@ -36,6 +39,7 @@ export function Company({ client, bindingId, onDept, onRules, onToast }: {
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={async () => { setRefreshing(true); await load(); setRefreshing(false); }} />}>
       {/* 会社の運用（mock: 「🏢 会社」→「業務ルール」。たまに直す決まりなので会社の中に置く・2026-11-27 決定） */}
       <T weight="bold" style={{ fontSize: 11.5, color: c.sub, letterSpacing: 0.7 }}>会社の運用</T>
+      <Row icon="🗂️" title={COMPANY_BOARD_LABEL} note="AI の担当が進めている仕事。今までの「ボード」と同じ画面" a11y="会社のタスクボードを開く" onPress={onBoard} />
       <Pressable onPress={onRules} accessibilityRole="button" accessibilityLabel="業務ルールを開く"
         style={({ pressed }) => ({ backgroundColor: c.card, borderWidth: 1, borderColor: c.line, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 10, flexDirection: 'row', gap: 10, alignItems: 'center', opacity: pressed ? 0.7 : 1 })}>
         <T style={{ fontSize: 18 }}>📏</T>
@@ -49,6 +53,7 @@ export function Company({ client, bindingId, onDept, onRules, onToast }: {
         </View>
         <T style={{ color: c.sub }}>›</T>
       </Pressable>
+      {plugins.map(p => <Row key={p.pluginKey} icon="🧩" title={p.label} a11y={`${p.label}を開く`} onPress={() => onPlugin?.(p)} />)}
       <T weight="bold" style={{ fontSize: 11.5, color: c.sub, letterSpacing: 0.7, marginTop: 4 }}>部署</T>
       {ov?.whole.summary ? <Sec><T weight="bold">全体</T><T style={{ fontSize: 13 }}>{ov.whole.summary}</T></Sec> : null}
       {rows.map((r, i) => (
@@ -94,5 +99,21 @@ export function Dept({ row, color, onTalk }: { row: DeptRow; color: number; onTa
       ))}
       {!row.agents.length ? <T style={{ textAlign: 'center', color: c.sub, paddingVertical: 16 }}>この部署の担当はまだ届いていません</T> : null}
     </ScrollView>
+  );
+}
+
+// 会社の運用の 1 行（左に印・題・2 行目に説明・右に ›。業務ルールの行と同じ形）
+function Row({ icon, title, note, a11y, onPress }: { icon: string; title: string; note?: string; a11y: string; onPress: () => void }) {
+  const c = useColors();
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={a11y}
+      style={({ pressed }) => ({ backgroundColor: c.card, borderWidth: 1, borderColor: c.line, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 10, flexDirection: 'row', gap: 10, alignItems: 'center', opacity: pressed ? 0.7 : 1 })}>
+      <T style={{ fontSize: 18 }}>{icon}</T>
+      <View style={{ flex: 1 }}>
+        <T weight="bold">{title}</T>
+        {note ? <T style={{ fontSize: 12, color: c.sub }}>{note}</T> : null}
+      </View>
+      <T style={{ color: c.sub }}>›</T>
+    </Pressable>
   );
 }

@@ -1,0 +1,9 @@
+{
+  "name": "@aioffice/plugin-watch",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Office checks for due dates, missing proof and completed work",
+  "paperclipPlugin": { "manifest": "./dist/manifest.js", "worker": "./dist/worker.js" }
+}

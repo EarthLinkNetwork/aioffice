@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.3.0（2026-12-23）
+
+AI オフィス 0.3.0 では、仕事を任せた後の期限と、送った証拠が課題に残っているかを確認するためのプラグインを公開しました。
+
+- **見張り（watch）** は期限のある仕事、送信の証拠が見当たらない完了報告、外部で解決した問い合わせを確認します。書き込みを有効にすると担当への差し戻しや課題の完了も行います。まずは [読み取りだけの設定](https://github.com/EarthLinkNetwork/aioffice/blob/v0.3.0/plugins/watch/README.md) で確認してください。会社ごとの権限と接続先、定期実行の設定が必要です。
+- **AI カンパニーの管理画面（ai-company）** から、所属する会社のオフィスや導入済みのタスクボードへ移動できます。一部のメニューは今後の拡張用です。
+- **予定とタスク（tasks）** はプロジェクト別の仕事をリスト、カンバン、カレンダーで表示します。設定した時刻に秘書へ知らせることもできます。
+- **スマホ連携（mobile）** では、複数の選択肢にチェックを入れて答える確認に対応しました。スマホアプリはテスト段階です。
+
+これらは追加で導入するプラグインです。標準の Docker イメージには同梱していません。標準版では日英の期限案内と処理の既定値をそろえ、図書室のバージョン表記を修正しました。
+
+### English
+
+AI Office 0.3.0 adds three optional plugins. Watch checks deadlines, flags completed work that lacks proof of sending, and follows up on tasks resolved elsewhere. Start in preview mode before enabling changes. The AI Company console links to the office and installed boards for companies you belong to. Plans and tasks offers list, Kanban and calendar views with scheduled reminders. The optional mobile integration now accepts multiple selections. The mobile app remains in testing.
+
+| plugin | 前の版 | この版 |
+| --- | --- | --- |
+| ai-company | （新規） | 0.1.1 |
+| library | 0.1.0 | 0.2.1 |
+| mobile | 0.18.1 | 0.22.1 |
+| notify | 0.4.1 | 0.4.2 |
+| office | 0.1.0 | 0.1.1 |
+| tasks | （新規） | 0.3.2 |
+| watch | （新規） | 0.1.0 |
+
 ## 0.2.0（2026-12-16）
 
 AI オフィス 0.2.0 は、受信箱で「答えられない・消せないカード」を出さないことと、秘書が自分で直せる物は聞かずに直すことを中心にした版です。

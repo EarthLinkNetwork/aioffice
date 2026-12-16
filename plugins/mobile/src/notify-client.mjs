@@ -36,6 +36,13 @@ export const NOTIFY_API = {
   putIssues: bindingId => ['PUT', `/api/v1/plugin/bindings/${enc(bindingId)}/issues`],
   listIssueMoves: () => ['GET', '/api/v1/plugin/issue-moves?status=pending'],
   reportIssueMove: moveId => ['POST', `/api/v1/plugin/issue-moves/${enc(moveId)}/result`],
+  // 結びつけ（人）ごとの画面の文書（通知 API の ADR-0013 Amendment 1・予定とタスクの写し tasks-bridge.mjs）: 画面の文書・読むだけの文書・取り去る
+  putBindingScreen: (bindingId, pluginKey) => ['PUT', `/api/v1/plugin/bindings/${enc(bindingId)}/screens/${enc(pluginKey)}`],
+  deleteBindingScreen: (bindingId, pluginKey) => ['DELETE', `/api/v1/plugin/bindings/${enc(bindingId)}/screens/${enc(pluginKey)}`],
+  putBindingScreenDoc: (bindingId, pluginKey, docId) => ['PUT', `/api/v1/plugin/bindings/${enc(bindingId)}/screens/${enc(pluginKey)}/docs/${enc(docId)}`],
+  deleteBindingScreenDoc: (bindingId, pluginKey, docId) => ['DELETE', `/api/v1/plugin/bindings/${enc(bindingId)}/screens/${enc(pluginKey)}/docs/${enc(docId)}`],
+  // 画面の操作（kind=screen）。kind を付けないと通知 API は card の操作だけを返す
+  pendingScreenActions: () => ['GET', '/api/v1/plugin/actions?status=pending&kind=screen'],
 };
 
 export class NotifyError extends Error {
@@ -89,5 +96,11 @@ export function createNotifyClient({ baseUrl, getKey, fetch = globalThis.fetch, 
     putIssues: (bindingId, { issues }) => call('putIssues', [bindingId], { issues }),
     listIssueMoves: async () => { const r = await call('listIssueMoves', []); return Array.isArray(r?.moves) ? r.moves : []; },
     reportIssueMove: (moveId, { ok, reason }) => call('reportIssueMove', [moveId], { ok: !!ok, ...(reason ? { reason: String(reason).slice(0, 200) } : {}) }),
+    // 結びつけごとの画面の文書（本文は { body }）。同じ中身は通知 API の側でも書かない
+    putBindingScreen: (bindingId, pluginKey, body) => call('putBindingScreen', [bindingId, pluginKey], { body }),
+    deleteBindingScreen: (bindingId, pluginKey) => call('deleteBindingScreen', [bindingId, pluginKey]),
+    putBindingScreenDoc: (bindingId, pluginKey, docId, body) => call('putBindingScreenDoc', [bindingId, pluginKey, docId], { body }),
+    deleteBindingScreenDoc: (bindingId, pluginKey, docId) => call('deleteBindingScreenDoc', [bindingId, pluginKey, docId]),
+    pendingScreenActions: async () => { const r = await call('pendingScreenActions', []); return Array.isArray(r?.actions) ? r.actions : []; },
   };
 }

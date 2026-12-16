@@ -1,3 +1,4 @@
+import { links } from '../../defaults.mjs';
 // オフィスの画面の部品: ボタン（Button）とリンク（Link）と見た目（OFFICE_CSS）。オフィスの a と button は全部ここを通す
 // （範囲: docs/review/2026-11-18-office-ai-panel-ux-scope.md の G2・G3・F6。test/office-lint.test.mjs が生の a・button を断る）
 // - ボタン: hover・押した時・キーボードの focus の見た目を持つ。onClick が Promise を返したら、押した直後から終わるまで
@@ -102,7 +103,7 @@ export function Button({ kind = 'secondary', small = false, onClick, disabled = 
 }
 
 // 中のリンク: / から始まり、ブラウザが同じ origin に解く path だけ（//x・/\x のように別の host に解く物は断る・独立レビュー r2 の 3）
-export function sameOriginPath(raw, origin = globalThis.location?.origin || 'http://localhost') {
+export function sameOriginPath(raw, origin = globalThis.location?.origin || links.localOrigin) {
   const s = String(raw ?? '');
   if (!s.startsWith('/') || /[\u0000-\u001f\u007f]/.test(s)) return null;
   try { return new URL(s, origin).origin === origin ? s : null; } catch { return null; }

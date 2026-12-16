@@ -1,3 +1,4 @@
+import { links } from '../../defaults.mjs';
 // 受信箱の「メールで届ける」の欄（docs/review/2026-11-19-mail-notify-scope.md の M1〜M10・r2・r3）。Slack の欄（slack.mjs）と同じ並び。
 // - アドレスとアプリ パスワードは type=password・autocomplete=off。送り先は起動係の口だけ。保存の後は入力を空にし、伏せたアドレスと保存した日時だけを出す（M3）
 // - 種類と形の選びは ON の前は画面の中だけで持ち、見本の口に渡す。「この形で ON にする」は見本の hash を起動係の確認の口へ送る（M1）
@@ -5,7 +6,7 @@
 import { createElement as h, useEffect, useState } from 'react';
 import { Button, Link, Status } from './controls.mjs';
 
-const GOOGLE_DOCS = 'https://support.google.com/accounts/answer/185833';
+const GOOGLE_DOCS = links.mailHelp;
 const S = {
   box: { border: '1px solid var(--aio-line, rgba(0,0,0,.12))', borderRadius: 10, padding: 12, margin: '14px 0' },
   input: { width: '100%', boxSizing: 'border-box', padding: '7px 10px', borderRadius: 8, border: '1px solid var(--aio-line, rgba(0,0,0,.25))', font: 'inherit', background: 'transparent', color: 'inherit', marginTop: 4 },

@@ -200,7 +200,7 @@ test('あなたの番のお知らせに day を付けると閉じられる形に
   assert.equal(M.mineCard({ id: 'm', label: '要対応', rows }).day, null);
 });
 
-// ---- 押す口の無いお知らせは必ず閉じられる（0.18.1・持ち主 2026-12-15「消せないチケットを出すのはやめて」） ----
+// ---- 押す口の無いお知らせは必ず閉じられる（0.18.2・持ち主 2026-12-15「消せないチケットを出すのはやめて」） ----
 test('報告と「直してほしい」のカードに閉じる口の日付が付く（作られた日・今日にしない）・送る直前の守りが日付の無いお知らせに付ける', async () => {
   const { reportCard, fixCard, ensureClosable, closeDayOf } = await import('../plugins/mobile/src/cards.mjs');
   assert.equal(reportCard({ commentId: 'c1', createdAt: '2026-12-14T16:00:00Z', came: 'a', did: 'b', result: 'c', state: 'd' }).day, '2026-12-15');
@@ -210,3 +210,13 @@ test('報告と「直してほしい」のカードに閉じる口の日付が�
   assert.equal(ensureClosable({ kind: 'notice', actions: [], day: '2026-12-02' }).day, '2026-12-02', '付いている日付は変えない');
   assert.equal(ensureClosable({ kind: 'approval', actions: [{ id: 'a' }] }).day, undefined, '押す口のあるカードには付けない');
 });
+
+test('承認の題: title が無ければ subject、それも無ければ要約の 1 行目。型の名前は題にしない', () => {
+  const base = { id: 'a1', type: 'request_board_approval', status: 'pending', createdAt: '2026-12-10T00:00:00Z' };
+  assert.equal(M.approvalToCard({ ...base, payload: { title: 'T', subject: 'S', summary: 'x' } }).title, 'T');
+  assert.equal(M.approvalToCard({ ...base, payload: { subject: '秘書の見回り（夕 12/10）', summary: 'x' } }).title, '秘書の見回り（夕 12/10）');
+  assert.equal(M.approvalToCard({ ...base, payload: { summary: '\nSlack の投稿を承認してください。\n承認後に 1 件投稿します。' } }).title, 'Slack の投稿を承認してください。');
+  const t = M.approvalToCard({ ...base, payload: {} }).title;
+  assert.notEqual(t, 'request_board_approval'); assert.equal(t, 'Approval request');
+});
+

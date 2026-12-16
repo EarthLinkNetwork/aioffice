@@ -1,0 +1,12 @@
+{
+  "name": "@aioffice/plugin-tasks",
+  "version": "0.3.2",
+  "type": "module",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "AI Office: plans and tasks for people. Projects, tasks with children, events, a list, a Kanban board and a calendar, shared per project, and usable by talking to the secretary.",
+  "paperclipPlugin": {
+    "manifest": "./dist/manifest.js",
+    "worker": "./dist/worker.js"
+  }
+}
