@@ -50,13 +50,15 @@ jobs:
       - name: build・許諾・英日の e2e・作り直し・網なし
         # exec: 取り消しの SIGINT・SIGTERM を runner は step の shell にだけ送るので、script をその shell と入れ替える
         run: exec bash test/e2e/ci-isolated.sh ${{ matrix.arch }}
+      # 落ちた時だけ・1 日だけ上げる（2026-11 の org の artifact の保存の枠の上限の再発防止。通った run では上げない）
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: failure()
         continue-on-error: true # 画面は確かめの補助。Actions の保存の枠が尽きても段の結果を変えない
         with:
           name: wizard-shots-${{ matrix.arch }}
           path: shots/
           if-no-files-found: ignore
+          retention-days: 1
       # 試験を通した image そのものを出す。出した版は書き換えない（同じ版の 2 回目の push は止める・保証 2）
       # digest は matrix の job の出力にしない（もう一方の arch の空の値で上書きされうる）。次の publish の job が ghcr から読む
       - name: 試験を通した image を push する
