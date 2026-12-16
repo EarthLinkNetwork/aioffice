@@ -15,7 +15,7 @@
 // - 契約はシナリオごとに別の秘密（CLAUDE_CODE_OAUTH_TOKEN の secret_ref）にする。起動係は secret_ref の id で同じ契約をまとめる
 // - ChatGPT の使用率（quota-windows）は差し替え口で流す。Claude の使用率は stub が出す rate_limit_event を本物の本体のログの口を通して読む
 // - 見回りを待たずに回す口は起動係に無い。起動係は毎分 <data>/aioffice/rounds.json の lastRunAt を見て 5 分ごとに回すので、
-//   lastRunAt を消して次の毎分の確かめで回させる（forceRound。待ちは 1 分ほど）
+//   lastRunAt を消して次の確かめで回させる（forceRound。試験の口がある時は起動係が 3 秒ごとにも確かめるので、待ちは数秒）
 // - 「始まった run」は startedAt が null でない run で数える（行の数では数えない・8 節）
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -74,6 +74,11 @@ async function waitUp() {
 }
 
 // 見回りをすぐ回す（rounds.json の lastRunAt を消す）。この時刻より後に始まった回で notify の /tick が通るまで待つ
+// 見回りを回して check が真になるまで、最大 tries 回くり返す（1 回の見回りで読み終わるとは限らない物に使う）
+async function roundUntil(label, check, tries = 4) {
+  for (let i = 0; i < tries; i++) { await forceRound(i ? `${label}（${i + 1} 回目）` : label); if (await check()) return true; }
+  return false;
+}
 async function forceRound(label) {
   // 数えるのは「呼んだ時刻より後に始まり、前に見た回より新しい」回だけ（猶予を持たせると、直前の確かめの回を次の値の回と数えて落ちた・2026-11-18 の e2e）
   const readRec = () => { try { return JSON.parse(dx(['exec', C, 'cat', '/data/aioffice/rounds.json'])); } catch { return {}; } };
@@ -390,8 +395,9 @@ assert.equal((await pauseOf(a4))?.reason, 'overage');
 await forceRound('4: 自動では戻らない');
 assert.ok(isPaused(a4) && isPaused(b4), '4: 追加料金で止めた担当は自動では戻らない');
 for (const [mode, label] of [['no_event', '行が無い'], ['unknown_status', '知らない status']]) {
-  stubCfg('s4b', { mode, utilization: 0.99, resetsAt: futureHour(53) }); await oneRun(c4, `Limits E2E ${mode}`); await forceRound(`4: ${label}`);
-  assert.ok((await ofKind('ai_quota_unreadable')).some(x => x.originId === 'anthropic'), `4: ${label}の形で「読めません」`);
+  stubCfg('s4b', { mode, utilization: 0.99, resetsAt: futureHour(53) }); await oneRun(c4, `Limits E2E ${mode}`);
+  // 見回りが run の終わりの数秒後に回ると、その run のログを読む前の回になることがある（本番は 5 分ごとなので次の回で拾う）。最大 4 回まで回して待つ
+  assert.ok(await roundUntil(`4: ${label}`, async () => (await ofKind('ai_quota_unreadable')).some(x => x.originId === 'anthropic')), `4: ${label}の形で「読めません」`);
   assert.ok(!isPaused(c4), `4: ${label}の形では止めない`);
   await openOffice(); await page.waitForSelector('[data-banner="ai_quota_unreadable"]', { timeout: 60000 }); await shot(`unreadable-${mode}`);
 }
