@@ -29,6 +29,7 @@ COPY package.json package-lock.json /src/
 RUN npm ci --no-fund --no-audit --ignore-scripts
 COPY plugins/build.mjs /src/plugins/build.mjs
 # plugin の口の分け方（持ち主だけの口・設計 docs/design/2026-11-23-public-office-multi-user.md 2.2b）は全部の plugin が取り込む
+COPY plugins/defaults.mjs /src/plugins/defaults.mjs
 COPY plugins/owner-gate.mjs /src/plugins/owner-gate.mjs
 COPY plugins/office /src/plugins/office
 COPY plugins/design /src/plugins/design

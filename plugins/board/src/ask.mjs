@@ -36,7 +36,8 @@ const newKey = () => newAskKey(globalThis.crypto);
 const store = makeAskStore();
 
 // 入力欄。gate は askGate の答え（open でなければ押せず、理由を出す）。onReload: 一覧の読み直し／ onOpen(id): 件のページを開く
-export function AskBox({ api, t, companyId, gate, onReload, onOpen }) {
+// placeholderKey: 例文の辞書の鍵（既定はタスクボードの例文。予定とタスクは登録の言い方の例を渡す）
+export function AskBox({ api, t, companyId, gate, onReload, onOpen, placeholderKey = null }) {
   const [, redraw] = useState(0);
   useEffect(() => store.sub(() => redraw(n => n + 1)), []);
   const { text, busy, err } = store.get(companyId);
@@ -60,7 +61,7 @@ export function AskBox({ api, t, companyId, gate, onReload, onOpen }) {
     err ? h('p', { className: 'aiob-err', role: 'alert', 'data-ask-err': err }, t(err)) : null,
     h('div', { className: 'aioa-row' },
       h('textarea', {
-        ref: taRef, rows: 1, value: text, placeholder: t('ask_ph'), 'aria-label': label, 'aria-describedby': open ? 'aioa-hint' : 'aioa-off', disabled: !open || busy, 'data-ask-text': '1',
+        ref: taRef, rows: 1, value: text, placeholder: t(placeholderKey || 'ask_ph'), 'aria-label': label, 'aria-describedby': open ? 'aioa-hint' : 'aioa-off', disabled: !open || busy, 'data-ask-text': '1',
         onChange: e => store.set(companyId, { text: e.target.value }),
         onKeyDown: e => { if (enterSends(e, touch) || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) { e.preventDefault(); send(); } },
       }),

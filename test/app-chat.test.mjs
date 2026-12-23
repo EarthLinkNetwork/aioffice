@@ -217,9 +217,9 @@ test('fake: 秘書との新しい話を作ると一覧に出て、少し後に�
 
 // ---- 下のタブ・画面の行き来
 
-test('下のタブは 受信箱・秘書・ボード・Daily Times・会社 の順（設定はタブに置かない）', () => {
-  assert.deepEqual(MAIN_TABS.map(t => t.label), ['受信箱', '秘書', 'ボード', 'Daily Times', '会社']);
-  assert.deepEqual(MAIN_TABS.map(t => t.icon), ['📥', '💬', '🗂️', '📰', '🏢']);
+test('下のタブは 受信箱・秘書・予定とタスク・Daily Times・会社 の順（設定はタブに置かない・ボードは会社のタブの中）', () => {
+  assert.deepEqual(MAIN_TABS.map(t => t.label), ['受信箱', '秘書', '予定とタスク', 'Daily Times', '会社']);
+  assert.deepEqual(MAIN_TABS.map(t => t.icon), ['📥', '💬', '🗓️', '📰', '🏢']);
   assert.equal(MAIN_TABS.some(t => t.label === '設定'), false);
 });
 
@@ -419,7 +419,7 @@ test('開いている間の通知: native.ts が setNotificationHandler を fore
   const hook = readFileSync(new URL('../apps/mobile/src/chat/useThread.ts', import.meta.url), 'utf8');
   assert.match(hook, /openThreads\.enter\(\{ bindingId, threadId \}\)/);
   const appJson = JSON.parse(readFileSync(new URL('../apps/mobile/app.json', import.meta.url), 'utf8'));
-  assert.equal(appJson.expo.version, '1.1.3'); assert.equal(appJson.expo.ios.buildNumber, '19');
+  assert.equal(appJson.expo.version, '1.1.4'); assert.equal(appJson.expo.ios.buildNumber, '20');
 });
 
 // 独立レビュー P2（別の話を開いて別の話へ送る）: 通知から開くと積み重ねはいつも [秘書, 話] で長さが同じ。担当が通知に無い・同じ担当の時に

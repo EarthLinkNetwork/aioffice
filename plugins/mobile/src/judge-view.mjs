@@ -4,7 +4,7 @@
 // - お知らせ（報告・止まり・あなたの番・key の知らせ・朝のまとめ）は問いではないので null（判定しない・数えない）
 // - 表に無い形は form: 'unknown'（判定せずに出し、unjudged に数える）
 import { isHollow, fieldsOf, recipientText } from '../../card-judge.mjs';
-import { CASE_ACTIONS, QUESTION_SYNTH_ANSWERS } from './cards.mjs';
+import { CASE_ACTIONS, CHECKBOX_NONE, CHECKBOX_REJECT, QUESTION_SYNTH_ANSWERS } from './cards.mjs';
 
 const str = v => (typeof v === 'string' ? v : v == null ? '' : String(v));
 const NOT_QUESTIONS = new Set(['notice', 'stopped', 'report', 'report-digest', 'stuck-digest', 'mine']);
@@ -64,7 +64,12 @@ export function viewOf(it, rules = null) {
   const ask = str(it.ask) || str(askSection?.text) || title;
   const multi = form === 'questions' ? (c.questions || []).map(q => ({
     ask: str(q?.text),
-    options: (Array.isArray(q?.options) ? q.options : []).map(o => ({ id: o?.id, label: str(o?.label), effect: str(o?.description), authored: true })),
+    options: (Array.isArray(q?.options) ? q.options : []).map(o => ({
+      id: o?.id, label: str(o?.label),
+      // 選んで返す確認の選択肢は「当てはまる」の印なので、説明が無くても選ぶと起きる事は決まっている。仕組みが足した 2 つは担当の選択肢に数えない
+      effect: str(o?.description) || (c.question?.checkbox ? `「${str(o?.label)}」が当てはまると返す` : ''),
+      authored: !(c.question?.checkbox && [CHECKBOX_NONE, CHECKBOX_REJECT].includes(o?.id)),
+    })),
     freeText: q?.allowFreeText === true,
   })) : null;
   // 前提の行: 節（問いの文・選択肢の説明・操作の手順を除く）・要約・推奨・前提（brief）の元の課題と経緯と今の状態・連問の補足

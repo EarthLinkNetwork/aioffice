@@ -135,7 +135,7 @@ test('manifest: 仕様の前提の権限を持ち、版は 0.18.0（直らない
   for (const c of ['issues.read', 'issues.create', 'issues.update', 'issues.wakeup', 'issue.comments.read', 'issue.comments.create', 'issue.comments.create_human_attributed', 'issue.subtree.read', 'issues.orchestration.read', 'agents.read', 'events.subscribe']) {
     assert.ok(manifest.capabilities.includes(c), c);
   }
-  assert.equal(manifest.version, '0.18.1');
+  assert.equal(manifest.version, '0.22.1');
   assert.ok(manifest.instanceConfigSchema.properties.departments);
   assert.ok(manifest.instanceConfigSchema.properties.secretaryId);
 });

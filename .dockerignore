@@ -15,6 +15,7 @@
 !package-lock.json
 !plugins/build.mjs
 !plugins/owner-gate.mjs
+!plugins/defaults.mjs
 !plugins/office
 !plugins/design
 !plugins/notify

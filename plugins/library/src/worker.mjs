@@ -1,3 +1,4 @@
+import { links } from '../../defaults.mjs';
 // 図書室の plugin の worker。範囲: docs/review/2026-11-16-library-notify-scope.md（開発元の記録）の保証 3・4・7・11〜14
 // - event は表への 1 行の追記だけ（待ち行列で 1 本ずつ・処理はすぐ返す・実測 22）
 // - 会社の物は、起動係が呼ぶ見回りの口（/tick）の中だけで読む。同時に 1 つ・20 秒の枠（1 件ごとに見る）
@@ -338,7 +339,7 @@ const plugin = definePlugin({
     D = { store: dbStore(ctx.db), state: ctx.state, issues: ctx.issues, approvals: ctx.approvals, agents: ctx.agents, cfgOf: async c => (await ctx.config.get(c).catch(() => ({}))) || {}, now: () => Date.now(), flight: singleFlight(), queue, dropped: 0, semantic: null, askChain: (c, fn) => inDocOrder(`ask:${c}`, fn) };
     // 意味の近さの検索: image の中の Ollama（127.0.0.1）へ。AIOFFICE_LIBRARY_SEMANTIC=off で止める。Ollama が無い時は state が down のまま語だけで動く
     if (process.env.AIOFFICE_LIBRARY_SEMANTIC !== 'off') {
-      const client = ollamaClient({ url: process.env.AIOFFICE_OLLAMA_URL || 'http://127.0.0.1:11434', numThread: containerThreads() });
+      const client = ollamaClient({ url: process.env.AIOFFICE_OLLAMA_URL || links.embedding, numThread: containerThreads() });
       D.semantic = semanticEngine({ store: D.store, client, log: (m, x) => ctx.logger.warn(m, x) });
       D.semantic.start();
     }

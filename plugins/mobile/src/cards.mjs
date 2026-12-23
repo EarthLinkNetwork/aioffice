@@ -1,3 +1,4 @@
+import { schedule } from '../../defaults.mjs';
 // 承認を card の型（v1）にする（通信しない・test は ops/test/mobile-plugin.test.mjs）。
 // card: { v, id, kind, risk, title, summary, recommendation, options[], deadline, sections[], links[], createdAt, requestedBy }
 // risk: internal | external-send | money | irreversible。payload.risk があればそれ、無ければ送る本文・宛先の項目（sendKeys）があれば external-send。
@@ -39,7 +40,8 @@ export function approvalToCard(a, { sendKeys = DEFAULT_SEND_KEYS } = {}) {
   const rawSummary = str(p.summary, 20000);
   return {
     v: 1, id: a.id, kind: 'approval', risk,
-    title: str(p.title, 200) || str(a.type, 80), summary: rawSummary.length <= 2000 ? rawSummary : clip(oneLine(rawSummary), 2000), recommendation: str(p.recommendation, 1000),
+    // 題は title → subject → 要約の 1 行目。型の名前（request_board_approval など）は持ち主に読めないので題にしない（2026-12-17 の受信箱）
+    title: str(p.title, 200) || str(p.subject, 200) || clip(oneLine(str(rawSummary.split('\n').find(l => l.trim()) || '', 400)), 80) || 'Approval request', summary: rawSummary.length <= 2000 ? rawSummary : clip(oneLine(rawSummary), 2000), recommendation: str(p.recommendation, 1000),
     options, deadline: str(p.deadline, 40) || null, sections, links,
     createdAt: a.createdAt || null, requestedBy: a.requestedByAgentId ? { agentId: a.requestedByAgentId } : a.requestedByUserId ? { userId: a.requestedByUserId } : null,
     actions: [{ id: 'approve', label: 'Approve' }, { id: 'reject', label: 'Reject', needsNote: true }],
@@ -76,7 +78,10 @@ export function decisionToCard(d) {
 // 確認（request_confirmation）は SDK の respondInteraction（accept / reject）で答える。
 // 質問（ask_user_questions）は、問いが 1 つで 1 つを選ぶ形だけを card にし、答えは押した本人の会社ごとの key で本体の respond の口に渡す
 // （SDK に答えの中身を渡す口が無いため・回覧の設計 docs/design/2026-11-21-office-relay.md 2.1-3・3 節 P3）。問いが 2 つ以上・複数を選ぶ形は連問の card（questionsToCard）にする。
-export const INTERACTION_KINDS = ['request_confirmation', 'ask_user_questions'];
+// 選んで返す確認（request_checkbox_confirmation）は、複数を選べる問い 1 つの連問の card（checkboxToCard）にし、押した本人の key で本体の accept（selectedOptionIds）・reject の口に渡す
+// （SDK の respondInteraction は選んだ id を渡せず、本体が初めの選び（defaultSelectedOptionIds）で受けてしまうため）。
+// ここに無い種類（課題の提案・接続の依頼・これから増える種類）は「Paperclip で開いて答える」お知らせ（questionLinkCard）にする
+export const INTERACTION_KINDS = ['request_confirmation', 'ask_user_questions', 'request_checkbox_confirmation'];
 export const QUESTION_OTHER = 'otherText'; // 自由に書く選択肢の入力欄の id
 export function questionOf(i) {
   const qs = Array.isArray(i?.payload?.questions) ? i.payload.questions : [];
@@ -86,7 +91,9 @@ export function questionOf(i) {
   return q;
 }
 export function interactionToCard(i) {
-  if (i?.kind === 'ask_user_questions') return questionToCard(i) || questionsToCard(i);
+  if (!INTERACTION_KINDS.includes(i?.kind)) return null; // 知らない種類を「はい・いいえ」の確認として描かない
+  if (i.kind === 'ask_user_questions') return questionToCard(i) || questionsToCard(i);
+  if (i.kind === 'request_checkbox_confirmation') return checkboxToCard(i);
   const p = i.payload && typeof i.payload === 'object' ? i.payload : {};
   const title = str(i.title, 200) || str(p.prompt, 200);
   const details = str(p.detailsMarkdown, 20000);
@@ -266,18 +273,113 @@ export function questionsAnswerOf(meta, inputs) {
   return { ok: true, answers };
 }
 
-// アプリで答えられない形の質問（問いが 5 つ以上・選択肢が多すぎるなど）を、受信箱から取りこぼさないためのお知らせ（押す操作なし・元の画面で答える）。
+// ---- 選んで返す確認（request_checkbox_confirmation・0.22.0） ----
+// 今のアプリの連問の画面は、何も選ばないと「答えを送る」を押せず、断る操作も出ない。アプリの版を上げずに済むよう、
+// 0 件で返す（minSelected が 0 の時だけ）と断る（reject）を、選択肢として足す。担当の選択肢の id と重ならないよう 'cb:' で始める
+export const CHECKBOX_NONE = 'cb:none';
+export const CHECKBOX_REJECT = 'cb:reject';
+const CHECKBOX_Q = 'checkbox';
+const NONE_LABEL = 'どれも選ばない（0 件）';
+const HELP_MAX = 4000; // アプリの問いの説明の長さ（questionsOf の help と同じ）
+const HELP_CUT = '\n…（長いので途中まで。続きは Paperclip の課題で読めます）';
+// カードにできない形（選択肢が多すぎる・id や名前の形が違う・決まりどおりの答えが作れない）は null（呼び手がお知らせにする）
+function checkboxToCard(i) {
+  const p = i.payload && typeof i.payload === 'object' ? i.payload : {};
+  const raw = Array.isArray(p.options) ? p.options : [];
+  if (!str(p.prompt).trim() || !raw.length || raw.length > QUESTION_OPTIONS_MAX) return null;
+  if (raw.some(o => typeof o?.id !== 'string' || !o.id.trim() || o.id.length > 160 || o.id.startsWith('cb:') || !str(o?.label).trim())) return null;
+  if (new Set(raw.map(o => o.id)).size !== raw.length) return null;
+  if (JSON.stringify([...raw.map(o => o.id), CHECKBOX_NONE, CHECKBOX_REJECT]).length > QUESTION_INPUT_MAX) return null;
+  const min = Number.isInteger(p.minSelected) && p.minSelected > 0 ? p.minSelected : 0;
+  const max = Number.isInteger(p.maxSelected) && p.maxSelected >= 0 ? p.maxSelected : null;
+  if (min > raw.length || (max !== null && min > max)) return null;
+  const accept = str(p.acceptLabel, 80).trim() || '送る';
+  const reject = str(p.rejectLabel, 80).trim() || '断る';
+  const reasonRequired = p.rejectRequiresReason === true;
+  const reasonOk = reasonRequired || p.allowDeclineReason !== false;
+  const options = [
+    ...raw.map(o => ({ id: o.id, label: str(o.label, 200), ...(str(o.description).trim() ? { description: clipDesc(o.description) } : {}) })),
+    ...(min === 0 ? [{ id: CHECKBOX_NONE, label: NONE_LABEL, description: clipDesc(`何も選ばずに「${accept}」で返す`) }] : []),
+    // 理由が要る時は、書く欄だけで断る（理由の無い「断る」を押させない）
+    ...(reasonRequired ? [] : [{ id: CHECKBOX_REJECT, label: reject, description: '選んだ物は送らずに、この返事だけを返す' }]),
+  ];
+  const labelOf = new Map(raw.map(o => [o.id, str(o.label, 200)]));
+  const first = (Array.isArray(p.defaultSelectedOptionIds) ? p.defaultSelectedOptionIds : []).map(id => labelOf.get(id)).filter(Boolean);
+  const count = [min > 0 ? `${min} 件以上` : '', max !== null && max < raw.length ? `${max} 件まで` : ''].filter(Boolean).join('・');
+  const rules = clip([
+    `選んだ物を「${accept}」で返します${count ? `（選べるのは ${count}・数が合わないと届きません）` : ''}。`,
+    // 今のアプリは、plugin が断った答えにも「答えを送った」と出して閉じる。送る前に読めるよう、届かない組み合わせを書く
+    `送れるのは次のどれか 1 つだけです: ${['選んだ物', ...(min === 0 ? [`「${NONE_LABEL}」`] : []), `「${reject}」${reasonOk ? '（理由の文を書くとこの返事になります）' : ''}`].join('／')}。混ぜて送ると届かず、この確認が受信箱に残ります。`,
+    first.length ? `担当が初めに選んでいた物: ${first.join('、')}` : '', // アプリは初めの選びを付けられないので、文で見せる
+  ].filter(Boolean).join('\n'), 1000);
+  const details = str(p.detailsMarkdown, 20000).trim();
+  const room = HELP_MAX - rules.length - 2;
+  const help = [details.length > room ? details.slice(0, room - HELP_CUT.length) + HELP_CUT : details, rules].filter(Boolean).join('\n\n');
+  const prompt = str(p.prompt, 4000);
+  const title = str(i.title, 200).trim() || str(prompt, 200);
+  return {
+    v: 1, id: i.id, kind: 'interaction',
+    risk: moneyIn([title, accept, reject, ...raw.map(o => o.label)], [prompt, details, ...raw.map(o => o.description)]) ? 'money' : 'internal',
+    title, summary: str(i.summary, 2000) || `当てはまる物を選ぶ問い: ${clipDesc(prompt)}`, recommendation: '',
+    options: [], inputs: [],
+    questions: [{
+      id: CHECKBOX_Q, text: prompt, help, options, multiSelect: true, allowFreeText: reasonOk,
+      ...(reasonOk ? { freeLabel: `「${reject}」で返す時だけ: ${str(p.rejectReasonLabel, 160).trim() || '理由を書く'}`, freePlaceholder: str(p.declineReasonPlaceholder, 240).trim() || `書くと「${reject}」と理由を返します` } : {}),
+    }],
+    // 押した時の照合に使う覚え（relay.mjs が sent に残す）。理由の文があれば「断る」になる（questionsAnswerOf の free）
+    question: { multi: true, checkbox: { min, max, reasonRequired }, items: [{ id: CHECKBOX_Q, options: options.map(o => o.id), multiSelect: true, free: reasonOk ? CHECKBOX_REJECT : null }] },
+    deadline: null,
+    sections: [{ kind: 'body', label: 'Questions', text: prompt.replace(/\s+/g, ' ').trim() }],
+    links: [],
+    createdAt: i.createdAt ? new Date(i.createdAt).toISOString() : null,
+    requestedBy: i.createdByAgentId ? { agentId: i.createdByAgentId } : null,
+    origin: i.issueId ? { issueId: i.issueId } : null,
+    addressee: i.addresseeUserId || null,
+    actions: [{ id: QUESTIONS_ACTION, label: '答えを送る' }],
+  };
+}
+// questionsAnswerOf が組んだ答えを、本体の accept（選んだ id）か reject（理由）にする（通信しない）。
+// 食い違う答え（選んだ物と「どれも選ばない」・選んだ物と「断る」）は、どちらかに決めつけずに断る（card は残り、選び直せる）
+export function checkboxAnswerOf(meta, answers) {
+  const rule = meta?.checkbox;
+  const a = Array.isArray(answers) && answers.length === 1 ? answers[0] : null;
+  if (!rule || !a) return { ok: false, reason: 'unknown-action' };
+  const ids = [...new Set(a.optionIds)];
+  const none = ids.includes(CHECKBOX_NONE), reject = ids.includes(CHECKBOX_REJECT);
+  const picked = ids.filter(x => x !== CHECKBOX_NONE && x !== CHECKBOX_REJECT);
+  if ([none, reject, picked.length > 0].filter(Boolean).length !== 1) return { ok: false, reason: 'invalid-answers' };
+  if (reject) {
+    const reason = str(a.otherText).trim();
+    return rule.reasonRequired && !reason ? { ok: false, reason: 'note-required' } : { ok: true, action: 'reject', reason };
+  }
+  if (picked.length < rule.min || (rule.max !== null && picked.length > rule.max)) return { ok: false, reason: 'invalid-answers' };
+  return { ok: true, action: 'accept', selectedOptionIds: picked };
+}
+
+// 種類ごとの題と、中身の行（questionLinkCard が使う）。知らない種類は prompt と選択肢の名前だけを使う
+function linkTextOf(i) {
+  const p = i.payload && typeof i.payload === 'object' ? i.payload : {};
+  const list = v => (Array.isArray(v) ? v : []);
+  if (i.kind === 'ask_user_questions') return { title: str(list(p.questions)[0]?.prompt, 200), lines: list(p.questions).map(q => q?.prompt) };
+  if (i.kind === 'suggest_tasks') return { title: `課題の提案 ${list(p.tasks).length} 件`, lines: list(p.tasks).map(t => t?.title) };
+  if (i.kind === 'connection_intent') return { title: `${str(p.serviceName, 160).trim() || '外のサービス'} の接続の依頼`, lines: [] };
+  return { title: str(p.prompt, 200), lines: [p.prompt, ...list(p.options).map(o => o?.label)] };
+}
+
+// アプリで答えられない形の質問（問いが 5 つ以上・選択肢が多すぎるなど）と、アプリで扱えない種類の問い（課題の提案・接続の依頼・知らない種類）を、
+// 受信箱から取りこぼさないためのお知らせ（押す操作なし・元の画面で答える）。
 // 問いの行には番号を付けない（アプリのお知らせの画面が行ごとに番号を付ける・「1. 1.」と重ねない・TestFlight の指摘 2026-12-01 G3）。
 // link: { identifier, href }（href は https だけ）
 export function questionLinkCard(i, link = {}) {
-  if (i?.kind !== 'ask_user_questions') return null;
-  const qs = Array.isArray(i?.payload?.questions) ? i.payload.questions : [];
-  if (!qs.length) return null; // 問いの無い質問は答えようが無いので出さない
-  const title = str(i.title, 200) || str(qs[0]?.prompt, 200) || '答えを待っている質問';
-  const listed = qs.slice(0, 10).map(q => str(q?.prompt, 300).replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n');
+  if (!i?.kind) return null;
+  const asks = i.kind === 'ask_user_questions';
+  const own = linkTextOf(i);
+  if (asks && !own.lines.length) return null; // 問いの無い質問は答えようが無いので出さない
+  const title = str(i.title, 200) || own.title || '答えを待っている質問';
+  const listed = own.lines.slice(0, 10).map(t => str(t, 300).replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n');
   const href = typeof link.href === 'string' && /^https:\/\//.test(link.href) ? link.href : null;
   const ident = str(link.identifier, 40).trim();
-  const steps = { kind: 'steps', label: 'すること', text: `この質問はアプリでは答えられない形です（問い ${qs.length} つ）。Paperclip の課題${ident ? ` ${ident}` : ''}を開いて答えてください`, ...(href ? { url: { label: 'Paperclip で開く', href } } : {}) };
+  const steps = { kind: 'steps', label: 'すること', text: `この質問はアプリでは答えられない形です${asks ? `（問い ${own.lines.length} つ）` : ''}。Paperclip の課題${ident ? ` ${ident}` : ''}を開いて答えてください`, ...(href ? { url: { label: 'Paperclip で開く', href } } : {}) };
   return {
     v: 1, id: i.id, kind: 'notice', risk: moneyIn([title], [listed]) ? 'money' : 'internal', title,
     summary: str(i.summary, 2000), recommendation: '', options: [], inputs: [], deadline: null,
@@ -520,7 +622,7 @@ export function summaryLineOf(base) {
 }
 
 // 日本時間の「HH:MM」（同じ入力なら同じ出力）
-const jstHm = ms => { const d = new Date(ms + 9 * 3600 * 1000); return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`; };
+const jstHm = ms => { const d = new Date(ms + schedule.jstOffsetMs); return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`; };
 // 担当が止まっているお知らせ（範囲 docs/review/2026-11-25-app-agent-stopped-notice-scope.md 保証 5）。
 // 担当の error の文は載せず、決まった理由の語だけ。題は push の本文にもなる（名前・理由は載せない）
 export const STOPPED_SHOWN_MAX = 10;
@@ -539,9 +641,9 @@ export function stoppedCard({ rows, since, companyName, day = null }) {
     day: typeof day === 'string' ? day : null,
   };
 }
-const jstClock = ms => { const d = new Date(Number(ms) + 9 * 3600 * 1000).toISOString(); return `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))} ${d.slice(11, 16)}`; };
+const jstClock = ms => { const d = new Date(Number(ms) + schedule.jstOffsetMs).toISOString(); return `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))} ${d.slice(11, 16)}`; };
 
-export const jstDay = ms => new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 10);
+export const jstDay = ms => new Date(ms + schedule.jstOffsetMs).toISOString().slice(0, 10);
 // 閉じる口の日付: 時刻（ms か ISO の文字）があればその日本時間の日、無ければ固定の '1970-01-01'（今日にしない＝閉じた物が翌日に戻らない）
 // 押す口の無いお知らせに日付が無ければ付ける（送る直前の守り・新しい種類のお知らせが増えても閉じられない物を出さない）
 export function ensureClosable(card) {

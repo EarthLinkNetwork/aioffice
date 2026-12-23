@@ -8,7 +8,7 @@ import path from 'node:path';
 
 // 秘書の気づき（docs/review/2026-11-21-secretary-awareness-scope.md 作り方 4）も同じ見回りで呼ぶ（秘書の id は wizard の会社にだけ入る）
 // 回覧（docs/design/2026-11-21-office-relay.md 2.1-6）も会社ごとに呼ぶ（届ける・答えを読む・戻すは、それぞれの会社の回で行う）
-export const ROUND_PLUGINS = ['aioffice.notify', 'aioffice.library', 'aioffice.secretary', 'aioffice.relay'];
+export const ROUND_PLUGINS = ['aioffice.notify', 'aioffice.library', 'aioffice.secretary', 'aioffice.relay', 'aioffice.watch'];
 export const EVERY_MS = 5 * 60_000;
 export const LATE_MS = 15 * 60_000;
 

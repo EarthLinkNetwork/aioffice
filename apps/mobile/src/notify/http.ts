@@ -117,6 +117,18 @@ export function toResolved(raw: unknown): ResolvedCard | null {
   return x;
 }
 // 404 でも、この code の時は口はある（結びつけ・課題が無いだけ）
+// 画面の一覧の答え。通知 API は { screens: [{ pluginKey, body, version: 数, at }] } を返す（ADR-0013）。前の形 { docs: [{ pluginKey, version, doc }] } も読む
+export function screensPageOf(status: number, body: any): ScreensPage {
+  const list: unknown[] | null = Array.isArray(body?.screens) ? body.screens : Array.isArray(body?.docs) ? body.docs : null;
+  if (status !== 200 || !list) throw new ListFailed(status);
+  const docs = list.flatMap(d => {
+    const o = d as { pluginKey?: unknown; version?: unknown; doc?: unknown; body?: unknown; at?: unknown } | null;
+    const version = typeof o?.version === 'number' || typeof o?.version === 'string' ? String(o.version) : '';
+    return o && typeof o.pluginKey === 'string' && o.pluginKey && version ? [{ pluginKey: o.pluginKey, version, doc: 'body' in o ? o.body : o.doc }] : [];
+  });
+  return { docs, at: String(body.at ?? '') };
+}
+
 const KNOWN_404 = new Set(['binding-not-found', 'binding-not-active', 'issue-not-found', 'rule-not-found', 'routine-not-found', 'version-not-found', 'secretary-not-found']);
 
 // サーバーの業務ルールの行を画面が描ける形にそろえる。type・id・title が合わない行と、欠かせない欄の型が違う行は落とす（描画を例外で落とさない）
@@ -520,12 +532,14 @@ export function createHttpClient(opts: HttpClientOptions): HttpClient {
     async listScreens(bindingId): Promise<ScreensPage | null> {
       const r = await read(`${chatBase(bindingId)}/screens`);
       if (r.status === 404 && !KNOWN_404.has(r.body?.code)) return null; // 口がまだ無い
-      if (r.status !== 200 || !Array.isArray(r.body?.docs)) throw new ListFailed(r.status);
-      const docs = (r.body.docs as unknown[]).flatMap(d => {
-        const o = d as { pluginKey?: unknown; version?: unknown; doc?: unknown } | null;
-        return o && typeof o.pluginKey === 'string' && o.pluginKey && typeof o.version === 'string' ? [{ pluginKey: o.pluginKey, version: o.version, doc: o.doc }] : [];
-      });
-      return { docs, at: String(r.body.at ?? '') };
+      return screensPageOf(r.status, r.body);
+    },
+    // 結びつけ（人）ごとの読むだけの文書: GET /bindings/:b/screens/:pluginKey/docs/:docId → { body, version, at }。無ければ null
+    async screenDoc(bindingId, pluginKey, docId): Promise<{ body: unknown; version: string; at: string } | null> {
+      const r = await read(`${chatBase(bindingId)}/screens/${bid(pluginKey)}/docs/${bid(docId)}`);
+      if (r.status === 404) return null;
+      if (r.status !== 200 || !r.body || typeof r.body !== 'object') throw new ListFailed(r.status);
+      return { body: r.body.body, version: String(r.body.version ?? ''), at: String(r.body.at ?? '') };
     },
     async screenAction(bindingId, pluginKey, a: ScreenActionInput): Promise<ScreenActionResult> {
       const ac = new AbortController();

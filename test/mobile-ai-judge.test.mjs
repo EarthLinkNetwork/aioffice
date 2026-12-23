@@ -594,12 +594,12 @@ test('AI の判定の文（DICT）と JUDGE_REV: 12-10 に 5 問目（対象に�
   assert.equal(createHash('sha256').update(JSON.stringify(DICT)).digest('hex').slice(0, 16), '3b74de1b817ad94a', 'AI の指示文を変えたら、この試験と範囲の文書を直す');
 });
 
-test('設定: 判定の担当は judgeAgentId（無ければその会社の秘書）。どちらも無い会社では AI の判定をしない。版は 0.18.1', () => {
+test('設定: 判定の担当は judgeAgentId（無ければその会社の秘書）。どちらも無い会社では AI の判定をしない。版は 0.22.0', () => {
   assert.equal(judgeConfigOf({}, CO), null);
   assert.deepEqual(judgeConfigOf({ secretaryId: { [CO]: 's1' } }, CO), { agentId: 's1', enabled: true, lang: 'ja', batchMax: null, perDay: null, waitMs: null, batchWaitMs: 15 * MIN, model: null });
   assert.equal(judgeConfigOf({ secretaryId: { other: 's9' } }, CO), null);
   assert.deepEqual(judgeConfigOf({ secretaryId: { [CO]: 's1' }, judgeAgentId: { [CO]: 'j1' }, judge: { enabled: false, lang: 'en', batchMax: 50, perDay: 0, waitMinutes: 10 } }, CO), { agentId: 'j1', enabled: false, lang: 'en', batchMax: 10, perDay: 0, waitMs: 10 * MIN, batchWaitMs: 15 * MIN, model: null });
-  assert.equal(manifest.version, '0.18.1');
+  assert.equal(manifest.version, '0.22.1');
   assert.ok(manifest.instanceConfigSchema.properties.judgeAgentId && manifest.instanceConfigSchema.properties.judge.properties.perDay);
   assert.deepEqual([AI.batchMax, AI.batchWaitMs, AI.waitMs, AI.batchTtlMs, AI.triesMax, AI.perDay], [10, 5 * MIN, 30 * MIN, 30 * MIN, 2, 48]);
 });

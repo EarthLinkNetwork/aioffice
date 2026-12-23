@@ -366,14 +366,16 @@ test('通知 API のキー・判断の key をログと状態の外に出さな�
   assert.ok(!JSON.stringify([...srv.s.cards.values()]).includes(KEY));
 });
 
-test('口の path は 1 か所の定数にまとめてある・判断の key で呼ぶ口は 判断の 6 つ（読む・決める・閉じる・質問に答える・項目ごとの可否に答える・件を動かす）と、タスクボードを読む 3 つだけ', () => {
-  assert.deepEqual(Object.keys(DECISION_PATHS).sort(), ['decide', 'dismiss', 'issue', 'labels', 'listIssues', 'listOpen', 'moveIssue', 'respond', 'verdicts']);
+test('口の path は 1 か所の定数にまとめてある・判断の key で呼ぶ口は 判断の 8 つ（読む・決める・閉じる・質問に答える・選んで返す確認を受ける・断る・項目ごとの可否に答える・件を動かす）と、タスクボードを読む 3 つだけ', () => {
+  assert.deepEqual(Object.keys(DECISION_PATHS).sort(), ['accept', 'decide', 'dismiss', 'issue', 'labels', 'listIssues', 'listOpen', 'moveIssue', 'reject', 'respond', 'verdicts']);
+  assert.deepEqual(DECISION_PATHS.accept('is 1', 'q/1'), ['POST', '/api/issues/is%201/interactions/q%2F1/accept']);
+  assert.deepEqual(DECISION_PATHS.reject('is 1', 'q/1'), ['POST', '/api/issues/is%201/interactions/q%2F1/reject']);
   // タスクボードを読む口は GET だけ
   for (const k of ['issue', 'labels']) assert.equal(DECISION_PATHS[k]('x')[0], 'GET');
   assert.equal(DECISION_PATHS.listIssues('x', { status: 'todo' })[0], 'GET');
   assert.deepEqual(DECISION_PATHS.moveIssue('is 1'), ['PATCH', '/api/issues/is%201']);
   assert.deepEqual(DECISION_PATHS.respond('is 1', 'q/1'), ['POST', '/api/issues/is%201/interactions/q%2F1/respond']);
-  assert.deepEqual(Object.keys(NOTIFY_API).sort(), ['bindingState', 'chatPending', 'chatSent', 'confirmBinding', 'createBindCode', 'createThread','deleteCard', 'pendingActions', 'pendingRuleRequests', 'postReply', 'putAgents', 'putCard', 'putIssues', 'putRuleHistory', 'putRules', 'putThreadStatus', 'reportAction', 'reportIssueMove', 'reportRuleRequest', 'revokeBinding', 'listIssueMoves'].sort());
+  assert.deepEqual(Object.keys(NOTIFY_API).sort(), ['bindingState', 'chatPending', 'chatSent', 'confirmBinding', 'createBindCode', 'createThread','deleteCard', 'pendingActions', 'pendingRuleRequests', 'postReply', 'putAgents', 'putCard', 'putIssues', 'putRuleHistory', 'putRules', 'putThreadStatus', 'reportAction', 'reportIssueMove', 'reportRuleRequest', 'revokeBinding', 'listIssueMoves', 'putBindingScreen', 'deleteBindingScreen', 'putBindingScreenDoc', 'deleteBindingScreenDoc', 'pendingScreenActions'].sort());
   assert.equal(cardVersion({ b: 1, a: [2] }), cardVersion({ a: [2], b: 1 }));
 });
 
@@ -1563,9 +1565,10 @@ test('話す相手: 質問を作った担当でなく課題の担当。受け付
   h.issues = [
     { id: 'is1', status: 'in_progress', assigneeAgentId: 'g1' }, // 担当がいる
     { id: 'is2', status: 'in_progress', assigneeAgentId: 'ad', description: routed }, // 受け付けの担当が受けて、子を回した
-    { id: 'is2c', status: 'todo', parentId: 'is2', assigneeAgentId: 'g2', updatedAt: '2026-11-30T00:00:00Z' },
+    // 子は止まっている（blocked）: 動いている子（todo・in_progress）の親の問いは 0.20.1 から受信箱に出さないので、話す相手は止まった子で確かめる
+    { id: 'is2c', status: 'blocked', parentId: 'is2', assigneeAgentId: 'g2', updatedAt: '2026-11-30T00:00:00Z' },
     { id: 'is3', status: 'in_progress' }, // 担当がいない
-    { id: 'is3c', status: 'todo', parentId: 'is3', assigneeAgentId: 'g3', updatedAt: '2026-11-30T00:00:00Z' },
+    { id: 'is3c', status: 'blocked', parentId: 'is3', assigneeAgentId: 'g3', updatedAt: '2026-11-30T00:00:00Z' },
     { id: 'is4', status: 'in_progress' }, // 担当も子も無い
   ];
   h.interactions.push(multiQ({ id: 'm1', issueId: 'is1' }), multiQ({ id: 'm2', issueId: 'is2' }), multiQ({ id: 'm3', issueId: 'is3' }), multiQ({ id: 'm4', issueId: 'is4' }));
@@ -1877,4 +1880,96 @@ test('受信箱 0.16.1: 開いた課題がある状態で 200 件を超え、質
   h.interactions.push({ id: 'i9', issueId: 'late', kind: 'request_confirmation', status: 'pending', title: '公開してよいか', payload: { version: 1, prompt: '公開してよいか' }, createdAt: '2026-11-10T00:00:00Z' });
   await relay.syncCompany(CO);
   assert.deepEqual(srv.s.puts.map(p => p.cid), ['interaction:co1:i9'], '一覧の 251 件目の課題の質問もカードになる');
+});
+
+// ---- 親子: 子の課題が動いている間は、親の課題の問い・判断・件を受信箱に出さない（2026-12-22 持ち主「子の作業が動いているのに親を聞き直した」）----
+const confirmOn = (id, issueId, extra = {}) => ({ id, issueId, kind: 'request_confirmation', status: 'pending', title: '送ってよいか', payload: { version: 1, prompt: '送ってよいか' }, createdAt: '2026-11-10T00:00:00Z', ...extra });
+// 子の更新時刻（見本の時計 2026-11-11T00:00Z の 1 時間前 = 動いている子として数える内）
+const FRESH = '2026-11-10T23:00:00Z';
+
+test('親子: 子の課題が動いている（todo・in_progress で AI の担当つき）間は親の問いを出さず、出した card は取り下げる・子が閉じたら出す', async () => {
+  const b1 = await bind('u1');
+  h.issues = [{ id: 'p1', status: 'blocked' }, { id: 'p2', status: 'blocked' }];
+  h.interactions.push(confirmOn('i1', 'p1'), confirmOn('i2', 'p2'));
+  await relay.syncCompany(CO);
+  assert.deepEqual(srv.s.puts.map(p => p.cid).sort(), ['interaction:co1:i1', 'interaction:co1:i2']);
+  // p1 の子が動き出す（AI の担当つき・in_progress）。p2 の子は人の担当で todo（AI は動いていない）
+  h.issues.push({ id: 'k1', parentId: 'p1', status: 'in_progress', assigneeAgentId: 'g1', updatedAt: FRESH }, { id: 'k2', parentId: 'p2', status: 'todo', assigneeUserId: 'u1', updatedAt: FRESH });
+  await relay.syncCompany(CO);
+  await relay.syncCompany(CO);
+  assert.deepEqual(srv.s.deletes, [{ bid: b1, cid: 'interaction:co1:i1' }], '子が動いている親の card は取り下げる');
+  const asks = async () => Object.keys(await sentOf()).filter(k => /^interaction:co1:i\d$/.test(k)).sort();
+  assert.deepEqual(await asks(), ['interaction:co1:i2'], '人の担当の子（AI が動いていない）の親は出したまま');
+  // 子が閉じたら親の問いを出す
+  h.issues.find(i => i.id === 'k1').status = 'done';
+  await relay.syncCompany(CO);
+  assert.deepEqual(await asks(), ['interaction:co1:i1', 'interaction:co1:i2']);
+});
+
+test('親子: 子が blocked・in_review・backlog の親（子が持ち主の答えを待つかもしれない）は隠さない・期限が 24 時間以内の判断は隠さない', async () => {
+  await bind('u1');
+  srv.s.userKeys.set('key-u1', 'u1');
+  await relay.decisionKeys.set(CO, 'u1', { key: 'key-u1', expiresAt: '2026-12-01T00:00:00Z', grantedAt: new Date(clock - 1000).toISOString() });
+  h.issues = [{ id: 'p1', status: 'blocked' }, { id: 'p2', status: 'blocked' }, { id: 'p3', status: 'blocked' }, { id: 'p4', status: 'blocked' },
+    { id: 'k1', parentId: 'p1', status: 'blocked', assigneeAgentId: 'g1', updatedAt: FRESH }, { id: 'k2', parentId: 'p2', status: 'in_review', assigneeAgentId: 'g1', updatedAt: FRESH }, { id: 'k3', parentId: 'p3', status: 'backlog', assigneeAgentId: 'g1', updatedAt: FRESH },
+    { id: 'k4', parentId: 'p4', status: 'in_progress', assigneeAgentId: 'g1', updatedAt: FRESH }];
+  h.interactions.push(confirmOn('i1', 'p1'), confirmOn('i2', 'p2'), confirmOn('i3', 'p3'));
+  srv.s.decisions.push(
+    { id: 'd1', status: 'open', title: '急ぎ', body: '本文', originIssueId: 'p4', expiresAt: new Date(clock + 3 * 3600 * 1000).toISOString(), options: [{ id: 'go', label: '進める' }], createdAt: '2026-11-10T00:00:00Z' },
+    { id: 'd2', status: 'open', title: '急がない', body: '本文', originIssueId: 'p4', expiresAt: new Date(clock + 3 * 24 * 3600 * 1000).toISOString(), options: [{ id: 'go', label: '進める' }], createdAt: '2026-11-10T00:00:00Z' },
+  );
+  await relay.syncCompany(CO);
+  assert.deepEqual(srv.s.puts.map(p => p.cid).sort(), ['decision:co1:d1', 'interaction:co1:i1', 'interaction:co1:i2', 'interaction:co1:i3'], '子が動いている親 p4 の急がない判断 d2 だけを出さない');
+});
+
+test('親子: 子が動いている親の件カード（確認待ちの件）も出さない', async () => {
+  await caseSetup(['u1']);
+  h.issues.push(caseIssue('c1'), caseIssue('c2'), { id: 'k1', parentId: 'c1', status: 'todo', assigneeAgentId: 'g1', updatedAt: FRESH });
+  h.comments.c1 = [agentSays('m1', CASE_BODY)]; h.comments.c2 = [agentSays('m2', CASE_BODY)];
+  await relay.syncCompany(CO);
+  assert.deepEqual(caseCards().map(([k]) => k.split('|')[1]), ['interaction:co1:case.c2']);
+});
+
+// 承認の本文に親の課題の番号が書かれた承認（持ち主の例: 取引先への返信の承認。盤面では「承認する／承認しない」の承認カード）
+const approvalOn = (id, ident) => approval(id, '返信の承認', { payload: { title: '返信の承認', summary: `${ident} の返信を送ってよいか`, replyBody: '本文' } });
+
+test('親子: 子が動いている親に結び付いた承認（本文に親の番号）も出さず、出した card は取り下げる・子の課題に結び付いた承認は出したまま', async () => {
+  const b1 = await bind('u1');
+  h.issues = [{ id: 'issue-par', identifier: 'P-1', status: 'blocked' }, { id: 'issue-par2', identifier: 'P-2', status: 'blocked' }];
+  h.approvals.push(approvalOn('a1', 'P-1'), approvalOn('a2', 'P-2'), approvalOn('a3', 'K-3'));
+  await relay.syncCompany(CO);
+  assert.deepEqual(srv.s.puts.map(p => p.cid).sort(), ['approval:co1:a1', 'approval:co1:a2', 'approval:co1:a3']);
+  // P-1 の子が動き出す。P-2 の子 K-3 も動くが、K-3 には承認 a3 が出ている（子が持ち主を待っている）ので、P-2 は動いている子の親にならない
+  h.issues.push({ id: 'issue-kid', identifier: 'K-1', parentId: 'issue-par', status: 'in_progress', assigneeAgentId: 'g1', updatedAt: FRESH },
+    { id: 'issue-kid3', identifier: 'K-3', parentId: 'issue-par2', status: 'in_progress', assigneeAgentId: 'g1', updatedAt: FRESH });
+  await relay.syncCompany(CO);
+  await relay.syncCompany(CO);
+  assert.deepEqual(srv.s.deletes, [{ bid: b1, cid: 'approval:co1:a1' }], '子が動いている親の承認は取り下げる');
+  // 子が閉じたら出す
+  h.issues.find(i => i.id === 'issue-kid').status = 'done';
+  await relay.syncCompany(CO);
+  assert.deepEqual(Object.keys(await sentOf()).filter(k => k.startsWith('approval:')).sort(), ['approval:co1:a1', 'approval:co1:a2', 'approval:co1:a3']);
+});
+
+test('親子: 人が担当の親の問いを隠した時に、代わりに「あなたの番」の card を出さない', async () => {
+  await bind('u1');
+  h.issues = [{ id: 'p1', status: 'blocked', assigneeUserId: 'u1', title: '要対応: 送ってよいか' },
+    { id: 'k1', parentId: 'p1', status: 'in_progress', assigneeAgentId: 'g1', updatedAt: FRESH }];
+  h.interactions.push(confirmOn('i1', 'p1'));
+  await relay.syncCompany(CO);
+  assert.deepEqual(srv.s.puts.map(p => p.cid), [], '受信箱は空のまま');
+});
+
+test('親子: 子が古い（更新が 24 時間より前）・子の担当の AI が止まっている（一時停止・辞めた）親は隠さない', async () => {
+  await bind('u1');
+  h.agents = [{ id: 'g1', status: 'active' }, { id: 'gp', status: 'paused' }, { id: 'gt', status: 'terminated' }];
+  h.issues = [{ id: 'p1', status: 'blocked' }, { id: 'p2', status: 'blocked' }, { id: 'p3', status: 'blocked' }, { id: 'p4', status: 'blocked' }, { id: 'p5', status: 'blocked' },
+    { id: 'k1', parentId: 'p1', status: 'todo', assigneeAgentId: 'g1', updatedAt: '2026-11-09T00:00:00Z' },
+    { id: 'k2', parentId: 'p2', status: 'in_progress', assigneeAgentId: 'gp', updatedAt: FRESH },
+    { id: 'k3', parentId: 'p3', status: 'in_progress', assigneeAgentId: 'gt', updatedAt: FRESH },
+    { id: 'k4', parentId: 'p4', status: 'todo', assigneeAgentId: 'g1' },
+    { id: 'k5', parentId: 'p5', status: 'in_progress', assigneeAgentId: 'g1', updatedAt: FRESH }];
+  h.interactions.push(confirmOn('i1', 'p1'), confirmOn('i2', 'p2'), confirmOn('i3', 'p3'), confirmOn('i4', 'p4'), confirmOn('i5', 'p5'));
+  await relay.syncCompany(CO);
+  assert.deepEqual(srv.s.puts.map(p => p.cid).sort(), ['interaction:co1:i1', 'interaction:co1:i2', 'interaction:co1:i3', 'interaction:co1:i4'], '動いている子（新しい・担当が動く）を持つ p5 だけを隠す');
 });

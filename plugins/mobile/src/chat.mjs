@@ -51,7 +51,7 @@ export const titleOf = text => [...String(text).replace(/\s+/g, ' ').trim()].sli
 const clip = text => { const a = [...String(text ?? '')]; return a.length > REPLY_MAX_CHARS ? `${a.slice(0, REPLY_MAX_CHARS - 1).join('')}…` : a.join(''); };
 // 返事 = その課題に、課題の担当（agent）が書いた comment
 // （見張りが書く材料のコメント = 先頭が BRIEF_MARK は、書き手に依らず返事にしない）
-const isReply = (c, issueId, agentId) => !!c && c.authorType === 'agent' && !!agentId && c.authorAgentId === agentId && (!c.issueId || c.issueId === issueId) && !c.deletedAt && !!String(c.body ?? '').trim() && !String(c.body).trimStart().startsWith(BRIEF_MARK);
+export const isReply = (c, issueId, agentId) => !!c && c.authorType === 'agent' && !!agentId && c.authorAgentId === agentId && (!c.issueId || c.issueId === issueId) && !c.deletedAt && !!String(c.body ?? '').trim() && !String(c.body).trimStart().startsWith(BRIEF_MARK);
 // 止まりの知らせ = 今日の秘書の課題に、その課題の本人（e.briefUser）の名義で書かれた、先頭が STOP_MARK の comment（ほかの人の名義は渡さない）
 const isStopNotice = (c, issueId, e) => !!c && !!e?.brief && typeof e.briefUser === 'string' && !!e.briefUser && c.authorType === 'user' && c.authorUserId === e.briefUser
   && (!c.issueId || c.issueId === issueId) && !c.deletedAt && String(c.body ?? '').trimStart().startsWith(STOP_MARK) && !!String(c.body).trimStart().slice(STOP_MARK.length).trim();
@@ -113,7 +113,8 @@ export function createChat({ ctx, notifyFor, configFor = async () => ({}), now =
     }
     if (!issue) {
       // 割り当てで担当が 1 回起きる。最初の発言は comment にしない（2 回動かないように）
-      issue = await ctx.issues.create({ companyId, title: titleOf(text) || '…', description: text, status: 'todo', assigneeAgentId: agent.id, originKind: CHAT_ORIGIN_KIND, originId: m.id });
+      // 作り手は結びつけの人（本体の createdByUserId）。予定とタスクの秘書の口は、アプリの話の頼んだ人をこの値で決める（無い話は断る）
+      issue = await ctx.issues.create({ companyId, title: titleOf(text) || '…', description: text, status: 'todo', assigneeAgentId: agent.id, originKind: CHAT_ORIGIN_KIND, originId: m.id, actor: { actorUserId: b.userId } });
     }
     // 索引を先に書く（記録に課題の id が入った後は、やり直しが索引を見ずに戻るため）
     idx[issue.id] = { threadId: m.threadId, bindingId: m.bindingId, agentId: agent.id, lastMessageId: m.id, lastMessageAt: Number.isFinite(ms(issue.createdAt)) ? iso(ms(issue.createdAt)) : iso(now()), replied: [], failedRuns: [], woke: null, statusKey: null };

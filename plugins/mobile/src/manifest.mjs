@@ -10,7 +10,7 @@ const secretRef = { type: 'object', properties: { type: { const: 'secret_ref' },
 export default {
   id: 'aioffice.mobile',
   apiVersion: 1,
-  version: '0.18.1',
+  version: '0.22.1',
   displayName: 'Mobile inbox',
   description: 'Sends the decisions that need a human to the mobile app through the notification API, applies the button a linked member pressed in their own name, and relays app chats with agents through issues.',
   author: 'AI Office',
@@ -84,5 +84,7 @@ export default {
     // 定期の処理の入口（会社ごと・board の鍵で毎分呼ぶ）。本体は会社の付いた呼び出し（出来事・API の口など）の中でしか会社の物を読ませないので、
     // 自前の setInterval や本体の job（会社が付かない）からは動かせない
     { routeKey: 'tick', method: 'POST', path: '/v1/tick', auth: 'board', capability: 'api.routes.register', companyResolution: { from: 'query', key: 'companyId' } },
+    // 持ち主の答えで、押せないお知らせを取り下げる（0.21.0）。会社の owner の人の鍵だけ（worker が member の役割を確かめる）。本文 { key | reportKey, reason }
+    { routeKey: 'dismiss', method: 'POST', path: '/v1/dismiss', auth: 'board', capability: 'api.routes.register', companyResolution: { from: 'query', key: 'companyId' } },
   ],
 };

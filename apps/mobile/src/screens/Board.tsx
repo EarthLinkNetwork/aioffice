@@ -5,9 +5,9 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Linking, Pressable, RefreshControl, ScrollView, View, useWindowDimensions } from 'react-native';
 import type { BoardColumn, BoardIssue, NotifyClient } from '../notify/client';
 import {
-  BOARD_UNAVAILABLE, EMPTY, FILTER_NOTE, GROUPS, HINT_KANBAN, HINT_LIST, applyMove, closeLabel, columnCount, columnLabel, columns, doneText, dueText,
+  BOARD_UNAVAILABLE, EMPTY, FILTER_NOTE, GROUPS, HINT_KANBAN, HINT_LIST, TODAY_BADGE, applyMove, closeLabel, columnCount, columnLabel, columns, doneText, dueText,
   filterButton, filterSize, folded, issueA11y, listGroups, moreLabel, moveStep, movedToast, noFilterNote, options, selectedChips, statusOptions, statusTitle,
-  toggle, visible, emptyFilter, commentHead, hasIssueText, type Col, type Filter, type Group, type View as BoardView,
+  toggle, updatedToday, visible, emptyFilter, commentHead, hasIssueText, type Col, type Filter, type Group, type View as BoardView,
 } from '../board/logic';
 import { useColors } from '../theme';
 import { Btn, Opt, Sec, Sheet, T } from '../ui';
@@ -44,12 +44,21 @@ function Tag({ label, ret }: { label: string; ret?: boolean }) {
   return <View style={{ borderRadius: 6, paddingHorizontal: 6, backgroundColor: (ret ? c.urgent : c.sub) + '22' }}><T style={{ fontSize: 10.5, lineHeight: 17, color: ret ? c.urgent : c.sub }}>{label}</T></View>;
 }
 
-function Ticket({ x, onOpen, onLong }: { x: BoardIssue; onOpen: () => void; onLong: () => void }) {
+function Ticket({ x, now, onOpen, onLong }: { x: BoardIssue; now: number; onOpen: () => void; onLong: () => void }) {
   const c = useColors();
   const due = dueText(x); const done = doneText(x);
+  const today = updatedToday(x, now);
   return (
-    <Pressable onPress={onOpen} onLongPress={onLong} delayLongPress={450} accessibilityRole="button" accessibilityLabel={issueA11y(x)}
-      style={({ pressed }) => ({ backgroundColor: c.card, borderWidth: 1, borderColor: c.line, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 8, gap: 3, opacity: pressed ? 0.7 : 1 })}>
+    <Pressable onPress={onOpen} onLongPress={onLong} delayLongPress={450} accessibilityRole="button" accessibilityLabel={issueA11y(x, now)}
+      style={({ pressed }) => ({ backgroundColor: c.card, borderWidth: 1, borderColor: today ? c.accent : c.line, borderLeftWidth: today ? 3 : 1, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 8, gap: 3, opacity: pressed ? 0.7 : 1 })}>
+      {today ? (
+        <View style={{ flexDirection: 'row' }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: 999, paddingHorizontal: 7, paddingVertical: 1, backgroundColor: c.accent + '22' }}>
+            <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.accent }} />
+            <T style={{ fontSize: 10.5, lineHeight: 15, color: c.accent }}>{TODAY_BADGE}</T>
+          </View>
+        </View>
+      ) : null}
       <T weight="bold" style={{ fontSize: 13, lineHeight: 19 }}>{x.title}</T>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 8 }}>
         <T style={{ fontSize: 11.5, color: c.sub }}>{x.agentName}</T>
@@ -165,7 +174,7 @@ export function Board({ client, bindingId, view, filter, onFilter, onOpen, onToa
     </Sec>
   ) : null;
 
-  const tickets = (col: Col) => col.issues.map(x => <Ticket key={x.id} x={x} onOpen={() => onOpen(x)} onLong={() => setSheet(x)} />);
+  const tickets = (col: Col) => col.issues.map(x => <Ticket key={x.id} x={x} now={now} onOpen={() => onOpen(x)} onLong={() => setSheet(x)} />);
   const colW = Math.min(300, Math.round(width * 0.78));
   const body = view === 'list' ? (
     listGroups(cols).length ? listGroups(cols).map(col => (

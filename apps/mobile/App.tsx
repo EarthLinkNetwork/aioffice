@@ -1,6 +1,6 @@
 // AI オフィスのアプリ。画面は mock（受信箱・送信の承認・判断カード、秘書・担当と話す・会社・号 = docs/mocks/app-chat-mock.html）に合わせる。
 // 通知 API の URL（app.json の extra）があれば本物の client、空の時だけ fake（画面の確かめ用・何も送らない）。
-// 下のタブは 受信箱・秘書・ボード・号・会社（src/chat/labels.ts）。設定は右上の ⚙️ から開く。
+// 下のタブは 受信箱・秘書・予定とタスク・号・会社（src/chat/labels.ts）。今のタスクボードは会社のタブの中の行から開く。設定は右上の ⚙️ から開く。
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { AppState, Linking, View } from 'react-native';
@@ -29,7 +29,7 @@ import { AskSheet, NewRuleSheet, RuleEditor, Rules } from './src/screens/Rules';
 import { askedToast, rulesBarActions, emptyFilter as emptyRulesFilter, type Filter as RulesFilter } from './src/rules/logic';
 import type { RuleItem, RulesPage } from './src/notify/client';
 import { type MainTab } from './src/chat/labels';
-import { backLabel, chatKey, chatRoute, openCardThreadStack, openThreadStack, pop, push, root, ruleRoute, tabOf, titleOf, toCardFromChat, top, withIssue, withThread, type Route, type Stack } from './src/chat/nav';
+import { backLabel, chatKey, chatRoute, itemRoute, openCardThreadStack, openThreadStack, pop, push, root, ruleRoute, tabOf, titleOf, toCardFromChat, top, withIssue, withThread, type Route, type Stack } from './src/chat/nav';
 import { cardAgent, cardOfThread, editionLabel, findAgent, startCardChat } from './src/chat/logic';
 import { Login } from './src/screens/Login';
 import { Bind } from './src/screens/Bind';
@@ -38,7 +38,9 @@ import { useColors } from './src/theme';
 import { AppBar, Opt, Sheet, T, Toast, Btn, TabBar, type BarAction } from './src/ui';
 import { PluginScreen, type ScreenAction } from './src/plugin-ui/PluginScreen';
 import { parseDoc, type ScreenDoc } from './src/plugin-ui/doc.ts';
-import { fitsSlot, slotOf, tabsFor } from './src/plugin-ui/tabs.ts';
+import { fitsSlot, pluginRowsOf, tabsFor, TASKS_PLUGIN_KEY } from './src/plugin-ui/tabs.ts';
+import { useTasks, type SendInput } from './src/tasks/useTasks';
+import { AddSheet, TasksArchived, TasksHome, TasksItem, TasksProject, type TasksNav } from './src/screens/Tasks';
 
 export default function App() {
   const [fontsLoaded] = useFonts({ MPLUS1p_400Regular, MPLUS1p_700Bold, MPLUS1p_800ExtraBold, DotGothic16_400Regular });
@@ -83,10 +85,10 @@ function Main({ client }: { client: NotifyClient }) {
       const p = await client.listScreens(b);
       if (seq !== screensSeq.current) return; // 後から始めた読み込みがある（古い答えで上書きしない）
       if (isStaleLoad(b, officeRef.current)) return; // 呼んだ時と違う office を見ていたら捨てる（別の会社の画面を出さない）
-      const next = (p?.docs ?? []).flatMap(e => { const r = parseDoc(e.doc, e.pluginKey); return r.ok ? [{ doc: r.doc, version: e.version }] : []; });
+      const next = (p?.docs ?? []).filter(e => e.pluginKey !== TASKS_PLUGIN_KEY).flatMap(e => { const r = parseDoc(e.doc, e.pluginKey); return r.ok ? [{ doc: r.doc, version: e.version }] : []; });
       setPdocs(next);
-      // 画面の形が変わって今の道（plugin のタブ・その他・plugin の画面）が無くなったら、ボードに戻す（空の画面に取り残さない）
-      setStack(s => (fitsSlot(s, next.map(x => x.doc)) ? s : root('board')));
+      // 画面の形が変わって今の道（plugin の画面）が無くなったら、会社のタブに戻す（空の画面に取り残さない）
+      setStack(s => (fitsSlot(s, next.map(x => x.doc)) ? s : root('company')));
     } catch { /* 前の画面を残す */ }
   }, [client]);
   const [newRule, setNewRule] = useState(false); // 「＋ 手で作る」の種類を選ぶ小窓
@@ -105,6 +107,11 @@ function Main({ client }: { client: NotifyClient }) {
   const cardThreads = useRef(new Map<string, { threadId: string; agentId: string; agentName: string }>());
   const [, setThreadsSeen] = useState(0); // 対応を足したら画面を描き直す（カードの画面の「担当と話す」が同じ話を開く）
   const stopPush = useRef<(() => void) | null>(null); // token の listener を外す（サインアウトの最初に呼ぶ）
+  // 予定とタスク（人で決まる中身・仕様 16。会社を替えても同じ人の文書）。今日／プロジェクトの切り替え・足す板・ほかの操作の板
+  const tasks = useTasks(client, me ? officeId : null, m => setToast(m));
+  const [tasksSeg, setTasksSeg] = useState<'today' | 'projects'>('today');
+  const [addFor, setAddFor] = useState<{ projectId: string | null } | null>(null);
+  const [itemOther, setItemOther] = useState(false);
 
   // 会社の一覧を読み直す。サインインの後に結びつけた時も、officeId が null か一覧に無ければ最初に見える office を選ぶ。バッジも合わせる
   const reloadOffices = useCallback(async () => {
@@ -128,7 +135,7 @@ function Main({ client }: { client: NotifyClient }) {
   useEffect(() => { setDir(null); if (me && officeId) loadDir(officeId); }, [me, officeId, loadDir]);
   useEffect(() => {
     setPdocs([]);
-    setStack(s => (fitsSlot(s, []) ? s : root('board')));
+    setStack(s => (fitsSlot(s, []) ? s : root('company')));
     if (me && officeId) loadScreens(officeId);
   }, [me, officeId, loadScreens]);
   // アプリが前面に戻った時（通知の件数・結びつけが変わっていることがある）
@@ -138,9 +145,10 @@ function Main({ client }: { client: NotifyClient }) {
       if (st !== 'active') return;
       reloadOffices().catch(() => setToast(RELOAD_FAIL));
       if (officeRef.current) loadScreens(officeRef.current); // plugin の画面は開いた時に読み直す（仕様 2-6）
+      tasks.reload(); // 予定とタスクも読み直す
     });
     return () => s.remove();
-  }, [me, reloadOffices, loadScreens]);
+  }, [me, reloadOffices, loadScreens, tasks.reload]);
 
   // 401（token の期限切れ）はサインイン画面へ戻す
   useEffect(() => http?.onUnauthorized(() => setMe(null)), [http]);
@@ -305,6 +313,9 @@ function Main({ client }: { client: NotifyClient }) {
     route.name === 'inbox' || route.name === 'company' ? [...(office ? [officeAction] : []), gear]
     : route.name === 'rules' ? rulesBarActions(rulesPage, () => setNewRule(true)) // 一覧を読めていない時は出さない
     : route.name === 'board' ? [{ label: viewAction(boardView), onPress: () => setBoardView(otherView), a11y: boardView === 'kanban' ? 'リストで見る' : 'Kanban で見る' }, gear]
+    : route.name === 'tasks' && tasks.main ? [{ label: '＋ 足す', onPress: () => setAddFor({ projectId: null }), a11y: 'タスクか予定を足す' }]
+    : route.name === 'tproject' && tasks.main && (route.projectId === 'all' || tasks.main.projects.find(p => p.id === route.projectId)?.role !== 'view') ? [{ label: '＋ 足す', onPress: () => setAddFor({ projectId: route.projectId === 'all' ? null : route.projectId }), a11y: 'タスクか予定を足す' }]
+    : route.name === 'titem' && route.item.can.archive ? [{ label: 'しまう', onPress: () => sendTask({ actionId: 'patch', itemId: route.item.id, input: { archived: true }, patch: { archived: true } }), a11y: 'しまう（しまった物から戻せる）' }]
     : route.name === 'secretary' ? [...(secretary ? [{ label: '履歴 ›', onPress: () => go({ name: 'history', agentId: secretary.id, agentName: secretary.name }) }] : []), gear]
     : route.name === 'daily' ? [...(edition ? [{ label: `${editionLabel(edition.edition)} ▾`, onPress: () => { if (edition.url) Linking.openURL(edition.url); }, a11y: 'Web の号を開く' }] : []), gear]
     : route.name === 'chat' && route.agentId ? [{ label: '履歴 ›', onPress: () => go({ name: 'history', agentId: route.agentId, agentName: route.agentName }) }]
@@ -317,7 +328,7 @@ function Main({ client }: { client: NotifyClient }) {
     : dirFailed ? <View style={{ padding: 24, gap: 10 }}><T style={{ textAlign: 'center', color: c.sub }}>担当の一覧を読めませんでした</T><Btn label="もう一度読む" onPress={() => loadDir(officeId)} /></View>
     : null;
 
-  const slot = slotOf(pdocs.map(p => p.doc));
+  const pluginRows = pluginRowsOf(pdocs.map(p => p.doc));
   const pluginOf = (key: string) => pdocs.find(p => p.doc.pluginKey === key) ?? null;
   const viewer = me?.sub ?? null;
   const sendAction = async (key: string, a: ScreenAction) => {
@@ -335,15 +346,27 @@ function Main({ client }: { client: NotifyClient }) {
     return p && s ? <PluginScreen key={key} version={p.version} screen={s} ctx={{ viewer, now: Date.now() }} onAction={a => sendAction(key, a)} /> : noOffice;
   };
 
+  // 予定とタスク: 秘書に話す（下書きつきで、今の秘書の会話を開く・仕様 32）・押した操作を送る
+  const talkToSecretary = (draft: string) => {
+    if (!secretary) { setToast(dirFailed ? '担当の一覧を読めませんでした。会社のタブを引いてもう一度' : 'この会社には秘書がいません'); return; }
+    setItemOther(false);
+    go(chatRoute(secretary.id, secretary.name, null, undefined, { latest: true, draft }));
+  };
+  const openProjectIds = (): string[] => stack.flatMap(r => (r.name === 'tproject' ? (r.projectId === 'all' ? tasks.main?.projects.map(p => p.id) ?? [] : [r.projectId]) : r.name === 'titem' ? [r.item.projectId] : []));
+  const sendTask = (a: SendInput) => { tasks.send(a, openProjectIds()); };
+  const tasksNav: TasksNav = {
+    openProject: (projectId, title) => go({ name: 'tproject', projectId, title }),
+    openItem: item => { setItemOther(false); go(itemRoute(item)); },
+    openArchived: () => go({ name: 'tarchived' }),
+    talk: talkToSecretary,
+  };
+
   const screen = (): ReactElement | null => {
-    if (route.name === 'plugin') return slot.kind === 'single' ? pluginView(slot.pluginKey) : null;
     if (route.name === 'pscreen') return pluginView(route.pluginKey);
-    if (route.name === 'more') return (
-      <View style={{ padding: 12, gap: 8 }}>
-        {slot.kind === 'more' ? slot.items.map(it => <Opt key={it.kind === 'core' ? it.id : it.pluginKey} label={`${it.label} ›`} selected={false}
-          onPress={() => { if (it.kind === 'plugin' && officeId) loadScreens(officeId); go(it.kind === 'core' ? { name: 'board' } : { name: 'pscreen', pluginKey: it.pluginKey, title: it.label }); }} />) : null}
-      </View>
-    );
+    if (route.name === 'tasks') return officeId ? <TasksHome tasks={tasks} nav={tasksNav} seg={tasksSeg} onSeg={setTasksSeg} onAdd={() => setAddFor({ projectId: null })} onSend={sendTask} /> : noOffice;
+    if (route.name === 'tproject') return officeId ? <TasksProject key={route.projectId} tasks={tasks} nav={tasksNav} projectId={route.projectId} onAdd={pid => setAddFor({ projectId: pid })} onSend={sendTask} /> : noOffice;
+    if (route.name === 'titem') return officeId ? <TasksItem key={`${route.item.id}:${route.open}`} tasks={tasks} nav={tasksNav} item={route.item} onSend={sendTask} other={itemOther} onOther={setItemOther} /> : noOffice;
+    if (route.name === 'tarchived') return officeId ? <TasksArchived tasks={tasks} onSend={sendTask} /> : noOffice;
     if (route.name === 'bind') return <Bind key={route.code ?? 'bind'} initialCode={route.code} client={client} email={me.email} onDone={() => { setStack(s => pop(s)); reloadOffices().catch(() => setToast(RELOAD_FAIL)); }} onToast={setToast} />;
     if (route.name === 'settings') return <Settings client={client} me={me} onBind={() => go({ name: 'bind' })} onToast={setToast} onSignOut={async () => { await signOut(); setMe(null); setStack(root('inbox')); setToast('サインアウトした。この端末への通知を止めた'); }} />;
     if (route.name === 'card') return <Detail key={route.card.id} card={route.card} onAct={act} onBack={back} talk={talkFor(route.card)}
@@ -358,11 +381,12 @@ function Main({ client }: { client: NotifyClient }) {
       onOpen={id => go(chatRoute(route.agentId, route.agentName, id))} /> : noOffice;
     if (route.name === 'chat') return officeId ? <Chat key={chatKey(officeId, route)} client={client} bindingId={officeId}
       agentId={route.agentId} agentName={route.agentName} secretary={!!dir && route.agentId === dir.secretaryId} threadId={route.threadId}
-      latest={!route.threadId && stack[stack.length - 2]?.name === 'dept'} push={pushSig}
+      latest={!route.threadId && (!!route.latest || stack[stack.length - 2]?.name === 'dept')} push={pushSig} draft={route.draft}
       onThread={id => setStack(s => withThread(s, id))}
       onCard={route.cardId || cardOfThread(cards, route.threadId, cardThreads.current) ? () => cardFromChat(route.threadId, route.cardId) : undefined}
       onToast={setToast} /> : noOffice;
-    if (route.name === 'company') return officeId ? <Company client={client} bindingId={officeId} onToast={setToast} onRules={() => go({ name: 'rules' })} onDept={(row, color) => go({ name: 'dept', key: row.key, title: row.name, row, color })} /> : noOffice;
+    if (route.name === 'company') return officeId ? <Company client={client} bindingId={officeId} onToast={setToast} onRules={() => go({ name: 'rules' })} onDept={(row, color) => go({ name: 'dept', key: row.key, title: row.name, row, color })}
+      onBoard={() => go({ name: 'board' })} plugins={pluginRows} onPlugin={p => { loadScreens(officeId); go({ name: 'pscreen', pluginKey: p.pluginKey, title: p.label }); }} /> : noOffice;
     if (route.name === 'rules') return officeId ? <Rules key={officeId} client={client} bindingId={officeId} filter={rulesFilter} onFilter={setRulesFilter} onPage={setRulesPage}
       onOpen={x => go(ruleRoute(x, x.type))} onAsk={() => setAsk({ item: null })} onToast={setToast} /> : noOffice;
     if (route.name === 'rule') return officeId && rulesPage ? <RuleEditor key={`${officeId}:${route.open}`} client={client} bindingId={officeId} item={route.item} type={route.type}
@@ -381,10 +405,10 @@ function Main({ client }: { client: NotifyClient }) {
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: c.screen }} edges={['top', 'left', 'right', 'bottom']}>
       <StatusBar style="auto" />
-      <AppBar title={route.name === 'plugin' && slot.kind === 'single' ? slot.label : titleOf(route)} onBack={back} backLabel={backLabel(stack)} actions={actions} />
+      <AppBar title={titleOf(route)} onBack={back} backLabel={backLabel(stack)} actions={actions} />
       <View style={{ flex: 1 }}>{screen()}</View>
-      <TabBar current={tab} onPress={id => { if ((id === 'plugin' || id === 'more') && officeId) loadScreens(officeId); setStack(root(id as MainTab)); }}
-        tabs={tabsFor(slot).map(t => ({ ...t, badge: t.id === 'inbox' ? summary?.pending || undefined : undefined }))} />
+      <TabBar current={tab} onPress={id => { if (id === 'tasks') tasks.reload(); setStack(root(id as MainTab)); }}
+        tabs={tabsFor().map(t => ({ ...t, badge: t.id === 'inbox' ? summary?.pending || undefined : undefined }))} />
       <Sheet visible={officeSheet} onClose={() => setOfficeSheet(false)}>
         <T weight="bold" style={{ fontSize: 15 }}>オフィス</T>
         {offices.map(o => (
@@ -395,6 +419,7 @@ function Main({ client }: { client: NotifyClient }) {
       </Sheet>
       <NewRuleSheet visible={newRule} onClose={() => setNewRule(false)} onPick={t => { setNewRule(false); go(ruleRoute(null, t)); }} />
       <AskSheet visible={!!ask} item={ask?.item ?? null} busy={asking} onClose={() => setAsk(null)} onSend={sendAsk} />
+      <AddSheet visible={!!addFor} main={tasks.main} projectId={addFor?.projectId ?? null} onClose={() => setAddFor(null)} onSend={sendTask} onTalk={talkToSecretary} />
       <Toast message={toast} onDone={() => setToast(null)} />
     </SafeAreaView>
   );

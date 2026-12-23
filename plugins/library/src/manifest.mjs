@@ -7,7 +7,7 @@ import { OWNER_SCHEMA } from '../../owner-gate.mjs';
 export default {
   id: 'aioffice.library',
   apiVersion: 1,
-  version: '0.2.0',
+  version: '0.2.1',
   displayName: 'AI Office library',
   description: 'Keeps a searchable copy of tasks, comments, decisions and files you add, inside the office only, and adds close past records to new tasks for AI staff.',
   author: 'AI Office',

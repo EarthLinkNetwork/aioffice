@@ -96,8 +96,9 @@ test('口: 状態を変える失敗は例外にせず画面に出す文を返す
 
 // ---- 下のタブ・画面の行き来
 
-test('下のタブの 3 つ目は「🗂️ ボード」、上の帯の題は「タスクボード」、札を開くと「課題」（戻るは ‹ タスクボード）', () => {
-  assert.deepEqual(MAIN_TABS[2], { id: 'board', icon: '🗂️', label: 'ボード' });
+test('下のタブの 3 つ目は「🗓️ 予定とタスク」。今のボードは会社のタブの中にあり、題は「タスクボード」、札を開くと「課題」（戻るは ‹ タスクボード）', () => {
+  assert.deepEqual(MAIN_TABS[2], { id: 'tasks', icon: '🗓️', label: '予定とタスク' });
+  assert.ok(!MAIN_TABS.some(t => t.id === 'board'));
   const s = push(root('board'), { name: 'issue', issue: ISSUES[0] });
   assert.equal(titleOf(root('board')[0]), 'タスクボード');
   assert.equal(titleOf(top(s)), '課題');
@@ -164,6 +165,31 @@ test('今週が期限: 今日から 6 日後まで（過ぎた物を含む）。
   assert.equal(dueThisWeek(issue({ due: '2026-11-20' }), NOW), true);
   assert.equal(dueThisWeek(issue({ due: '2026-11-28', column: 'done' }), NOW), false);
   assert.equal(dueThisWeek(issue(), NOW), false);
+});
+
+test('今日動いた: JST 当日 00:00〜23:59 の updatedAt かコメント createdAt を今日と見る（日跨ぎの境界・両方・どちらか・どちらも無し)', async () => {
+  const { isTodayJst, updatedToday } = await import('../apps/mobile/src/board/logic.ts');
+  // NOW を JST 当日の昼に固定して判定する（2026-11-27 の昼・JST は UTC+9）
+  const noon = Date.UTC(2026, 10, 27, 3, 0, 0); // 2026-11-27 12:00 JST
+  // JST 当日の境界: 00:00 JST（= 前日 15:00 UTC）は今日・23:59 JST は今日・前日 23:59 JST は今日でない
+  assert.equal(isTodayJst('2026-11-27T00:00:00+09:00', noon), true);
+  assert.equal(isTodayJst('2026-11-27T23:59:00+09:00', noon), true);
+  assert.equal(isTodayJst('2026-11-26T23:59:00+09:00', noon), false); // 日跨ぎの直前は今日でない
+  assert.equal(isTodayJst('2026-11-28T00:00:00+09:00', noon), false); // 日跨ぎの直後も今日でない
+  // UTC 表記でも JST の日で見る: 2026-11-26T15:00:00Z = 2026-11-27 00:00 JST は今日
+  assert.equal(isTodayJst('2026-11-26T15:00:00Z', noon), true);
+  assert.equal(isTodayJst('2026-11-26T14:59:00Z', noon), false);
+  assert.equal(isTodayJst(undefined, noon), false);
+  assert.equal(isTodayJst('こわれた', noon), false);
+  // updatedToday: 状態が今日変わった（updatedAt）／今日コメント（recent）／両方／どちらも無し
+  assert.equal(updatedToday(issue({ updatedAt: '2026-11-27T01:00:00Z' }), noon), true); // 10:00 JST
+  assert.equal(updatedToday(issue({ recent: [{ author: '担当', at: '2026-11-27T02:00:00Z', text: 'x' }] }), noon), true);
+  assert.equal(updatedToday(issue({ updatedAt: '2026-11-27T01:00:00Z', recent: [{ author: '担当', at: '2026-11-27T02:00:00Z', text: 'x' }] }), noon), true);
+  assert.equal(updatedToday(issue({ updatedAt: '2026-11-25T01:00:00Z', recent: [{ author: '担当', at: '2026-11-26T02:00:00Z', text: 'x' }] }), noon), false);
+  assert.equal(updatedToday(issue(), noon), false);
+  // 絞り込みの「今日動いた」で今日の課題だけ残る
+  const xs = [issue({ id: 'a', updatedAt: '2026-11-27T01:00:00Z' }), issue({ id: 'b', recent: [{ author: '担当', at: '2026-11-27T02:00:00Z', text: 'x' }] }), issue({ id: 'c', updatedAt: '2026-11-20T01:00:00Z' })];
+  assert.deepEqual(visible(xs, toggle(emptyFilter(), 'quick', 'today'), noon).map(x => x.id), ['a', 'b']);
 });
 
 test('絞り込みの中: 数の少ない物から並べ、0 の物は出さない。数は押した後の数（自分の種類は外して数える）', () => {

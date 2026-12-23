@@ -7,6 +7,9 @@ export const LIMITS = { title: 200, body: 8000, chain: 8, answer: 4000 };
 // 行を取った回が課題を作り終えずに止まった時、ほかの回が続きをするまでの時間（それより新しい行は、作っている途中とみなして触らない）
 export const STALE_MS = 2 * 60 * 1000;
 const str = (v, n) => (typeof v === 'string' ? v.trim().slice(0, n) : '');
+// 回覧の頼んだ人: 課題 X を作った人。アプリの会話の課題（作り手に結びつけの人が入る）は、今までどおり決めない
+const APP_CHAT_ORIGIN = 'plugin:aioffice.mobile:chat';
+export const requesterOfIssue = x => (x && x.originKind !== APP_CHAT_ORIGIN && x.createdByUserId) || null;
 const CLOSED = new Set(['done', 'cancelled']);
 const ANSWERED = new Set(['answered', 'accepted', 'rejected']);
 const GONE = new Set(['cancelled', 'expired', 'failed']);
@@ -393,7 +396,8 @@ export async function createRequest(deps, { companyId, issueId, actor, body }) {
   if (!x) return { status: 404, body: { error: '課題が見つかりません' } };
   const cfg = await deps.cfgOf(companyId);
   const memberships = await deps.memberships(companyId); // 本体が読ませるのは、この会社の member だけ
-  const plan = planRequest({ body, cfg, memberships, requesterUserId: x.createdByUserId || null });
+  // スマホアプリの会話の課題は、作り手に結びつけの人が入っても、今までどおり頼んだ人を決めない（null）
+  const plan = planRequest({ body, cfg, memberships, requesterUserId: requesterOfIssue(x) });
   if (plan.error) return { status: 422, body: { error: plan.error } };
   const mut = { actorAgentId: actor.agentId, actorRunId: actor.runId || null };
   // 同じ課題に同じ題の回覧が開いていれば、それを返す（担当が失敗の後に出し直しても 2 つ作らない・独立レビュー S2）

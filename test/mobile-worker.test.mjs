@@ -55,7 +55,7 @@ test('worker: approval.created の出来事で card を送り、口 /v1/tick の
     issues: { list: async () => [], listInteractions: async () => [] },
   };
   await plugin.definition.setup(ctx);
-  assert.deepEqual(Object.keys(handlers).sort(), ['approval.created', 'approval.decided', 'issue.comment.created', 'issue.created', 'plugin.*']);
+  assert.deepEqual(Object.keys(handlers).sort(), ['approval.created', 'approval.decided', 'issue.comment.created', 'issue.created', 'plugin.*', 'plugin.aioffice.tasks.tasks-bridge-result']);
   // コメントの出来事は、話の受け手の後に通知の報告の受け手を別に登録する（片方の失敗がもう片方を止めない）
   assert.equal(registered['issue.comment.created'].length, 2);
   assert.deepEqual(Object.keys(actions).sort(), ['keys.request', 'keys.revokeAll', 'keys.status', 'link.confirm', 'link.list', 'link.pending', 'link.remove', 'link.role', 'link.start', 'link.status']);

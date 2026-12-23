@@ -5,6 +5,8 @@ import type { AgentDirectory, Binding, BoardIssue, ChatMessage, DecisionRule, Me
 import { SAMPLE_ROWS, SAMPLE_SCREEN_DOC, SAMPLE_PLUGIN_KEY } from '../plugin-ui/sample.ts';
 import { BOARD_UNAVAILABLE } from '../board/logic.ts';
 import { CONFLICT, RULES_UNAVAILABLE } from '../rules/logic.ts';
+import { sampleApply, sampleMain, sampleProject, sampleTasks } from '../tasks/sample.ts';
+import { TASKS_PLUGIN_KEY } from '../tasks/logic.ts';
 
 const ago = (min: number) => new Date(Date.now() - min * 60000).toISOString();
 const inDays = (d: number) => new Date(Date.now() + d * 24 * 60 * 60000).toISOString();
@@ -159,6 +161,10 @@ const RULE_SEED = (): RuleItem[] => [
 export function createFakeClient(opts: { replyAfterMs?: number; board?: boolean; history?: boolean; rules?: boolean; screens?: boolean } = {}): NotifyClient {
   let stock = SAMPLE_ROWS();
   let screenRev = 1;
+  // 予定とタスクの見本（結びつけの人の文書。押した操作は見本の表で受け、結果を主の文書の results に載せる）
+  let taskItems = sampleTasks(Date.now()).items;
+  let taskRev = 1;
+  const taskResults: { clientActionId: string; ok: boolean; reason: string | null; at: string }[] = [];
   const doneActions = new Set<string>();
   let issues = ISSUES();
   let rules = RULE_SEED();
@@ -312,10 +318,23 @@ export function createFakeClient(opts: { replyAfterMs?: number; board?: boolean;
     // screens: false は口がまだ無いサーバーの見本（plugin のタブを出さない）。試しの plugin の画面を 1 つ置く
     async listScreens() {
       if (opts.screens === false) return null;
-      return { docs: [{ pluginKey: SAMPLE_PLUGIN_KEY, version: `v${screenRev}`, doc: SAMPLE_SCREEN_DOC(stock) }], at: now() };
+      return { docs: [{ pluginKey: SAMPLE_PLUGIN_KEY, version: `v${screenRev}`, doc: SAMPLE_SCREEN_DOC(stock) }, { pluginKey: TASKS_PLUGIN_KEY, version: `t${taskRev}`, doc: sampleMain(Date.now(), taskItems, taskResults) }], at: now() };
+    },
+    async screenDoc(_b, pluginKey, docId) {
+      if (opts.screens === false || pluginKey !== TASKS_PLUGIN_KEY || !docId.startsWith('p-')) return null;
+      return { body: sampleProject(docId.slice(2), taskItems), version: `t${taskRev}`, at: now() };
     },
     async screenAction(_b, pluginKey, a): Promise<ScreenActionResult> {
       if (opts.screens === false) return { ok: false, message: 'この画面の操作はまだ使えません' };
+      if (pluginKey === TASKS_PLUGIN_KEY) {
+        // 本物と同じく受けるだけ（202）。結果は次に読んだ主の文書の results で分かる
+        if (!taskResults.some(r => r.clientActionId === a.clientActionId)) {
+          const r = sampleApply(taskItems, a.actionId, a.params, (a.input ?? {}) as Record<string, unknown>, Date.now());
+          taskItems = r.items; taskRev += 1;
+          taskResults.push({ clientActionId: a.clientActionId, ok: r.ok, reason: r.reason, at: now() });
+        }
+        return { ok: true, applied: false };
+      }
       if (pluginKey !== SAMPLE_PLUGIN_KEY || a.actionId !== 'stock.move') return { ok: false, message: 'この操作は使えません' };
       if (doneActions.has(a.clientActionId)) return { ok: true, applied: true };
       const x = stock.find(r => r.id === a.params.rowId);
