@@ -27,12 +27,15 @@ export type Card = {
   inputs?: CardInput[];
   deadline: string | null;
   sections: CardSection[];
+  approvalReadingOrder?: boolean; // 相手の説明から始まる送信承認の表示順
   links: { label: string; url: string }[];
   createdAt: string | null;
   actions: CardAction[];
   tags?: CardTag[];
   ref?: string; // 元の課題の番号など（一覧の 2 行目に出す）
   bindingId?: string; // サーバーが付ける。どの会社の結びつけの件か（押す・見たにする時の宛先）
+  requestVersion?:string;
+  failureAt?:number;
   requestedBy?: { agentId: string } | { userId: string } | null; // 件を作った・依頼した担当（「決められない — 担当と話す」の相手）
   // 出どころ（plugin が付ける 'secretary' | 'report' | 外の仕組みの名前）。古い plugin は元の課題 { issueId } をこの欄に入れている。
   // どちらの形でも読めるよう originOf で読む（文字でなければ card の id と種類から推し量る）
@@ -52,6 +55,7 @@ export type Card = {
 // help: 問いの説明・options[].description: 選ぶとどうなるかの一行・freeLabel / freePlaceholder: 書く欄の見出しと何を書くか・
 // freeIsChoice: 書く欄も選択肢の 1 つ（1 つを選ぶ問いでは、選ぶ物と書いた文のどちらか一方だけ）
 export type CardQuestion = {
+  exclusiveIds?: string[]; optional?: boolean; when?: {questionId:string; optionId:string};
   id: string; text: string; options: { id: string; label: string; description?: string }[]; multiSelect: boolean; allowFreeText: boolean; recommended?: string;
   help?: string; freeLabel?: string; freePlaceholder?: string; freeIsChoice?: boolean;
 };
@@ -71,12 +75,12 @@ export const commonActions = (c: Card): CardAction[] => c.actions.filter(a => is
 // 画面に出す要約: 頭の「会社 · 担当」は別の行に出すので外す。本文の先頭から作った要約は出さない（本文と 2 回出さない）
 export function shownSummary(c: Card): string {
   if (c.summaryDerived) return '';
-  const s = c.summary || '';
+  const s = c.risk === 'external-send' ? c.summary || '' : readable(c.summary || '');
   return c.from && s.startsWith(`${c.from}\n`) ? s.slice(c.from.length + 1) : c.from && s === c.from ? '' : s;
 }
 
 // 外への送信・お金・取り消せない件は、開いて全文を見てから決める（一覧から見たにしない・確かめの画面を挟む）
-export const isGuarded = (c: Card) => c.risk !== 'internal';
+export const isGuarded = (c: Card) => c.kind === 'approval' || c.risk !== 'internal';
 // お知らせ（ボタンで決める件ではない）は一覧から払わない。開いて「閉じる」で見たにする（承認するまでは翌日また出る）
 export const isNotice = (c: Card) => c.kind === 'notice';
 
@@ -119,7 +123,7 @@ export function relTime(iso: string | null, now = Date.now()) {
 }
 
 export const sectionTitle = (s: CardSection) =>
-  s.kind === 'outgoing' ? '送る本文（全文）' : s.kind === 'original' ? s.label || '元の文' : s.kind === 'caution' ? '注意' : s.kind === 'steps' ? s.label || 'すること' : s.kind === 'body' ? (s.full === true && s.label ? s.label : '詳細') : s.label;
+  s.kind === 'outgoing' ? (s.label === '本文' ? '本文（全文）' : '送る本文（全文）') : s.kind === 'original' ? s.label || '元の文' : s.kind === 'caution' ? '注意' : s.kind === 'steps' ? s.label || 'すること' : s.kind === 'body' ? (s.full === true && s.label ? s.label : '詳細') : s.label;
 
 // ---- 出どころ（秘書・開発・報告）と、判断に要る 4 つ（TestFlight の指摘 F1・F2・F3） ----
 export const ORIGINS: { key: CardOrigin; label: string }[] = [
@@ -144,7 +148,30 @@ export const BRIEF_PARTS: { key: keyof CardBrief; label: string }[] = [
   { key: 'now', label: '今' },
   { key: 'ask', label: '決めてほしい事' },
 ];
-const briefText = (v: unknown): string => (typeof v === 'string' ? v.trim().slice(0, BRIEF_MAX) : '');
+// 表示直前だけで照合情報を外す。引用符内の括弧・入れ子・旧版の途中で切れた JSON に対応。
+export function readable(text: string) {
+  let s = text;
+  const marker = /\bmail-(?:case|batch)\s*[:：]\s*(?=[{[]|$)/im;
+  let match;
+  while ((match = marker.exec(s))) {
+    let end = match.index + match[0].length;
+    let depth = 0, quote = false;
+    for (; end < s.length; end++) {
+      const ch = s[end];
+      if (quote && ch === '\\') { end++; continue; }
+      if (ch === '"') quote = !quote;
+      if (quote) continue;
+      if (ch === '{' || ch === '[') depth++;
+      if ((ch === '}' || ch === ']') && --depth === 0) { end++; break; }
+    }
+    s = s.slice(0, match.index).trimEnd() + '\n' + s.slice(end).trimStart();
+  }
+  return s.replace(/(?:元の通知\s*)?-\s*経路[:：]\s*Slack\s+[^（\n]+（[A-Z0-9]{8,}）/gi,'')
+    .replace(/(?:-\s*)?ID[:：]\s*[A-Z0-9]{8,}:\d{9,}\.\d+(?:#\d+)?/gi,'')
+    .replace(/(?:題[:：]\s*)?\[Slack\]\s*[A-Z0-9]{8,}:\d{9,}\.\d+(?:#\d+)?\s*/gi, '').trim();
+}
+
+const briefText = (v: unknown): string => (typeof v === 'string' ? readable(v).slice(0, BRIEF_MAX) : '');
 // サーバーの brief を描ける形にそろえる。形が違う・4 つとも空なら null（今の詳細を出す）
 export function briefOf(c: Pick<Card, 'brief'>): CardBrief | null {
   const b = c.brief as Record<string, unknown> | null | undefined;
@@ -186,4 +213,25 @@ export function shownSections(c: Card, opts: { summaryShown?: boolean } = {}): C
   const summary = opts.summaryShown === false ? '' : shownSummary(c);
   const seen = [summary, ...(brief ? BRIEF_PARTS.map(p => brief[p.key]) : [])];
   return dedupeSections(base, seen);
+}
+
+// 受信時の表示用コピー。原文、実際の送信内容と照合・操作キーは変更しない。
+export function visibleCard(c:Card):Card {
+  const clean = (s:string) => readable(s || '');
+  const sections = c.sections.map(s => {
+    if (s.kind==='original'||s.kind==='outgoing'||/^(本文|送信本文|宛先|件名|文案)$/.test(s.label)) return s;
+    return {...s,text:clean(s.text),fields:s.fields?.map(f=>/^(宛先|件名|本文)$/.test(f.label)?f:{...f,value:clean(f.value)})};
+  });
+  return {...c,sections,title:clean(c.title),brief:briefOf(c),
+    summary:c.risk==='external-send'?c.summary:clean(c.summary),
+    questions:c.questions?.map(q=>({...q,text:clean(q.text),help:q.help&&clean(q.help)}))};
+}
+
+// 承認対象は差出人の明示だけを使う。類似する表題だけで署名・送信範囲を推測しない。
+export function consentScope(c:Card) {
+  return c.kind==='approval' && c.risk==='internal' && !c.sections.some(s=>s.kind==='outgoing') &&
+    /規約同意の承認/.test(c.title) && /契約書閲覧に必要な/.test(c.summary) &&
+    /同意して契約書を取得・確認します/.test(c.summary) &&
+    c.sections.some(s=>s.label==='経緯' && /個別契約への合意は別.+承認を求めます/.test(s.text)) &&
+    c.sections.some(s=>s.label==='前の答え' && /規約同意の承認へ進む.+選択/.test(s.text));
 }

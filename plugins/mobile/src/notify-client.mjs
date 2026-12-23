@@ -11,6 +11,7 @@
 // - 結びつけ: code を出す → 状態を読む（waiting | claimed | active | rejected | expired | revoked・claimed の時は名乗り出た人の email）→ code を出した本人が確認・断る → 外す
 const enc = encodeURIComponent;
 export const NOTIFY_API = {
+  putResolved: (bindingId, cardId) => ['PUT', `/api/v1/plugin/bindings/${enc(bindingId)}/resolved-cards/${enc(cardId)}`],
   putCard: (bindingId, cardId) => ['PUT', `/api/v1/plugin/bindings/${enc(bindingId)}/cards/${enc(cardId)}`],
   deleteCard: (bindingId, cardId) => ['DELETE', `/api/v1/plugin/bindings/${enc(bindingId)}/cards/${enc(cardId)}`],
   pendingActions: () => ['GET', '/api/v1/plugin/actions?status=pending'],
@@ -22,6 +23,7 @@ export const NOTIFY_API = {
   // アプリの話（チャット）。契約: docs/review/2026-11-14-app-chat-spec.md「口の形」
   putAgents: bindingId => ['PUT', `/api/v1/plugin/bindings/${enc(bindingId)}/agents`],
   chatPending: () => ['GET', '/api/v1/plugin/chat/pending'],
+  chatFile: (messageId,fileId) => ['GET', `/api/v1/plugin/chat/messages/${enc(messageId)}/files/${enc(fileId)}`],
   chatSent: messageId => ['POST', `/api/v1/plugin/chat/messages/${enc(messageId)}/sent`],
   putThreadStatus: (bindingId, threadId) => ['PUT', `/api/v1/plugin/bindings/${enc(bindingId)}/threads/${enc(threadId)}/status`],
   // plugin から話を始める（今日の秘書など・同じ key は同じ threadId）
@@ -70,6 +72,7 @@ export function createNotifyClient({ baseUrl, getKey, fetch = globalThis.fetch, 
     return json;
   }
   return {
+    putResolved: (bindingId, cardId, body) => call('putResolved', [bindingId, cardId], body),
     putCard: ({ bindingId, cardId, version, push, card }) => call('putCard', [bindingId, cardId], { version, push: !!push, card }),
     deleteCard: ({ bindingId, cardId }) => call('deleteCard', [bindingId, cardId]),
     pendingActions: async () => { const r = await call('pendingActions', []); return Array.isArray(r?.actions) ? r.actions : []; },
@@ -82,6 +85,7 @@ export function createNotifyClient({ baseUrl, getKey, fetch = globalThis.fetch, 
     // companyId: 通知 API は結びつけと会社の対応をこれでしか知らない（会社の画面の中身はこれを送った結びつけにだけ出る）
     putAgents: (bindingId, { departments, secretaryId, companyId }) => call('putAgents', [bindingId], { departments, secretaryId: secretaryId ?? null, companyId }),
     chatPending: async () => { const r = await call('chatPending', []); return Array.isArray(r?.messages) ? r.messages : []; },
+    chatFile: (messageId,fileId) => call('chatFile',[messageId,fileId]),
     chatSent: (messageId, { issueId, commentId }) => call('chatSent', [messageId], { issueId, ...(commentId ? { commentId } : {}) }),
     putThreadStatus: (bindingId, threadId, { status, handedTo }) => call('putThreadStatus', [bindingId, threadId], { status, ...(handedTo ? { handedTo } : {}) }),
     // 話を始める: 201 { threadId, created: true }・同じ key の 2 回目は 200 { threadId, created: false }・agentId が担当の一覧に無ければ 404

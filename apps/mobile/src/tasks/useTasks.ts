@@ -29,12 +29,17 @@ export function useTasks(client: NotifyClient, bindingId: string | null, onToast
   pendRef.current = pending;
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
 
+  // 一覧の更新前に始まった取得が、後から古い工程・担当を上書きしないようにする。
+  const docVersion = useRef<string | null>(null);
+  const reads = useRef(new Map<string,symbol>());
   const loadProject = useCallback(async (projectId: string, docId?: string) => {
     const b = bRef.current;
     if (!b) return null;
+    const read=Symbol();
+    reads.current.set(projectId,read);
     try {
       const r = await client.screenDoc(b, TASKS_PLUGIN_KEY, docId ?? `p-${projectId}`);
-      if (bRef.current !== b) return null;
+      if (bRef.current !== b || reads.current.get(projectId)!==read) return null;
       const d = r ? parseProject(r.body) : null;
       if (d) setDocs(x => ({ ...x, [projectId]: d }));
       return d;
@@ -51,6 +56,11 @@ export function useTasks(client: NotifyClient, bindingId: string | null, onToast
       const e = page?.docs.find(d => d.pluginKey === TASKS_PLUGIN_KEY) ?? null;
       const m = e ? parseMain(e.doc) : null;
       if (!m) { setState(s => (s === 'ready' ? s : 'none')); return; }
+      if(!e?.version || e.version!==docVersion.current) {
+        reads.current.clear();
+        setDocs({});
+        docVersion.current=e?.version??null;
+      }
       setMain(m); setVersion(e?.version ?? ''); setState('ready');
       const done = settle(pendRef.current, m.results, Date.now());
       setPending(done.pending);
@@ -60,6 +70,7 @@ export function useTasks(client: NotifyClient, bindingId: string | null, onToast
   }, [client, loadProject]);
 
   useEffect(() => {
+    docVersion.current=null; reads.current.clear();
     setMain(null); setDocs({}); setPending([]); setDenied([]); setState('loading');
     if (bindingId) reload(); else setState('none');
     return () => { for (const t of timers.current) clearTimeout(t); timers.current = []; };

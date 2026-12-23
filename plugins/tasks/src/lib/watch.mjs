@@ -6,7 +6,7 @@ import { addDays, jstDate, jstMinutes, toMs, DAY, MIN } from './dates.mjs';
 import { OPEN_STATUSES, isCancelled } from './shape.mjs';
 import { indexItems, progressOfItem } from './tree.mjs';
 import { eventOccurrences } from './recur.mjs';
-import { isMine } from './filter.mjs';
+import { isMine, aiWaiting, promisedYesterday } from './filter.mjs';
 
 export const WATCH = Object.freeze({
   staleDays: 7, // 進行中のまま動いていない日数
@@ -25,19 +25,22 @@ export function watchFor({ userId, items, ownProjectIds = new Set(), handoffs = 
   const live = (items || []).filter(i => !i.archivedAt && !isCancelled(i));
   const index = indexItems(live);
   const tasks = live.filter(i => i.kind === 'task');
-  const mineOpen = tasks.filter(i => OPEN_STATUSES.includes(i.status) && isMine(i, userId, ownProjectIds));
+  const delegated = new Set(handoffs.filter(h => ['claimed', 'open'].includes(h.state)).map(h => h.itemId));
+  const waiting = i => aiWaiting(i) || (!i.work && delegated.has(i.id));
+  const mineOpen = tasks.filter(i => OPEN_STATUSES.includes(i.status) && !waiting(i) && isMine(i, userId, ownProjectIds));
   const split = new Map();
   for (const i of live) if (i.kind === 'event' && i.recurOriginId && i.recurDate) split.set(i.recurOriginId, (split.get(i.recurOriginId) || new Set()).add(i.recurDate));
   const eventsOn = day => live.filter(i => i.kind === 'event' && ownProjectIds.has(i.projectId)).flatMap(i => eventOccurrences(i, day, day, split.get(i.id)).filter(o => o.date === day).map(o => ({ item: i, startsAt: o.startsAt, endsAt: o.endsAt })));
   const staleBefore = toMs(now) - WATCH.staleDays * DAY;
   const byItem = new Map(live.map(i => [i.id, i]));
   const fired = new Set(fires.map(f => `${f.reminderId}|${f.occurrence ?? ''}`));
-  const handoffFor = h => !h.seenAt && byItem.has(h.itemId) && (h.byUserId === userId || isMine(byItem.get(h.itemId), userId, ownProjectIds));
+  const handoffFor = h => !h.seenAt && OPEN_STATUSES.includes(byItem.get(h.itemId)?.status) && (h.byUserId === userId || isMine(byItem.get(h.itemId), userId, ownProjectIds));
   return {
     today,
     dueToday: mineOpen.filter(i => i.dueDate === today),
     dueTomorrow: mineOpen.filter(i => i.dueDate === tomorrow),
     overdue: mineOpen.filter(i => i.dueDate && i.dueDate < today),
+    yesterday: mineOpen.filter(i => promisedYesterday(i, today)),
     eventsToday: eventsOn(today),
     eventsTomorrow: eventsOn(tomorrow),
     stale: mineOpen.filter(i => i.status === 'doing' && (toMs(i.updatedAt) ?? Infinity) < staleBefore),
@@ -46,7 +49,7 @@ export function watchFor({ userId, items, ownProjectIds = new Set(), handoffs = 
     handoffDone: handoffs.filter(h => h.state === 'finished' && handoffFor(h)),
     // 担当への依頼が取りやめになった物（「担当が終えた」とは言わない。「完了にしますか」も聞かない）
     handoffCancelled: handoffs.filter(h => h.state === 'cancelled' && handoffFor(h)),
-    remindersDue: remindersDue({ userId, reminders, fired, byItem, split, now }),
+    remindersDue: remindersDue({ userId, reminders, fired, byItem, split, now }).filter(({ item }) => item.kind === 'event' || (OPEN_STATUSES.includes(item.status) && !waiting(item))),
     // (b) 自分が持ち主のプロジェクトで、担当がほかの人の物の遅れ
     othersOverdue: tasks.filter(i => OPEN_STATUSES.includes(i.status) && ownProjectIds.has(i.projectId) && i.assigneeUserId && i.assigneeUserId !== userId && i.dueDate && i.dueDate < today),
   };
@@ -137,11 +140,13 @@ export function planUrgent(urgent, { now, sentToday = 0, perDay = WATCH.urgentPe
 export function digestOf(watch, notices = []) {
   const n = {
     dueToday: watch.dueToday.length, dueTomorrow: watch.dueTomorrow.length, overdue: watch.overdue.length,
+    yesterday: (watch.yesterday || []).length,
     eventsToday: watch.eventsToday.length, eventsTomorrow: watch.eventsTomorrow.length,
     stale: watch.stale.length, parentsDone: watch.parentsDone.length, handoffDone: watch.handoffDone.length, handoffCancelled: (watch.handoffCancelled || []).length,
     othersOverdue: watch.othersOverdue.length, othersDone: (watch.othersDone || []).length, notices: notices.length,
   };
   const ids = [
+    ...(watch.yesterday || []).map(i => `yesterday:${i.id}`),
     ...['dueToday', 'dueTomorrow', 'overdue', 'stale', 'parentsDone', 'othersOverdue'].flatMap(k => watch[k].map(i => `${k}:${i.id}`)),
     ...['eventsToday', 'eventsTomorrow'].flatMap(k => watch[k].map(e => `${k}:${e.item.id}:${e.startsAt}`)),
     ...watch.handoffDone.map(h => `handoff:${h.id}`), ...(watch.handoffCancelled || []).map(h => `handoffCancelled:${h.id}`),...(watch.othersDone || []).map(x => `othersDone:${x.event.id}`), ...notices.map(x => `notice:${x.event.id}`),

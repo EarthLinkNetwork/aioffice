@@ -1,9 +1,12 @@
 // 予定とタスク: 試験用のメモリの上の store（src/store.mjs と同じ関数の名前と答えの形）。SQL は解釈しない。
 // 見える・書けるは、本物の文と同じく scope の行の判定（scope.role）で決める。呼ばれた時の人（scope.userId）を全部記録する。
+import { changesItem } from '../plugins/tasks/src/lib/history.mjs';
 const clone = v => (v == null ? v : structuredClone(v));
 const SCOPE_FIRST = new Set(['insertNote', 'getNote', 'decideNote', 'fireReminder', 'reminderFires', 'eventsFor', 'listProjects', 'getProject', 'getInbox', 'projectShares', 'projectTree', 'listItems', 'getItem', 'getItems', 'getOccurrence', 'labelsOfOwners', 'itemLabels', 'ownLabel', 'ownLabelByName', 'comments', 'files', 'fileRow', 'fileChunk', 'history', 'notes', 'handoffs', 'handoffRow', 'openHandoff', 'reminders', 'lastOps', 'eventsAfter', 'insertProject', 'patchProject', 'putShare', 'endShare', 'unassignUser', 'insertItems', 'patchItem', 'moveTree', 'addLabels', 'removeLabels', 'setLabels', 'dropForeignLabels', 'insertComment', 'insertFile', 'putChunk', 'completeFile', 'removeFile', 'markUndone', 'insertLabel', 'patchLabel', 'putReminder', 'removeReminder', 'claimHandoff', 'setHandoff']);
 const USER_FIRST = new Set(['openConfirm', 'getConfirm', 'decideConfirm', 'tickState', 'setTickState', 'usedBytes', 'savedFilters', 'savedFilterByName', 'getOp', 'claimOp', 'retakeOp', 'finishOp', 'releaseOp', 'planOp', 'ensureInbox', 'saveFilter', 'removeFilter']);
 
+SCOPE_FIRST.add('sentHandoffs');
+USER_FIRST.add('workLinks');
 const sameFire = (a, b) => a.companyId === b.companyId && a.userId === b.userId && a.noticeId === b.noticeId && a.targetDay === b.targetDay && a.slotDay === b.slotDay;
 
 export function fakeStore(seed = {}) {
@@ -155,7 +158,8 @@ export function fakeStore(seed = {}) {
     },
     completeFile: async (scope, fileId) => { const f = D.files.find(x => x.id === fileId); if (!f || f.completeAt || !writes(scope, I(f.itemId).projectId) || D.chunks.filter(c => c.fileId === fileId).length !== f.chunks) return 0; f.completeAt = now(); return 1; },
     removeFile: async (scope, fileId) => { const f = D.files.find(x => x.id === fileId); if (!f || f.removedAt) return 0; const i = I(f.itemId); if (!writes(scope, i.projectId) || !(P(i.projectId).ownerUserId === scope.userId || f.addedBy === scope.userId)) return 0; f.removedAt = now(); return 1; },
-    insertEvents: async rows => { let n = 0; for (const e of rows) { if (D.events.some(x => x.id === e.id)) continue; D.events.push({ ...clone(e), seq: ++seq, undoneAt: null, createdAt: now() }); n++; } return n; },
+    // 本物と同じ: 物の欄を変えた履歴の時刻は、その物の updatedAt にそろえる
+    insertEvents: async rows => { let n = 0; for (const e of rows) { if (D.events.some(x => x.id === e.id)) continue; D.events.push({ ...clone(e), seq: ++seq, undoneAt: null, createdAt: (changesItem(e.action) && I(e.itemId)?.updatedAt) || now() }); n++; } return n; },
     markUndone: async (scope, ids) => { let n = 0; for (const e of D.events) if (ids.includes(e.id) && e.actorUserId === scope.userId && !e.undoneAt) { e.undoneAt = now(); n++; } return n; },
     insertLabel: async (scope, row) => { if (D.labels.some(l => l.id === row.id || (l.ownerUserId === scope.userId && l.name === row.name))) return 0; D.labels.push({ id: row.id, ownerUserId: scope.userId, name: row.name, color: row.color ?? '', archivedAt: null }); return 1; },
     patchLabel: async (scope, id, patch) => { const l = D.labels.find(x => x.id === id && x.ownerUserId === scope.userId); if (!l) return 0; for (const k of ['name', 'color']) if (Object.hasOwn(patch, k)) l[k] = patch[k]; if (Object.hasOwn(patch, 'archived')) l.archivedAt = patch.archived ? now() : null; return 1; },
@@ -190,6 +194,8 @@ export function fakeStore(seed = {}) {
     getConfirm: async (userId, id) => { const c = D.confirms.get(id); return c && c.userId === userId ? clone(c) : null; },
     decideConfirm: async (userId, id, answer, nowIso) => { const c = D.confirms.get(id); if (!c || c.userId !== userId || c.state !== 'open' || !(c.expiresAt > nowIso)) return 0; c.state = answer; return 1; },
     // 見張りの人ごとの覚え・知らせた回・語りかけの課題
+    workLinks: async userId => [...D.tick].filter(([k]) => k.startsWith(`${userId}|work:`)).map(([, v]) => clone(v)),
+    sentHandoffs: async (scope, companyId) => D.handoffs.filter(h => h.byUserId === scope.userId && h.companyId === companyId && h.issueId && sees(scope, I(h.itemId)?.projectId)).map(clone),
     tickState: async (userId, key) => (D.tick.has(`${userId}|${key}`) ? { value: clone(D.tick.get(`${userId}|${key}`)), updatedAt: null } : null),
     setTickState: async (userId, key, value) => { D.tick.set(`${userId}|${key}`, clone(value)); return 1; },
     // 表と同じ 2 つの一意の鍵（課題の id・会社と人と日）。どちらかが重なれば何もしない

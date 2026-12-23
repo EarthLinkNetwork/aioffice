@@ -37,7 +37,9 @@ test('worker: approval.created の出来事で card を送り、口 /v1/tick の
   const handlers = {}; const registered = {}; const actions = {}; const logs = [];
   const approvals = [{ id: 'a1', companyId: CO, type: 'request_board_approval', status: 'pending', payload: { title: '返信の承認', summary: '取引先 A 社から 12 月 3 日に届いた見積もりの依頼への返信です。本文は下に書きました。', body: 'お世話になっております。見積もりを添えてお送りします。', to: 'a@example.com' }, createdAt: '2026-11-10T00:00:00Z' }];
   const decided = [];
+  const tools = {};
   const ctx = {
+    tools: {register(name,decl,fn){tools[name]={decl,fn}}},
     config: { get: async () => ({ notifyUrl: srv.url, notifyKey: { type: 'secret_ref', secretId: 's1' } }) },
     secrets: { resolve: async () => KEY },
     http: { fetch: (u, i) => fetch(u, i) },
@@ -58,6 +60,8 @@ test('worker: approval.created の出来事で card を送り、口 /v1/tick の
   assert.deepEqual(Object.keys(handlers).sort(), ['approval.created', 'approval.decided', 'issue.comment.created', 'issue.created', 'plugin.*', 'plugin.aioffice.library.library-bridge-result', 'plugin.aioffice.tasks.tasks-bridge-result']);
   // コメントの出来事は、話の受け手の後に通知の報告の受け手を別に登録する（片方の失敗がもう片方を止めない）
   assert.equal(registered['issue.comment.created'].length, 2);
+  assert.deepEqual(Object.keys(tools),['mobile_chat_file']);
+  assert.ok((await tools.mobile_chat_file.fn({messageId:'no',fileId:'none'},{companyId:CO,agentId:'other',runId:'r'})).error);
   assert.deepEqual(Object.keys(actions).sort(), ['keys.request', 'keys.revokeAll', 'keys.status', 'link.confirm', 'link.list', 'link.pending', 'link.remove', 'link.role', 'link.start', 'link.status']);
   // 判断の key の操作は、画面から送る値の人でなく本体のログインで決まる人（actor）で動く。hostUrl が無い会社では依頼を作らない
   assert.deepEqual(await actions['keys.request']({ userId: 'u1' }, { companyId: CO, actor: { type: 'agent', agentId: 'g1' } }), { ok: false, reason: 'not-configured' });
@@ -76,6 +80,24 @@ test('worker: approval.created の出来事で card を送り、口 /v1/tick の
   assert.deepEqual(srv.s.deletes, [{ bid: 'b1', cid: 'approval:co1:a1' }]);
   assert.equal((await tickApi('sync')).status, 200);
   assert.equal((await tickApi('nope')).status, 400);
+  const checkPush = userId => plugin.definition.onApiRequest({
+    routeKey: 'tick', companyId: CO, query: { what: 'decision-push' },
+    actor: { actorType: 'user', userId }, body: { owner: 'u1', ids: ['d1', 'd2', 'd3'] },
+  });
+  const key = 'company|' + CO + '|mobile|sent';
+  const before = state.get(key);
+  state.set(key, {
+    ['decision:' + CO + ':d1']: { recipients: { b1: 'v' }, pushedTo: ['b1'] },
+    ['decision:' + CO + ':d2']: { recipients: { b1: 'v' } },
+  });
+  assert.deepEqual((await checkPush('u1')).body.ids, ['d1']);
+  assert.deepEqual((await checkPush('u1')).body.pending, []);
+  state.set('company|' + CO + '|mobile|decisionKeys', { u1: { key: 'demo' } });
+  assert.deepEqual((await checkPush('u1')).body.pending, ['d3']);
+  state.set('company|' + CO + '|mobile|decisionKeys', {});
+  assert.equal((await checkPush('u2')).status, 403);
+  assert.equal((await checkPush(undefined)).status, 403);
+  state.set(key, before);
   assert.equal(srv.s.puts.length, 1);
   assert.ok(!logs.join('\n').includes(KEY));
 });
@@ -131,4 +153,29 @@ test('manifest: 本体の形に合い、結びつけの画面の route はお知
   const ui = await import('node:fs').then(fs => fs.readFileSync(new URL('../plugins/mobile/src/ui.mjs', import.meta.url), 'utf8'));
   assert.match(ui, new RegExp(`PAGE_ROUTE = '${PAGE_ROUTE}'`));
   for (const s of UI_SLOTS) assert.match(ui, new RegExp(`export function ${s.exportName}\\b`));
+});
+
+test('worker: 工程の口 /v1/work-plans は、本体の認証で決まる人だけに答え、query や本文の人を使わない', async () => {
+  const manifest = (await import('../plugins/mobile/src/manifest.mjs')).default;
+  const route = manifest.apiRoutes.find(r => r.routeKey === 'work-plans');
+  assert.deepEqual([route.method, route.path, route.auth, route.companyResolution], ['GET', '/v1/work-plans', 'board', { from: 'query', key: 'companyId' }]);
+  const rows = [{ bindingId: 'b1', userId: 'u1', mirror: true, plan: { mode: 'flow', steps: [{ title: 'step', done: false }] }, work: { key: 'issue:p', issueId: 'p', title: 'hidden title', state: 'todo', updatedAt: '2026-12-20T00:00:00.000Z' } }];
+  const writes = [];
+  const ctx = {
+    config: { get: async () => ({}) }, secrets: { resolve: async () => KEY }, http: { fetch: (u, i) => fetch(u, i) },
+    events: { on: () => {}, emit: async () => {} }, data: { register: () => {} }, actions: { register: () => {} }, logger: { warn: () => {}, info: () => {} },
+    state: { get: async x => (x.stateKey === 'linkedWork' && x.scopeId === CO ? structuredClone(rows) : undefined), set: async x => { writes.push(x.stateKey); } },
+  };
+  await plugin.definition.setup(ctx);
+  const ask = (actor, companyId = CO) => plugin.definition.onApiRequest({ routeKey: 'work-plans', method: 'GET', companyId, query: { companyId, userId: 'u1' }, params: {}, body: { userId: 'u1' }, actor });
+  // 起動の直後は、本人にも「まだ確かめられない」とだけ答える
+  assert.deepEqual(await ask({ actorType: 'user', actorId: 'u1', userId: 'u1' }), { status: 200, body: { v: 1, ready: false, plans: [] } });
+  assert.deepEqual((await ask({ actorType: 'user', actorId: 'u2', userId: 'u2' })).body, { v: 1, ready: true, plans: [] });
+  assert.deepEqual((await ask({ actorType: 'user', actorId: 'u1', userId: 'u1' }, 'co2')).body, { v: 1, ready: true, plans: [] });
+  for (const actor of [undefined, { actorType: 'user', actorId: 'u1' }, { actorType: 'user', actorId: 'u1', userId: '' }, { actorType: 'agent', actorId: 'g1', agentId: 'g1', userId: 'u1' }]) {
+    const r = await ask(actor);
+    assert.equal(r.status, 403);
+    assert.ok(!('plans' in r.body));
+  }
+  assert.deepEqual(writes, []);
 });

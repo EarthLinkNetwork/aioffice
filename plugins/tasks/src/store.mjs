@@ -6,6 +6,8 @@
 // 例外: 人の行（ops・saved_filters・tick_state・confirms・talk_owners・labels の持ち主の集まり）は user_id = 決めた人 で絞る。
 // 見張りの片付け（sweep）は人に結び付かない行だけを触り、中身を返さない。
 
+import { changesItem } from './lib/history.mjs';
+
 const ID_LIST_MAX = 5000;
 const csvIds = ids => {
   const list = [...new Set((ids || []).filter(v => typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v)))];
@@ -256,6 +258,16 @@ export function createStore(db) {
     async getOp(userId, opId) {
       return mapOp((await q(`SELECT * FROM ${T('ops')} WHERE user_id = $1 AND op_id = $2`, [userId, opId]))[0]) || null;
     },
+    // 人ごとの覚え。連携元の識別子と状態だけを残し、本文は置かない。
+    async workLinks(userId) {
+      return (await q(`SELECT value FROM ${T('tick_state')} WHERE user_id = $1 AND key LIKE 'work:%'`, [userId])).map(r => js(r.value));
+    },
+    // 既存の引き渡しとの照合。本人がこの会社で作った、今も見えるものだけ。
+    async sentHandoffs(scope, companyId) {
+      const P = params(scope.params);
+      return (await q(`SELECT h.item_id, h.issue_id FROM ${T('handoffs')} h JOIN ${ITEM_FROM} ON i.id = h.item_id WHERE h.by_user_id = $1 AND h.company_id = ${P.p(companyId)} AND h.issue_id IS NOT NULL AND ${W(scope)}`, P.vals))
+        .map(r => ({ itemId: r.item_id, issueId: r.issue_id }));
+    },
     async tickState(userId, key) {
       const r = (await q(`SELECT value, updated_at FROM ${T('tick_state')} WHERE user_id = $1 AND key = $2`, [userId, key]))[0];
       return r ? { value: js(r.value), updatedAt: iso(r.updated_at) } : null;
@@ -355,14 +367,17 @@ export function createStore(db) {
     },
     // 書ける人（asAssignee: 見えるだけでも自分が担当の物。その時は状態だけ。ほかの欄が来たら投げる）
     // touch: 欄を変えずに updated_at・updated_by だけを進める（ラベルだけの変更。止まった時に見張りが予定の履歴を埋める目印）
-    patchItem(scope, itemId, patch, { asAssignee = false, touch = false } = {}) {
+    patchItem(scope, itemId, patch, { asAssignee = false, touch = false, attachAt } = {}) {
       const keys = Object.keys(patch || {});
       if (asAssignee && keys.some(k => k !== 'status')) throw new Error('tasks store: a person in charge with view only may change the status only');
       const P = params(scope.editParams);
       const sets = itemSets(patch || {}, P);
       if (!sets.length && !touch) throw new Error('tasks store: nothing to change');
       const cond = asAssignee ? `(${WE(scope)} OR (${W(scope)} AND i.assignee_user_id = $1))` : WE(scope);
-      return x(`UPDATE ${T('items')} i SET ${[...sets, 'updated_by = $1', 'updated_at = now()'].join(', ')} FROM ${T('projects')} p WHERE p.id = i.project_id AND i.id = ${P.p(itemId)} AND ${cond}`, P.vals);
+      // ISO はミリ秒、DB はマイクロ秒。取得したミリ秒の範囲と親なしを同時に確認する。
+      const stamp=attachAt ? P.p(attachAt,'timestamptz') : null;
+      const orphan=stamp ? ` AND i.parent_id IS NULL AND i.updated_at >= ${stamp} AND i.updated_at < ${stamp} + interval '1 millisecond'` : '';
+      return x(`UPDATE ${T('items')} i SET ${[...sets, 'updated_by = $1', 'updated_at = now()'].join(', ')} FROM ${T('projects')} p WHERE p.id = i.project_id AND i.id = ${P.p(itemId)} AND ${cond}${orphan}`, P.vals);
     },
     // 木ごと別のプロジェクトへ（全部の行を 1 文で。元と先の両方に書ける時だけ）
     moveTree(scope, itemIds, srcProjectId, dstProjectId, rootId, rootParentId = null) {
@@ -422,12 +437,15 @@ export function createStore(db) {
       return x(`UPDATE ${T('item_files')} f SET removed_at = now() FROM ${T('items')} i, ${T('projects')} p WHERE f.id = ${P.p(fileId)} AND i.id = f.item_id AND p.id = i.project_id AND f.removed_at IS NULL AND (p.owner_user_id = $1 OR f.added_by = $1) AND ${WE(scope)}`, P.vals);
     },
     // 履歴（変更の文が条件を通った後に書く。id は opId から決まる）
+    // 物の欄を変えた履歴の時刻は、その物の updated_at にそろえる。別の文で書くので now() だと数 ms 後になり、
+    // その版を見て変えた人を「後からほかの人が変えた」と誤って断る（lib/history.mjs の laterByOther）
     insertEvents(rows) {
       const list = (rows || []).filter(Boolean);
       if (!list.length) return 0;
       const P = params();
-      const values = list.map(e => `(${[P.p(e.id), P.p(e.opId), P.p(e.projectId), P.p(e.itemId ?? null, 'text'), P.p(e.actorUserId), P.p(e.via || 'screen'), P.p(e.action), P.p(e.oldValue == null ? null : JSON.stringify(e.oldValue), 'jsonb'), P.p(e.newValue == null ? null : JSON.stringify(e.newValue), 'jsonb'), P.p(e.targetUserId ?? null, 'text')].join(', ')})`);
-      return x(`INSERT INTO ${T('item_events')} (id, op_id, project_id, item_id, actor_user_id, via, action, old_value, new_value, target_user_id) VALUES ${values.join(', ')} ON CONFLICT (id) DO NOTHING`, P.vals);
+      const at = e => (e.itemId && changesItem(e.action) ? `COALESCE((SELECT i.updated_at FROM ${T('items')} i WHERE i.id = ${P.p(e.itemId, 'text')}), now())` : 'now()');
+      const values = list.map(e => `(${[P.p(e.id), P.p(e.opId), P.p(e.projectId), P.p(e.itemId ?? null, 'text'), P.p(e.actorUserId), P.p(e.via || 'screen'), P.p(e.action), P.p(e.oldValue == null ? null : JSON.stringify(e.oldValue), 'jsonb'), P.p(e.newValue == null ? null : JSON.stringify(e.newValue), 'jsonb'), P.p(e.targetUserId ?? null, 'text'), at(e)].join(', ')})`);
+      return x(`INSERT INTO ${T('item_events')} (id, op_id, project_id, item_id, actor_user_id, via, action, old_value, new_value, target_user_id, created_at) VALUES ${values.join(', ')} ON CONFLICT (id) DO NOTHING`, P.vals);
     },
     markUndone(scope, eventIds) {
       const ids = csvIds(eventIds); if (!ids.length) return 0;

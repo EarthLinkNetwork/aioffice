@@ -2,7 +2,9 @@
 // 計算は view-lib（lib の木・完了率・升目・絞り込み）。読み書きは呼ぶ側（page.mjs）の x.act を通る。JSX を使わず createElement で書く
 import { createElement as h, useState } from 'react';
 import { Button } from '../../../office/src/controls.mjs';
-import { Rate, StatusPick, PriorityPick, Due, DueCell, Tag, SharePill, Dot, KANBAN_STATUSES, canOn, weekdaysOf } from './parts.mjs';
+import { Rate, StatusPick, PriorityPick, Due, DueCell, Tag, SharePill, Dot, KANBAN_STATUSES, canOn, weekdaysOf, WorkMark } from './parts.mjs';
+import { CaseSummary } from './case.mjs';
+import { lateMark } from './day-model.mjs';
 import { fill, rateParts, calendarFrame, entryTone, eventTimes, shortDate } from './view-lib.mjs';
 import { jstDate, jstTime } from '../lib/dates.mjs';
 
@@ -36,10 +38,12 @@ function LabelCell({ x, item, project }) {
       h('option', { value: '' }, '+'), ...pool.map(l => h('option', { key: l.id, value: l.id }, l.name))) : null);
 }
 
+// AI の状態の印。結び付き（work）の無い依頼（別の人が渡した物など）は、渡した事だけを出す
 function HandoffMark({ x, item }) {
   const ho = item.handoff;
-  if (!ho || !['claimed', 'open'].includes(ho.state)) return null;
-  return h('span', null, h('span', { className: 'aiot-dele' }, x.t('tasks_handoff_on')), ho.issueLinkable && ho.issueId ? h('a', { className: 'aio-link aiot-muted', href: x.issueHref(ho.issueId), style: { marginLeft: 4 } }, x.t('tasks_handoff_issue')) : null);
+  const mark = item.work ? h(WorkMark, { x, item }) : null;
+  if (!ho || !['claimed', 'open'].includes(ho.state)) return mark;
+  return h('span', null, mark || h('span', { className: 'aiot-dele' }, x.t('tasks_handoff_on')),ho.issueLinkable && ho.issueId ? h('a', { className: 'aio-link aiot-muted', href: x.issueHref(ho.issueId), style: { marginLeft: 4 } }, x.t('tasks_handoff_issue')) : null);
 }
 
 // 行の下に出す帯（子が全部終わった親・親は完了で子が残る・担当が終えた）
@@ -63,9 +67,11 @@ function ListRow({ x, row }) {
   const project = x.projectsById.get(item.projectId);
   const pad = (depth - 1) * 22;
   const editable = canOn(item, 'item_edit', project?.role);
-  const tog = hasChildren ? h('button', { type: 'button', className: 'aiot-tg', 'aria-label': t(open ? 'tasks_close_row' : 'tasks_open_row'), 'aria-expanded': open ? 'true' : 'false', 'data-toggle': item.id, onClick: () => x.toggle(item.id) }, open ? '▼' : '▶') : h('span', { className: 'aiot-tg' });
+  const shut = !!x.shut(item); // 前の工程待ち: 開かず、状態も変えない
+  const view = x.book.view(item.id);
+  const tog =hasChildren ? h('button', { type: 'button', className: 'aiot-tg', 'aria-label': t(open ? 'tasks_close_row' : 'tasks_open_row'), 'aria-expanded': open ? 'true' : 'false', 'data-toggle': item.id, onClick: () => x.toggle(item.id) }, open ? '▼' : '▶') : h('span', { className: 'aiot-tg' });
   // まとめて変える印は、何か変えられる物だけに出す（見るだけの物には出さない）
-  const check = editable || canOn(item, 'item_status', project?.role) ? h('input', { type: 'checkbox', checked: x.sel.has(item.id), 'aria-label': t('tasks_select'), 'data-select': item.id, onChange: e => x.select(item.id, e.target.checked) }) : h('span', { style: { width: 13, flex: '0 0 13px' } });
+  const check = !shut && (editable || canOn(item, 'item_status', project?.role)) ?h('input', { type: 'checkbox', checked: x.sel.has(item.id), 'aria-label': t('tasks_select'), 'data-select': item.id, onChange: e => x.select(item.id, e.target.checked) }) : h('span', { style: { width: 13, flex: '0 0 13px' } });
   const rate = item.kind === 'event' ? h('span', { className: 'aiot-muted' }, t('tasks_event_not_counted'))
     : rateParts(row.progress) ? h(Rate, { t, progress: row.progress }) : hasChildren ? h('span', { className: 'aiot-muted' }, t('tasks_only_events_below')) : h('span', { className: 'aiot-muted' }, '—');
   // 手で並べる: 並べ替えが「手で並べた順」で、並び順を変えられる物だけ動かせる。落とした先の行の前に置く
@@ -78,8 +84,8 @@ function ListRow({ x, row }) {
   return h('div', { 'data-row-wrap': item.id },
     h('div', { className: 'aiot-lr', 'data-row': item.id, 'data-depth': String(depth), 'data-dim': row.dim ? 'true' : 'false', ...drag },
       h('div', { className: 'aiot-c1', style: { paddingLeft: pad } }, check, tog,
-        h(StatusPick, { t, item, editable: canOn(item, 'item_status', project?.role), onChange: s => x.act.patch(item, { status: s }) }),
-        h('span', { className: 'aiot-tw' }, h('button', { type: 'button', className: 'aiot-tt', 'data-st': item.status, 'data-open-item': item.id, onClick: () => x.open(item.id),
+        h(StatusPick, { t, item, editable: !shut && canOn(item, 'item_status', project?.role), onChange: s => x.act.patch(item, { status: s }) }),
+        h('span', { className: 'aiot-tw' }, h('button', { type: 'button', className: 'aiot-tt', disabled: shut, 'data-st': item.status, 'data-open-item': item.id, onClick: () => x.open(item.id),
           // キーボードで並べる（ドラッグの代わり）: 手で並べた順の時、Alt+↑ / Alt+↓
           ...(x.manualSort && editable ? { 'aria-keyshortcuts': 'Alt+ArrowUp Alt+ArrowDown', title: t('tasks_move_keys'), 'data-nudge': item.id, onKeyDown: e => { if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); x.act.nudge(item, e.key === 'ArrowUp' ? -1 : 1); } } } : {}) }, item.title),
           item.reminder ? h('span', { className: 'aiot-tag', 'data-remind': item.id }, item.reminder.remindAt ? fill(t('tasks_remind_mark'), { when: `${shortDate(jstDate(item.reminder.remindAt))} ${jstTime(item.reminder.remindAt) || ''}`.trim() }) : fill(t('tasks_remind_mark_before'), { n: item.reminder.minutesBefore })) : null,
@@ -92,19 +98,32 @@ function ListRow({ x, row }) {
       h('div', null, h(AssigneePick, { x, item, project })),
       h(LabelCell, { x, item, project }),
       h('div', null, h(PriorityPick, { t, item, editable, onChange: v => x.act.patch(item, { priority: v }) }))),
+    view ? h('div', { style: { paddingLeft: pad + 52 } }, h(CaseSummary, { x, view, inline: true })) : null,
     ...rowHints(x, item, row.progress, pad + 52, project),
     row.foldedDone ? h('div', { className: 'aiot-fold', style: { paddingLeft: pad + 62 } }, fill(t('tasks_folded'), { n: row.foldedDone }), h(Button, { kind: 'linkish', onClick: () => x.setFoldDone(false) }, t('tasks_unfold'))) : null);
 }
 
-// リスト（階層の木）。groups は view-lib の listModel。下に 1 行の手での追加（題だけ・Enter）
-export function ListView({ x, groups, multi, canAdd, filtering }) {
+// 1 行の手での追加（題だけ・Enter）。リストの下と、今日に出す
+function AddLine({ x }) {
   const t = x.t;
   const [title, setTitle] = useState('');
   const [kind, setKind] = useState('task');
   const [date, setDate] = useState(x.today);
   const [time, setTime] = useState('');
+  const add = async () => { const v = title.trim(); if (!v) return; if (await x.act.quickAdd(v, { kind, date, time })) setTitle(''); };
+  const evInputs = kind === 'event' ? [h('input', { key: 'd', type: 'date', value: date, className: 'aiot-in', 'aria-label': t('tasks_f_when'), onChange: e => setDate(e.target.value) }),
+    h('input', { key: 't', type: 'time', value: time, className: 'aiot-in', 'aria-label': t('tasks_f_from'), onChange: e => setTime(e.target.value) })] : [];
+  return h('div', { className: 'aiot-add' },
+    h('select', { className: 'aiot-in', value: kind, 'aria-label': t('tasks_add_kind'), onChange: e => setKind(e.target.value) }, h('option', { value: 'task' }, t('tasks_kind_task')), h('option', { value: 'event' }, t('tasks_kind_event'))),
+    h('input', { type: 'text', value: title, placeholder: t('tasks_quick_add'), 'aria-label': t('tasks_quick_add'), 'data-quick-add': '1', onChange: e => setTitle(e.target.value),
+      onKeyDown: e => { if (e.key === 'Enter' && !e.nativeEvent?.isComposing && e.keyCode !== 229) { e.preventDefault(); add(); } } }), ...evInputs, h('span', { className: 'aiot-muted' }, t(x.addsToInbox ? 'tasks_quick_add_inbox' : 'tasks_quick_add_here')));
+}
+
+// リスト（階層の木）。groups は view-lib の listModel
+export function ListView({ x, groups, multi, canAdd, filtering }) {
+  const t = x.t;
   const anyRows = groups.some(g => g.rows.length);
-  const allIds = groups.flatMap(g => g.rows.map(r => r.item)).filter(i => { const r = x.projectsById.get(i.projectId)?.role; return canOn(i, 'item_edit', r) || canOn(i, 'item_status', r); }).map(i => i.id);
+  const allIds = groups.flatMap(g => g.rows.map(r => r.item)).filter(i => { if (x.shut(i)) return false;const r = x.projectsById.get(i.projectId)?.role; return canOn(i, 'item_edit', r) || canOn(i, 'item_status', r); }).map(i => i.id);
   const head = h('div', { className: 'aiot-lr', 'data-head': '1' },
     h('div', { className: 'aiot-c1' }, allIds.length ? h('input', { type: 'checkbox', 'aria-label': t('tasks_select_all'), checked: allIds.every(id => x.sel.has(id)), onChange: e => x.selectMany(allIds, e.target.checked) }) : null, t('tasks_col_title')),
     h('div', null, t('tasks_col_rate')), h('div', null, t('tasks_col_due')), h('div', null, t('tasks_col_assignee')), h('div', null, t('tasks_col_labels')), h('div', null, t('tasks_col_priority')));
@@ -117,17 +136,10 @@ export function ListView({ x, groups, multi, canAdd, filtering }) {
     if (g.foldedDone) out.push(h('div', { key: `f-${g.projectId}`, className: 'aiot-fold' }, fill(t('tasks_folded'), { n: g.foldedDone }), h(Button, { kind: 'linkish', onClick: () => x.setFoldDone(false) }, t('tasks_unfold'))));
     return out;
   });
-  const add = async () => { const v = title.trim(); if (!v) return; if (await x.act.quickAdd(v, { kind, date, time })) setTitle(''); };
-  const evInputs = kind === 'event' ? [h('input', { key: 'd', type: 'date', value: date, className: 'aiot-in', 'aria-label': t('tasks_f_when'), onChange: e => setDate(e.target.value) }),
-    h('input', { key: 't', type: 'time', value: time, className: 'aiot-in', 'aria-label': t('tasks_f_from'), onChange: e => setTime(e.target.value) })] : [];
   return h('div', null,
     h('div', { className: 'aiot-list', 'data-list': '1' }, head, ...body,
       !anyRows ? h('div', { className: 'aiot-empty' }, t(filtering ? 'tasks_none_filtered' : 'tasks_none_yet')) : null,
-      canAdd ? h('div', { className: 'aiot-add' },
-        h('select', { className: 'aiot-in', value: kind, 'aria-label': t('tasks_add_kind'), onChange: e => setKind(e.target.value) }, h('option', { value: 'task' }, t('tasks_kind_task')), h('option', { value: 'event' }, t('tasks_kind_event'))),
-        h('input', { type: 'text', value: title, placeholder: t('tasks_quick_add'), 'aria-label': t('tasks_quick_add'), 'data-quick-add': '1', onChange: e => setTitle(e.target.value),
-        onKeyDown: e => { if (e.key === 'Enter' && !e.nativeEvent?.isComposing && e.keyCode !== 229) { e.preventDefault(); add(); } } }), ...evInputs, h('span', { className: 'aiot-muted' }, t(x.addsToInbox ? 'tasks_quick_add_inbox' : 'tasks_quick_add_here')))
-        : h('div', { className: 'aiot-add aiot-muted' }, t('tasks_view_only_no_add'))));
+      canAdd ? h(AddLine, { x }) : h('div', { className: 'aiot-add aiot-muted' }, t('tasks_view_only_no_add'))));
 }
 
 // カンバン（列は状態。札を動かすと状態が変わる）
@@ -136,7 +148,8 @@ export function KanbanView({ x, cols }) {
   const [over, setOver] = useState(null);
   const card = c => {
     const { item } = c; const project = x.projectsById.get(item.projectId);
-    const mv = canOn(item, 'item_status', project?.role);
+    const shut = x.shut(item);
+    const mv = !shut && canOn(item, 'item_status', project?.role);
     // 同じ列の札の上に落とした時は、手で並べる（並べ替えが「手で並べた順」で、並び順を変えられる時だけ）。ほかは列へ落とす（状態を変える）
     const onCardDrop = e => {
       const id = e.dataTransfer.getData('text/plain'); const dragged = x.itemsById.get(id);
@@ -145,12 +158,12 @@ export function KanbanView({ x, cols }) {
     };
     return h('div', { key: item.id, className: 'aiot-kc', 'data-card': item.id, 'data-fix': mv ? 'false' : 'true', draggable: mv, onDragStart: e => { e.dataTransfer.setData('text/plain', item.id); e.dataTransfer.effectAllowed = 'move'; }, onDrop: onCardDrop },
       h('div', { className: 'aiot-kc-pa' }, c.parentTitle ? fill(t('tasks_parent_of'), { title: c.parentTitle }) : project?.name || ''),
-      h('button', { type: 'button', className: 'aiot-tt', 'data-open-item': item.id, onClick: () => x.open(item.id) }, item.title),
+      h('button', { type: 'button', className: 'aiot-tt', disabled: !!shut, 'data-open-item': item.id, onClick: () => x.open(item.id) }, item.title),
       rateParts(c.progress) ? h('div', null, h(Rate, { t, progress: c.progress, leaf: false })) : null,
       h('div', { className: 'aiot-kc-m' }, h(Due, { t, item, today: x.today }), h('span', { className: 'aiot-muted' }, item.assigneeUserId ? fill(t('tasks_person'), { name: item.assigneeName || personName(x, item.assigneeUserId) }) : t('tasks_no_assignee')), h(HandoffMark, { x, item })),
       h('div', { className: 'aiot-kc-m' }, ...(item.labelIds || []).map(id => x.labelsById.get(id)).filter(Boolean).map(l => h(Tag, { key: l.id, t, label: l })), h(PriorityPick, { t, item, editable: false }),
         mv ? h('select', { className: 'aiot-mv', value: item.status, 'aria-label': t('tasks_change_status'), onChange: e => x.act.patch(item, { status: e.target.value }) }, ...KANBAN_STATUSES.map(s => h('option', { key: s, value: s }, t(`tasks_st_${s}`))))
-          : h('span', { className: 'aiot-muted', style: { marginLeft: 'auto' } }, t('tasks_view_only'))));
+          : shut ? null : h('span', { className: 'aiot-muted', style: { marginLeft: 'auto' } }, t('tasks_view_only'))));
   };
   return h('div', null, h('div', { className: 'aiot-cols', 'data-kanban': '1' }, ...KANBAN_STATUSES.map(s => h('section', {
     key: s, className: 'aiot-col', 'data-col': s, 'data-over': over === s ? 'true' : 'false', 'aria-label': t(`tasks_st_${s}`),
@@ -204,28 +217,51 @@ export function CalendarView({ x, mode, date, data, onMode, onShift, onToday }) 
   h('p', { className: 'aiot-muted' }, t('tasks_cal_note')));
 }
 
-function FlatRow({ x, item, time }) {
+// 今日の 1 行。item: 口の答えの物・time: 予定の時刻・next: 次の予定・sub: 親の下の行
+function DayRow({ x, item, time, next = false, sub = false }) {
   const t = x.t; const project = x.projectsById.get(item.projectId);
-  return h('div', { className: 'aiot-lr', 'data-flat': '1', 'data-today-row': item.id },
-    h('div', { className: 'aiot-c1' }, h(StatusPick, { t, item, editable: canOn(item, 'item_status', project?.role), onChange: s => x.act.patch(item, { status: s }) }),
-      h('span', { className: 'aiot-tw' }, h('button', { type: 'button', className: 'aiot-tt', 'data-st': item.status, 'data-open-item': item.id, onClick: () => x.open(item.id) }, item.title),
+  const ev = item.kind === 'event'; const shut = !!x.shut(item);
+  const late = ev ? null : lateMark(item, x.main);
+  return h('div', { className: 'aiot-lr', 'data-flat': '1', 'data-today-row': item.id, 'data-next': next ? 'true' : 'false', 'data-sub': sub ? 'true' : 'false' },
+    h('div', { className: 'aiot-c1' }, h(StatusPick, { t, item, editable: !shut && canOn(item, 'item_status', project?.role), onChange: s => x.act.patch(item, { status: s }) }),
+      h('span', { className: 'aiot-tw' }, next ? h('b', { className: 'aiot-tag aiot-evk' }, t('tasks_day_next')) : null,
+        h('button', { type: 'button', className: 'aiot-tt', disabled: shut, 'data-st': item.status, 'data-open-item': item.id, onClick: () => x.open(item.id) }, item.title),
+        ev ? (item.location ? h('span', { className: 'aiot-muted', 'data-place': item.id }, item.location) : null) : h(WorkMark, { x, item }),
         h('span', { className: 'aiot-muted' }, project?.name || ''), ...(item.labelIds || []).map(id => x.labelsById.get(id)).filter(Boolean).map(l => h(Tag, { key: l.id, t, label: l })))),
-    h('div', null, item.kind === 'task' && rateParts(item.progress) ? h(Rate, { t, progress: item.progress, leaf: false }) : h('span', { className: 'aiot-muted' }, '—')),
-    h('div', null, item.kind === 'event' ? h('span', { className: 'aiot-due', 'data-due': 'today' }, time || t('tasks_all_day')) : h(Due, { t, item, today: x.today })),
-    h('div', null, item.kind === 'event' ? h('span', { className: 'aiot-muted' }, '—') : item.assigneeUserId ? fill(t('tasks_person'), { name: item.assigneeName || personName(x, item.assigneeUserId) }) : h('span', { className: 'aiot-muted' }, t('tasks_no_assignee'))));
+    h('div', null, !ev && rateParts(item.progress) ? h(Rate, { t, progress: item.progress, leaf: false }) : h('span', { className: 'aiot-muted' }, '—')),
+    h('div', null, ev ? h('span', { className: 'aiot-due', 'data-due': 'today' }, time || t('tasks_all_day')) : h(Due, { t, item, today: x.today }), late ? h('span', { className: 'aiot-late', 'data-late': item.id }, fill(t(late.key), { n: late.n })) : null),
+    h('div', null, ev ? h('span', { className: 'aiot-muted' }, '—') : item.assigneeUserId ? fill(t('tasks_person'), { name: item.assigneeName || personName(x, item.assigneeUserId) }) : h('span', { className: 'aiot-muted' }, t('tasks_no_assignee'))));
 }
 
-// 今日（今日の予定・期日が今日まで・進行中・自分の物）
-export function TodayView({ x, data, onRetry }) {
+// 今日（スマホアプリの「今日」と同じ組）: 今日の予定・子が全部終わった問い・自分のタスク（親で束ねる。工程のある仕事はまとめ）・AI に依頼中
+// day: day-model の dayModel の答え（絞り込みを掛けた物）
+export function TodayView({ x, day, failed, filtering, onRetry }) {
   const t = x.t;
-  if (!data) return h('p', { className: 'aiot-muted' }, t('loading'));
-  if (data.failed) return h('p', { className: 'aiot-err', role: 'alert', 'data-today-err': '1' }, t('tasks_today_err'), ' ', h(Button, { kind: 'linkish', onClick: onRetry }, t('retry')));
-  const groups = [['events', data.events || []], ['due', data.due || []], ['doing', data.doing || []], ['mine', data.mine || []]];
-  return h('div', { 'data-today': '1' }, ...groups.map(([k, list]) => h('div', { key: k },
-    h('div', { className: 'aiot-sec-h' }, fill(t(`tasks_today_${k}`), { n: list.length })),
-    h('div', { className: 'aiot-list' }, ...(list.length ? list.map((e, i) => (k === 'events'
-      ? h(FlatRow, { key: `${e.item.id}-${i}`, x, item: e.item, time: e.item.allDay ? null : eventTimes({ ...e.item, startsAt: e.startsAt, endsAt: e.endsAt }) })
-      : h(FlatRow, { key: e.id, x, item: e }))) : [h('div', { key: 'n', className: 'aiot-empty' }, t('tasks_none'))])))));
+  if (failed) return h('p', { className: 'aiot-err', role: 'alert', 'data-today-err': '1' }, t('tasks_today_err'), ' ', h(Button, { kind: 'linkish', onClick: onRetry }, t('retry')));
+  if (!day) return h('p', { className: 'aiot-muted' }, t('loading'));
+  const raw = i => x.itemsById.get(i.id);
+  const row = (i, extra = {}) => (raw(i) ? h(DayRow, { key: i.id, x, item: raw(i), ...extra }) : null);
+  const empty = k => h('div', { className: 'aiot-empty' }, t(filtering ? 'tasks_none_filtered' : k));
+  const asks = day.askComplete.filter(a => raw({ id: a.itemId }) && !x.later.has(a.itemId));
+  const group = ({ parent, items }) => {
+    const view = x.book.view((parent || items[0]).id);
+    if (view) return h(CaseSummary, { key: view.root.id, x, view });
+    if (!parent) return items.map(i => row(i));
+    return h('div', { key: `g-${parent.id}`, 'data-day-group': parent.id },
+      h('div', { className: 'aiot-lr aiot-grp-h', 'data-flat': '1' }, h('div', { className: 'aiot-c1' }, h('button', { type: 'button', className: 'aiot-tt', 'data-open-item': parent.id, onClick: () => x.open(parent.id) }, parent.title)),
+        h('div', null, h(Rate, { t, progress: parent.progress, leaf: false }))),
+      ...items.map(i => row(i, { sub: true })));
+  };
+  return h('div', { 'data-today': '1' },
+    h('div', { className: 'aiot-sec-h' }, fill(t('tasks_today_events'), { n: day.events.length })),
+    h('div', { className: 'aiot-list' }, ...(day.events.length ? day.events.map((e, i) => { const it = raw(e); return it ? h(DayRow, { key: `${e.id}-${i}`, x, item: it, next: e === day.next, time: e.allDay ? null : eventTimes(e) }) : null; }) : [empty('tasks_none')])),
+    h('div', { className: 'aiot-sec-h', 'data-day-count': String(day.count) }, fill(t('tasks_day_mine'), { n: day.count })),
+    h('div', { className: 'aiot-list' }, ...asks.map(a => {
+      const it = raw({ id: a.itemId });
+      return h('div', { key: `ask-${a.itemId}`, className: 'aiot-hint', 'data-ask-complete': a.itemId }, h('b', null, a.title), h('span', { className: 'aiot-muted' }, fill(t('tasks_case_rate_done'), { m: a.done, n: a.total })), t('tasks_ask_complete'),
+        h(Button, { kind: 'primary', small: true, onClick: () => x.act.patch(it, { status: 'done' }) }, t('tasks_do_complete')), h(Button, { small: true, onClick: () => x.act.later(a.itemId) }, t('tasks_not_yet')));
+    }), ...(day.groups.length ? day.groups.map(group) : [empty('tasks_day_mine_none')]), h(AddLine, { x })),
+    day.ai.length ? h('div', { 'data-day-ai': String(day.ai.length) }, h('div', { className: 'aiot-sec-h' }, fill(t('tasks_day_ai'), { n: day.ai.length })), h('div', { className: 'aiot-list' }, ...day.ai.map(i => row(i)))) : null);
 }
 
 // しまった物（戻せる）

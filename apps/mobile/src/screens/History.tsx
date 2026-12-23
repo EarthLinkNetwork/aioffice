@@ -1,3 +1,5 @@
+import {useReceipts} from '../tasks/ReceiptContext';
+import * as Clipboard from 'expo-clipboard';
 // 受信箱の片付いた分（mock docs/mocks/mobile-board-history-rules.html の「受信箱の片付いた分」・2026-11-27 承認）。
 // 期間は区切らない。日付ごとに 決めた中身・誰が決めたか（人か AI か）・いつ を出し、下へ送ると前の分を読む。検索と、担当・誰が決めたかで絞れる。
 // 行を押すと詳しくが下から出る（読むだけ）。口が無いサーバーでは「まだ見られません」と出し、引いて読み直せる。
@@ -5,7 +7,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Pressable, RefreshControl, ScrollView, TextInput, View } from 'react-native';
 import type { NotifyClient, ResolvedCard } from '../notify/client';
 import {
-  BY, HINT_END, HINT_MORE, HISTORY_FAILED, HISTORY_UNAVAILABLE, READ_ONLY_NOTE, SEARCH_PLACEHOLDER, autoSearch, bodyOf, byIcon, byPill, byText, canMore, days,
+  mergePage, BY, HINT_END, HINT_MORE, HISTORY_FAILED, HISTORY_UNAVAILABLE, READ_ONLY_NOTE, SEARCH_PLACEHOLDER, autoSearch, bodyOf, byPill, byText, canMore, days,
   daysBack, emptyHFilter, emptyText, filterKey, initHState, isFiltered, nearEnd, readResolved, reduce, rowA11y, searchingText, timeOf, toggleBy, toggleWho,
   visibleResolved, whenText, whoOptions, type HEvent, type HFilter, type HState,
 } from '../inbox/history';
@@ -25,21 +27,25 @@ function Chip({ label, n, on, onPress }: { label: string; n?: number; on: boolea
 
 function Row({ x, now, onPress }: { x: ResolvedCard; now: number; onPress: () => void }) {
   const c = useColors();
+  const [copied,copy]=useState(false);
+  useEffect(()=>{if(copied){const id=setTimeout(()=>copy(false),1500);return()=>clearTimeout(id)}},[copied]);
   const ai = x.decidedBy === 'ai';
   return (
     <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={rowA11y(x, now)}
       style={({ pressed }) => ({ backgroundColor: c.card, borderWidth: 1, borderColor: c.line, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 10, flexDirection: 'row', gap: 10, opacity: pressed ? 0.7 : 1 })}>
-      <T style={{ fontSize: 18, lineHeight: 22 }}>{byIcon(x)}</T>
+
       <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
         <View style={{ flexDirection: 'row', gap: 10, alignItems: 'flex-start' }}>
-          <T weight="bold" style={{ fontSize: 13.5, flex: 1 }}>{x.title}</T>
+          <T weight="bold" style={{ color:c.green, fontSize: 13, flex: 1 }}>{x.decision==='確認済み'?'確認済み':x.decision.startsWith('受付済み')?'受付済み':ai?'担当の判断':'回答済み'}</T>
           <T style={{ fontSize: 11, color: c.sub }}>{timeOf(x.decidedAt)}</T>
         </View>
-        <T style={{ fontSize: 12.5 }} numberOfLines={3}><T weight="bold" style={{ fontSize: 12.5 }}>決めた中身 </T>{x.decision}</T>
+        <T weight="heavy" style={{fontSize:17,lineHeight:26}}>{x.title}</T>
+        {x.decision==='確認済み'?null:<T selectable style={{fontSize:15,lineHeight:24}} numberOfLines={3}>{x.decision.replace(/^受付済み · /,'')}</T>}
         <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
           <View style={{ borderRadius: 6, paddingHorizontal: 6, backgroundColor: (ai ? c.sns : c.accent) + '22' }}>
             <T style={{ fontSize: 10.5, lineHeight: 17, color: ai ? c.sns : c.accent }}>{byPill(x)}</T>
           </View>
+          <Pressable accessibilityLabel="回答をコピー" accessibilityRole="button" style={{minHeight:44,minWidth:60,justifyContent:'center'}} onPress={e=>{e.stopPropagation();Clipboard.setStringAsync(x.decision).then(copy).catch(()=>copy(false))}}><T style={{color:c.green,fontSize:13}}>{copied?'コピーしました':'コピー'}</T></Pressable>
           {x.agentName ? <T style={{ fontSize: 11.5, color: c.sub }}>担当 {x.agentName}</T> : null}
         </View>
       </View>
@@ -96,17 +102,15 @@ export function History({ client, officeId, header, onToast }: { client: NotifyC
   useEffect(() => { startAuto(); }, [fKey]); // 入力が変わるたびに新しい回（前の回は alive が false になって止まる）
   const pull = async () => { setRefreshing(true); await load(); setRefreshing(false); };
 
+  const {history}=useReceipts();
+  const combined=mergePage(s.rows, history);
   const filtered = isFiltered(f);
-  const vis = visibleResolved(s.rows, f);
+  const vis = visibleResolved(combined, f);
   const ds = days(vis, now, !!s.next);
-  const whos = whoOptions(s.rows, f);
+  const whos = whoOptions(combined, f);
   const kind = bodyOf(s);
 
-  const body =
-    kind === 'none' ? null
-    : kind === 'unavailable' ? <T style={{ textAlign: 'center', color: c.sub, paddingVertical: 24 }}>{HISTORY_UNAVAILABLE}</T>
-    : kind === 'failed' ? <View style={{ paddingVertical: 24, gap: 10 }}><T style={{ textAlign: 'center', color: c.sub }}>{HISTORY_FAILED}</T><Btn label="もう一度読む" onPress={load} /></View>
-    : <>
+  const body = kind==='list'||combined.length ? <>
       <TextInput value={f.q} onChangeText={q => setF(x => ({ ...x, q }))} placeholder={SEARCH_PLACEHOLDER} placeholderTextColor={c.sub}
         accessibilityLabel="片付いた物を検索" clearButtonMode="while-editing" autoCorrect={false} returnKeyType="search"
         style={{ fontSize: 14, borderWidth: 1, borderColor: c.line, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, backgroundColor: c.card, color: c.ink }} />
@@ -121,15 +125,15 @@ export function History({ client, officeId, header, onToast }: { client: NotifyC
             <T weight="bold" style={{ fontSize: 12.5, color: c.sub }}>{d.label}</T>
             {d.count !== null ? <T style={{ fontSize: 12, color: c.sub }}>{d.count}</T> : null}
           </View>
-          {d.rows.map(x => <Row key={x.id} x={x} now={now} onPress={() => setSheet(x)} />)}
+          {d.rows.map(x => <Row key={JSON.stringify([x.bindingId,x.id,x.requestVersion??x.ref])} x={x} now={now} onPress={() => setSheet(x)} />)}
         </View>
       ))}
       {s.searching ? <T style={{ textAlign: 'center', color: c.sub, paddingVertical: 8 }}>{searchingText(daysBack(s.rows, now))}</T>
         : !vis.length ? <T style={{ textAlign: 'center', color: c.sub, paddingVertical: 24 }}>{emptyText(filtered)}</T> : null}
       {/* 自動の探しが上限で止まった時も残る。絞り込み中に押すと、また上限まで探す */}
       {s.next && !s.searching ? <Btn label={s.busy ? '前の分を読んでいます' : '前の分を読む'} disabled={s.busy} onPress={filtered ? startAuto : loadMore} /> : null}
-      <T style={{ fontSize: 11.5, color: c.sub, textAlign: 'center' }}>{s.next ? HINT_MORE : HINT_END}</T>
-    </>;
+      <T style={{ fontSize: 11.5, color: c.sub, textAlign: 'center' }}>{kind==='list'?(s.next ? HINT_MORE : HINT_END):'この端末の受付記録を表示しています'}</T>
+    </>:null;
 
   return (
     <>
@@ -137,6 +141,8 @@ export function History({ client, officeId, header, onToast }: { client: NotifyC
         scrollEventThrottle={200} onScroll={e => { if (!filtered && nearEnd(e.nativeEvent)) loadMore(); }} /* 検索・絞り込みの間は自動の探しが読む */
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={pull} />}>
         {header}
+        {kind==='unavailable'?<T style={{color:c.sub}}>{HISTORY_UNAVAILABLE}</T>:null}
+        {kind==='failed'?<><T style={{color:c.sub}}>{HISTORY_FAILED}</T><Btn label="もう一度読む" onPress={load}/></>:null}
         {body}
       </ScrollView>
       <Sheet visible={!!sheet} onClose={() => setSheet(null)}>

@@ -16,12 +16,19 @@ export async function run(runtime) {
   // 応答に切られた印がある・本文が文字列でない時は null（その本文では書かない・推定しない）。読めない時（404 など）は投げる
   const fullIssue = async id => { const i = await api('GET', `/issues/${id}`); return L.isFullIssue(i) ? i : null; };
   // 推定の前に、切られた本文を全文に差し替える（L.needsFullText の課題だけ）。全文が読めなければ false（この回は推定しない）
-  const withFullText = async (issue, st, skipAgents) => {
+  const withFullText = async (issue, st, skipAgents, key) => {
     if (!L.needsFullText({ issue, st, skipAgents })) return true;
     const full = await fullIssue(issue.id).catch(e => { log(`本文の全文を読めない ${issue.identifier}: ${e.message}`); return undefined; });
     if (full === null) log(`本文の全文を読めない ${issue.identifier}: GET /issues/:id の本文も切られている`);
     if (!full) return false;
+    const same = key && full.id === issue.id && full.companyId === issue.companyId &&
+      full.updatedAt === issue.updatedAt && full.createdAt === issue.createdAt && full.title === issue.title &&
+      typeof full.description === 'string' && full.description.startsWith(issue.description);
     issue.description = full.description ?? ''; issue.descriptionTruncated = false;
+    if (same && L.parseDeadline(issue.description) == null && !L.inferDeadline(issue, limits)) {
+      if (runtime.noDeadline.size >= config.maxRecords) runtime.noDeadline.delete(runtime.noDeadline.keys().next().value);
+      runtime.noDeadline.set(key, now);
+    }
     return true;
   };
   // 状態ごとに offset で全部読む（上限で切れた課題を「閉じた」と取り違えない・改訂 1 の 3）
@@ -75,6 +82,7 @@ export async function run(runtime) {
     const secretaryIds = new Set(agents.filter(a => config.secretaryIds?.includes(a.id) || a.name === config.secretaryName).map(a => a.id));
     const skipAgents = new Set(agents.filter(a => (config.skipAgentNames ?? L.NO_INFER_AGENT_NAMES).includes(a.name)).map(a => a.id)); // 推定しない担当（通知担当の子の課題）
     const waiting = waitingParents(open);
+    const parents = new Set(open.map(i => i.parentId).filter(Boolean));
     const known = new Map(open.map(i => [i.id, i]));
     const routineOf = async issue => {
       for (let k = 0; k <= (config.routine?.depth ?? 3); k++) {
@@ -210,7 +218,20 @@ export async function run(runtime) {
       if (L.isReminderChild(issue, skipAgents)) continue;
       const line = L.parseDeadline(issue.description);
       // 切られた本文で推定しない（1200 字より後の期限の言葉を見落とさない）。全文が読めなければこの回は推定しない
-      if (line == null && !await withFullText(issue, state.issues[issue.id] || {}, skipAgents)) { counts.failed++; continue; }
+      // 期限が一つも見つからなかった全文だけ、同じ版なら次回の推定を省く。
+      // 親の判定、未着手の処理、追跡中の課題、書き込み前の再読には使わない。
+      let key;
+      if (!DRY && runtime.noDeadline && config.apiUrl && issue.companyId === c && issue.id &&
+          issue.descriptionTruncated && typeof issue.description === 'string' && !state.issues[issue.id] &&
+          !parents.has(issue.id) && !L.unacceptedCandidate({ lim: limits, issue, now, secretaryIds }) &&
+          Number.isFinite(Date.parse(issue.updatedAt)) && Number.isFinite(Date.parse(issue.createdAt)) &&
+          L.needsFullText({ issue, skipAgents })) {
+        key = JSON.stringify([config.apiUrl, c, issue.id, issue.createdAt, issue.updatedAt, limits.urgentMin]);
+        const at = runtime.noDeadline.get(key);
+        if (Number.isFinite(at) && now >= at && now - at < config.maxAgeMs) continue;
+        runtime.noDeadline.delete(key);
+      }
+      if (line == null && !await withFullText(issue, state.issues[issue.id] || {}, skipAgents, key)) { counts.failed++; continue; }
       const inferred = line == null ? L.inferDue({ lim: limits, issue, st: state.issues[issue.id] || {}, now, skipAgents }) : null;
       if (line == null && !inferred) {
         // 前に推定した期限があるのに推定が出ない: 理由ごとに分ける

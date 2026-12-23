@@ -1,3 +1,4 @@
+import {fileTool} from './chat-files.mjs';
 // スマホアプリ向けの受信箱（汎用）。判断待ちを通知 API へ送り、押された操作を押した人の名義で反映する。設計: README.md
 // 結びつけの画面（/:会社の prefix/ai-office）と左の並びの入口。mock: docs/mocks/plugin-link-page-mock.html
 // mock は承認済み（docs/mocks/README.md の索引）。false にすると画面も、key の依頼も、key の無い人へのお知らせも出なくなる
@@ -11,12 +12,14 @@ const secretRef = { type: 'object', properties: { type: { const: 'secret_ref' },
 export default {
   id: 'aioffice.mobile',
   apiVersion: 1,
-  version: '0.23.2',
+  version: '0.27.8',
   displayName: 'Mobile inbox',
   description: 'Sends the decisions that need a human to the mobile app through the notification API, applies the button a linked member pressed in their own name, and relays app chats with agents through issues.',
   author: 'AI Office',
   categories: ['automation'],
+  tools: [fileTool],
   capabilities: [
+    'agent.tools.register',
     'approvals.read', 'approvals.respond', 'companies.read', 'issues.read', 'issue.interactions.read', 'issue.interactions.respond', 'access.members.read',
     // アプリの話（チャット）: 課題を作る・開き直す・起こす・comment を読む／人の名前で書く・子の課題と実行の結果を読む・担当の一覧を読む
     'issues.create', 'issues.update', 'issues.wakeup', 'issue.comments.read', 'issue.comments.create', 'issue.comments.create_human_attributed',
@@ -88,5 +91,7 @@ export default {
     { routeKey: 'tick', method: 'POST', path: '/v1/tick', auth: 'board', capability: 'api.routes.register', companyResolution: { from: 'query', key: 'companyId' } },
     // 持ち主の答えで、押せないお知らせを取り下げる（0.21.0）。会社の owner の人の鍵だけ（worker が member の役割を確かめる）。本文 { key | reportKey, reason }
     { routeKey: 'dismiss', method: 'POST', path: '/v1/dismiss', auth: 'board', capability: 'api.routes.register', companyResolution: { from: 'query', key: 'companyId' } },
+    // PC の画面が読む、本人の仕事の工程（0.26.0・読むだけ）。答えは { key, issueId, plan } の並びだけ
+    { routeKey: 'work-plans', method: 'GET', path: '/v1/work-plans', auth: 'board', capability: 'api.routes.register', companyResolution: { from: 'query', key: 'companyId' } },
   ],
 };

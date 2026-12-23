@@ -101,7 +101,7 @@ function settings(key, overrides = {}) {
 const daily = { wake:'wakeDay', recheck:'recheckDay', maxReopenPerRun:'maxReopenPerDay' };
 const dueKey = key => ({ scopeKind: 'instance', stateKey: 'due:' + key });
 
-async function execute(ctx, secrets, key, co, cfg, opt, slot, now, woke) {
+async function execute(ctx, secrets, key, co, cfg, opt, slot, now, woke, noDeadline) {
   const caps = settings(key);
   const ceiling = settings(key,cfg.limits?.[key]);
   for (const k of Object.keys(caps)) caps[k] = Math.min(caps[k],ceiling[k]);
@@ -161,7 +161,7 @@ async function execute(ctx, secrets, key, co, cfg, opt, slot, now, woke) {
   };
   try {
     const counts = await jobs[key]({
-      now, dry, config, limits, companies:[co], list, consume,
+      now, dry, config, limits, companies:[co], list, consume, noDeadline,
       api: async (...args) => { if (args[0] !== 'GET') await save(); return api(...args); },
       gh: reader('github'), desk: reader('desk'),
       log: line => { if (dry && details.length < config.maxRecords) details.push(String(line).slice(0,240)); },
@@ -220,6 +220,8 @@ export function register(ctx, clock = Date.now, { replyMs = defaults.common.repl
       if (!prev || prev.slot < slot) await ctx.state.set(dueKey(key), { slot });
     }));
   }
+  // 会社ごとに期限候補のなかった課題の版と確認時刻だけを記憶する。再起動で破棄。
+  const deadlineReads = new Map();
   const running = new Map(); // 会社 → 動いている回
   const late = new Map(); // 会社 → 202 で返した後に終わった回の結果。次の呼び出しで返す
 
@@ -233,7 +235,8 @@ export function register(ctx, clock = Date.now, { replyMs = defaults.common.repl
         const now = clock();
         if (now - due.slot >= defaults.common.maxAgeMs) throw Error('late schedule');
         if ((await ctx.state.get(stateKey(co,key)))?.completedSlot >= due.slot) continue;
-        reports.push(await execute(ctx,secrets,key,co,cfg,opt,due.slot,now,woke));
+        if (key === 'deadline' && !deadlineReads.has(co)) deadlineReads.set(co, new Map());
+        reports.push(await execute(ctx,secrets,key,co,cfg,opt,due.slot,now,woke, key === 'deadline' ? deadlineReads.get(co) : undefined));
       } catch (e) {
         failed.push(key);
         ctx.logger.warn('Watch job failed', {key,companyId:co,reason:String(e?.message ?? e).slice(0,120)});

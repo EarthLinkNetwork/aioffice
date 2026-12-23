@@ -71,7 +71,7 @@ const ev = T('打ち合わせ', { kind: 'event', parentId: kids[2].id, status: '
 const books = [T('売上を確かめる', { projectId: 'proj-books', status: 'doing', dueDate: addDays(TODAY, 1), labelIds: ['label-money'] }), T('書類をそろえる', { projectId: 'proj-books', status: 'todo', labelIds: [] })];
 const inbox = [T('歯医者の予約', { projectId: 'proj-inbox', labelIds: [] })];
 const ITEMS = [root, ...kids, ...grand, ev, ...books, ...inbox];
-const state = { who: ME, unhandled: [], patches: [], bodies: [], filters: [{ id: 'filt-0001', name: '試しの保存', filter: { statuses: ['todo'] } }], labelWrites: [], bulks: [] };
+const state = { plans: [], talks: [], says: [], who: ME, unhandled: [], patches: [], bodies: [], filters: [{ id: 'filt-0001', name: '試しの保存', filter: { statuses: ['todo'] } }], labelWrites: [], bulks: [] };
 const roleOf = (p, uid) => (p.ownerUserId === uid ? 'owner' : p.isInbox ? null : p.shares.find(s => s.userId === uid)?.role || null);
 const audience = p => [{ userId: p.ownerUserId, name: nameOf(p.ownerUserId), role: 'owner' }, ...p.shares.map(s => ({ userId: s.userId, name: nameOf(s.userId), role: s.role }))];
 const visibleProjects = uid => PROJECTS.filter(p => roleOf(p, uid));
@@ -93,6 +93,10 @@ const route = async r => {
   if (/^\/CMP\//.test(p) && m === 'GET') return r.fulfill({ contentType: 'text/html', body: '<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>tasks</title></head><body style="margin:0"><div id="root"></div><script src="/bundle.js"></script></body></html>' });
   if (p === '/setup/api/state') return reply(r, { lang: 'ja' });
   if (p === '/api/companies/co-test/agents') return reply(r, [{ id: 'ag-sec', name: '秘書', status: 'idle' }, { id: 'ag-ga', name: '総務の担当', status: 'idle' }]);
+  // 工程の口（スマホアプリの plugin）・秘書との話・資料の返信
+  if (p === '/api/plugins/aioffice.mobile/api/v1/work-plans') return reply(r, { v: 1, ready: true, plans: state.plans });
+  if (p === '/api/companies/co-test/issues') return reply(r, u.searchParams.get('originKind') === 'manual' ? state.talks : []);
+  if (/^\/api\/issues\/[^/]+\/comments$/.test(p)) return reply(r, state.says);
   const base = '/api/plugins/aioffice.tasks/api';
   if (!p.startsWith(base)) { state.unhandled.push(`${m} ${p}`); return reply(r, { error: 'unhandled' }, 404); }
   if (u.searchParams.get('companyId') !== 'co-test') { state.unhandled.push(`no companyId ${p}`); return reply(r, { ok: false, error: 'bad_input' }, 400); }
@@ -325,6 +329,32 @@ const rowText = (pg, id) => pg.locator(`[data-row="${id}"] .aiot-rate`).first().
   await shot(pg, 'tasks-viewer-item-ja.png');
   await pg.click('[data-ai-consult]'); await pg.waitForSelector('[data-consult-readers]');
   ok(await pg.locator('[data-consult-readers]').innerText().then(s => s.includes(D.tasks_consult_only_you) && s.includes(D.tasks_consult_not_kept)), '見るだけの人の相談は、答えが会話にだけ返ると出る');
+  await pg.context().close(); }
+
+// AI の仕事の工程: 今日のまとめ → 中身の板（今の作業・全工程・元の情報）→ 確認の印 → 資料 → 狭い画面
+{ state.who = ME;
+  const work = (n, st, x = {}) => ({ work: { key: `k${n}`, state: st, issueId: `job-${n}`, ...x }, projectId: 'proj-inbox', labelIds: [] });
+  const job = T('小さな見本市の準備', { ...work(1, 'todo'), note: '来月の見本市。会場は決まっている。' });
+  const now = T('案内の文を確かめる', { parentId: job.id, ...work(2, 'review', { cardId: 'approval:co-test:card-2' }) }), next = T('印刷の見積もりを選ぶ', { parentId: job.id, ...work(3, 'review', { cardId: 'approval:co-test:card-3' }) });
+  ITEMS.push(job, now, next, T('来場者の名簿をまとめる', { ...work(9, 'working'), handoff: { state: 'claimed', agentName: '総務の担当', mine: true } }));
+  state.plans = [{ key: 'k1', issueId: 'job-1', plan: { mode: 'flow', steps: [{ title: '会場を決める', done: true }, { title: '案内を作る', issueId: 'job-2', checks: ['日付が合っている', '地図が入っている'] }, { title: '印刷を頼む', issueId: 'job-3', checks: ['部数'] }, { title: '当日の係を決める' }] } }];
+  state.talks = [{ id: 'talk-1', title: '見本市の相談', status: 'in_review', originKind: 'manual', assigneeAgentId: 'ag-sec', createdByUserId: ME, updatedAt: new Date().toISOString() }];
+  state.says = [{ id: 'say-1', authorAgentId: 'ag-sec', createdAt: new Date().toISOString(), body: `# 案内の下書き\n親タスクID：${job.id}\n- [x] 会場の住所\n- [ ] 開く時刻\n駅から歩いて 5 分です。` }];
+  const pg = await open(); await go(pg, '?scope=today'); await pg.waitForSelector(`[data-case="${job.id}"]`);
+  ok(await pg.locator(`[data-case-kid="${next.id}"] button`).isDisabled(), '後の工程は押せない');
+  ok(await pg.locator('[data-day-ai="1"]').count() === 1, 'AI に依頼中が別の組');
+  await shot(pg, 'tasks-today-case-ja.png');
+  await pg.click(`[data-case="${job.id}"] [data-open-item="${job.id}"]`); await pg.waitForSelector(`[data-case-flow="${job.id}"]`);
+  const box = async s => pg.locator(s).boundingBox();
+  const a = await box('[data-case-now]'), c = await box('[data-case-steps]');
+  ok(a.x + a.width <= c.x, '今の作業と全工程が横に並ぶ');
+  await pg.locator('[data-check="0"]').check(); await pg.reload(); await pg.waitForSelector('[data-case-checks="1/2"]');
+  ok(true, '確認の印が読み直しても残る');
+  await shot(pg, 'tasks-case-flow-ja.png');
+  await pg.click('[data-material] button'); await pg.waitForSelector('[data-paper]');
+  await shot(pg, 'tasks-case-ja.png');
+  await pg.setViewportSize({ width: 700, height: 1000 });
+  ok(await pg.evaluate(() => { const d = document.querySelector('[data-drawer]'); return d.scrollWidth <= d.clientWidth + 1; }), '狭い画面で横にはみ出さない');
   await pg.context().close(); }
 
 ok(state.unhandled.length === 0, `偽の口が知らない呼びが無い ${JSON.stringify(state.unhandled)}`);

@@ -34,9 +34,10 @@ export const byText = (x: ResolvedCard): string =>
 
 // 新しく読んだページを足す（同じ id は 1 つ・新しい順）
 export const mergePage = (xs: ResolvedCard[], add: ResolvedCard[]): ResolvedCard[] => {
-  const seen = new Set(xs.map(x => x.id));
+  const key=(x:ResolvedCard)=>JSON.stringify([x.bindingId,x.id,x.requestVersion??x.ref?.match(/^answer:([a-f0-9]{32})$/)?.[1]]);
+  const seen = new Set(xs.map(key));
   const out = [...xs];
-  for (const x of add) if (!seen.has(x.id)) { seen.add(x.id); out.push(x); }
+  for (const x of add) if (!seen.has(key(x))) { seen.add(key(x)); out.push(x); }
   return out.sort((a, b) => Date.parse(b.decidedAt) - Date.parse(a.decidedAt));
 };
 

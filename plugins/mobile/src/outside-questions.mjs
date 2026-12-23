@@ -8,7 +8,7 @@
 // 受け付ける出どころと、その質問を受け取り答えてよい人は、この plugin の設定（outsideQuestions.sources）だけで決める。
 // 通信しない部分（形の確かめ・card の形・答えの組み立て）は純関数。試験は test/mobile-outside-questions.test.mjs、書き方は README.md。
 import { createHash } from 'node:crypto';
-import { AMOUNT_RE, MONEY_WORD_RE } from './cards.mjs';
+import { standalone, AMOUNT_RE, MONEY_WORD_RE } from './cards.mjs';
 
 export const OQ_EVENTS = { questions: 'questions', answered: 'question-answered', result: 'answer-result' };
 export const OQ = { answers: 'oq:answers', other: 'aio:none' }; // 2〜4 問の送る操作・1 問の「その他（文字で答える）」
@@ -59,7 +59,8 @@ export function questionsOf(item) {
     if (opts.some(o => !o || typeof o.id !== 'string' || !o.id || o.id.length > 200 || !str(o.label).trim())) return null;
     if (!opts.length && q.allowFreeText !== true) return null; // 選ぶ物も書く欄も無い問いは答えられない
     const rec = typeof q.recommended === 'string' && opts.some(o => o.id === q.recommended) ? q.recommended : null;
-    out.push({ id: q.id, text: str(q.text, 4000), options: opts.map(o => ({ id: o.id, label: str(o.label, 200) })), multiSelect: q.multiSelect === true, allowFreeText: q.allowFreeText === true, ...(rec ? { recommended: rec } : {}) });
+    const exclusiveIds=opts.filter(o=>o.exclusive===true || standalone(o.id) || (Array.isArray(q.exclusiveIds)&&q.exclusiveIds.includes(o.id))).map(o=>o.id);
+    out.push({ ...(q.multiSelect && exclusiveIds.length ? {exclusiveIds}:{}), id: q.id, text: str(q.text, 4000), options: opts.map(o => ({ id: o.id, label: str(o.label, 200) })), multiSelect: q.multiSelect === true, allowFreeText: q.allowFreeText === true, ...(rec ? { recommended: rec } : {}) });
   }
   if (new Set(out.map(q => q.id)).size !== out.length) return null;
   return out;
@@ -160,7 +161,7 @@ export function outsideItemToCard(source, item, { label = '' } = {}) {
 export function metaOf(source, item) {
   const shape = shapeOf(item);
   if (shape === 'single') return { shape, source, itemId: item.id, optionIds: optionsOf(item.options).map(o => o.id), allowOther: item.allowOther === true };
-  if (shape === 'multi') return { shape, source, itemId: item.id, questions: questionsOf(item).map(q => ({ id: q.id, options: q.options.map(o => ({ id: o.id })), multiSelect: q.multiSelect, allowFreeText: q.allowFreeText })) };
+  if (shape === 'multi') return { shape, source, itemId: item.id, questions: questionsOf(item).map(q => ({ id: q.id, options: q.options.map(o => ({ id: o.id })), multiSelect: q.multiSelect, allowFreeText: q.allowFreeText, ...(q.exclusiveIds ? {exclusiveIds:q.exclusiveIds}:{}) })) };
   return { shape, source, itemId: item.id };
 }
 
@@ -190,6 +191,7 @@ export function answerOf(meta, action) {
       if (sel.some(x => !ids.has(x)) || new Set(sel).size !== sel.length) return { ok: false, reason: 'invalid-answers' };
       if (!q.multiSelect && sel.length > 1) return { ok: false, reason: 'invalid-answers' };
       const free = typeof inputs[FREE_PREFIX + q.id] === 'string' ? inputs[FREE_PREFIX + q.id].trim().slice(0, INPUT_MAX) : '';
+      if (sel.length + Number(!!free) > 1 && sel.some(id=>standalone(id) || q.exclusiveIds?.includes(id))) return {ok:false,reason:'invalid-answers'};
       if (free && !q.allowFreeText) return { ok: false, reason: 'invalid-answers' };
       if (!sel.length && !free) return { ok: false, reason: 'incomplete-answers' }; // 全部の問いをそろえて 1 回で送る
       answers.push({ questionId: q.id, selections: sel, ...(free ? { freeText: free } : {}) });

@@ -3,7 +3,7 @@
 // 認可は worker の enter が決める（member でなければ断られる）。中身の読み書きは本体の口が、開いている人の権限で確かめる。
 // どの画面を開いているかは URL の #（例 #inbox・#secretary/<話の id>）に持つ。? は中で使う画面（tasks・board）が使う
 import { createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useHostContext, useHostNavigation, usePluginAction, usePluginData } from '@paperclipai/plugin-sdk/ui';
+import { useHostContext, usePluginAction, usePluginData } from '@paperclipai/plugin-sdk/ui';
 import { MENU, deniedText, hashOf, parseHash } from './menu.mjs';
 import { createConsoleApi } from './api.mjs';
 import { AC_CSS, useLoad } from './parts.mjs';
@@ -52,7 +52,6 @@ const VIEWS = {
 
 // member だと確かめた後の画面。会社ごとに作り直す（前の会社の値を残さない）
 function Console({ companyId, prefix, company }) {
-  const nav = useHostNavigation();
   const [at, setAt] = useState(() => parseHash(window.location.hash));
   useEffect(() => {
     const f = () => setAt(parseHash(window.location.hash));
@@ -79,13 +78,14 @@ function Console({ companyId, prefix, company }) {
   const talks = useLoad(() => (secId && on('secretary') ? api.talks(secId) : none), [api, secId, on('secretary')], 15000);
   const today = useLoad(() => (on('taskboard') ? api.today() : none), [api, on('taskboard')], 60000);
   const companies = useLoad(() => api.companies(), [api], 0);
-  const goCompany = useCallback(c => { if (c.prefix && c.companyId !== companyId) nav.navigate(`/${encodeURIComponent(c.prefix)}/ai-company`); }, [nav, companyId]);
+  // 別の会社へは、本体の navigate を使わない（今の会社の prefix を必ず前に付けるので /今の会社/別の会社/… になり「Page not found」になる）。開いているメニューは保つ
+  const goCompany = useCallback(c => { if (c.prefix && c.companyId !== companyId) window.location.assign(`/${encodeURIComponent(c.prefix)}/ai-company${hashOf(at.id)}`); }, [companyId, at.id]);
   const settings = settingsQ.data;
   const x = { companyId, prefix, path: `/${encodeURIComponent(prefix || '')}/ai-company`, api, open, goCompany, settings, me: me.data, meFailed: !me.loading && !me.data, decide, approvals, agents, work, secretary, talks, today, companies };
   const cur = MENU.find(m => m.id === at.id), n = decide.data?.rows.length || 0;
   return h('div', { className: 'acframe', 'data-section': at.id }, h('style', null, AC_CSS),
     h('nav', { className: 'ac-nav', 'aria-label': 'AI カンパニー' },
-      h('div', { className: 'ac-brand' }, '🏢 AI カンパニー', h('small', null, me.data ? `${me.data.name || me.data.email} でログイン中` : '')),
+      h('div', { className: 'ac-brand' }, `🏢 ${company.name}の AI カンパニー`, h('small', null, me.data ? `${me.data.name || me.data.email} でログイン中` : '')),
       h('div', { className: 'ac-menu' }, MENU.map(m => h('button', { type: 'button', key: m.id, className: `ac-link${at.id === m.id ? ' on' : ''}`, 'aria-current': at.id === m.id ? 'page' : undefined, onClick: () => open(m.id) },
         h('span', null, `${m.icon} ${m.label}`), m.id === 'inbox' && n ? h('span', { className: 'ac-b' }, n) : null))),
       h('div', { className: 'ac-foot' }, '担当・課題を手で見る: ', h('a', { href: `/${encodeURIComponent(prefix || '')}` }, 'Paperclip ↗'))),

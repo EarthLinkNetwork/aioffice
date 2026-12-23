@@ -216,8 +216,8 @@ test('4. 差し戻しを送った後、RETURN_GAP_MS たっても元の課題に
   assert.ok(later.out.show[0].mark);
   assert.equal(later.out.stuck.length, 0);
   const day = await runStage({ items: [watchItem()], judge: later.out.judge, now: T0 + 25 * 60 * 60 * 1000 });
-  assert.equal(day.out.show.length, 1, '24 時間たっても 1 日 1 回の一覧に沈めない');
-  assert.equal(day.out.stuck.length, 0);
+  assert.equal(day.out.show.length, 0, '上限後は期限の見張りも不合格の問いを出さない');
+  assert.equal(day.out.stuck[0].why, 'limit');
 });
 
 test('4. 差し戻しの後に元の課題の担当が新しい問いを出したら、見張りの問いは置き換え済みで出さない', async () => {
@@ -244,12 +244,17 @@ const watchAfterBadNew = async newItem => {
 };
 const assertWatchShown = (out, label) => {
   for (const [name, o] of Object.entries(out)) {
+    if (name === 'h25') {
+      assert.equal(o.show.some(x => x.id === watchQ.id), false);
+      assert.equal(o.judge.cards[`k:${watchQ.id}`].why, 'limit');
+      continue;
+    }
     assert.ok(o.show.some(x => x.id === watchQ.id && x.mark), `${label} ${name}: show=${JSON.stringify(o.show.map(x => x.id))} stage=${o.judge.cards[`k:${watchQ.id}`]?.stage}`);
     assert.ok(!o.stuck.some(x => x.it.id === watchQ.id), `${label} ${name}: 見張りの問いを一覧に沈めない`);
   }
 };
 
-test('4. 差し戻しの後に担当が出した新しい問いも確かめに当たる（文が「…」で切れる）時は、見張りの問いを置き換え済みにせず印つきで出し続ける', async () => {
+test('4. 差し戻しの後に担当が出した新しい問いも確かめに当たる（文が「…」で切れる）時は、見張りの問いを置き換え済みにせず上限までは印つきで出す', async () => {
   const bad = { id: 'n2', issueId: SUBJ.id, kind: 'ask_user_questions', status: 'pending', title: '要対応: [Action Required] Review and…', createdAt: new Date(T0 + 15 * 60 * 1000).toISOString(),
     payload: { questions: [{ id: 'q', prompt: 'Google Cloud の連絡先を…', selectionMode: 'single', options: [{ id: 'y', label: '直す', description: '直します' }, { id: 'n', label: '直さない', description: '今のまま' }] }] } };
   const badItem = iItem(bad, { issueId: SUBJ.id, card: { ...interactionToCard(bad), createdAt: bad.createdAt } });
@@ -257,7 +262,7 @@ test('4. 差し戻しの後に担当が出した新しい問いも確かめに�
   assertWatchShown(await watchAfterBadNew(badItem), 'A');
 });
 
-test('4. 差し戻しの後に担当が持ち主の操作待ちの「止まったまま」を出した（s に当たる）時も、見張りの問いを印つきで出し続ける', async () => {
+test('4. 差し戻しの後に担当が持ち主の操作待ちの「止まったまま」を出した（s に当たる）時も、見張りの問いを上限までは印つきで出す', async () => {
   const latest = { a: { ...REP, issueId: SUBJ.id, createdAt: new Date(T0 + 20 * 60 * 1000).toISOString() } };
   const rep = reportItems({ latest, state: {}, nowMs: T0 + 21 * 60 * 1000 }).items[0];
   assert.deepEqual(codes(judgeCard(viewOf(rep))), ['notice-needs-action']);

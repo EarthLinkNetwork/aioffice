@@ -73,7 +73,7 @@ export function SlackSection({ api, companyId, launcher, t, status, reload = () 
     h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
       h('h3', { style: { margin: 0, fontSize: 15 } }, t('slack_title')), h(Status, { tone, text: t(stateKey), 'data-slack-state': stateKey })),
     h('p', { className: 'aio-help', style: { marginTop: 6 } }, t('slack_help')),
-    h('ol', { style: { paddingLeft: 18, margin: '0 0 6px', fontSize: 13 } }, h('li', null, t('slack_step1')), h('li', null, t('slack_step2')), h('li', null, t('slack_step3'))),
+    h('ol', { style: { listStyle: 'decimal', paddingLeft: 18, margin: '0 0 6px', fontSize: 13 } }, h('li', null, t('slack_step1')), h('li', null, t('slack_step2')), h('li', null, t('slack_step3'))),
     h('p', { style: { margin: '0 0 8px', fontSize: 13 } }, h(Link, { href: SLACK_DOCS, external: true }, t('slack_docs'))),
     h('p', { className: 'aio-help', 'data-slack-limit': '1' }, t('slack_limit')),
     // 止まった理由・状態（S6）

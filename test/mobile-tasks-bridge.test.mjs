@@ -18,7 +18,7 @@ import { fakeStore } from './tasks-fake-store.mjs';
 const CO = 'co1';
 const T0 = Date.parse('2026-12-18T03:00:00.000Z');
 
-function setup({ bindings = { b1: { userId: 'u1', status: 'active' }, b2: { userId: 'u2', status: 'active' }, b3: { userId: 'u3', status: 'revoked' } }, members = ['u1', 'u2', 'u3'] } = {}) {
+function setup({ work, bindings = { b1: { userId: 'u1', status: 'active' }, b2: { userId: 'u2', status: 'active' }, b3: { userId: 'u3', status: 'revoked' } }, members = ['u1', 'u2', 'u3'] } = {}) {
   const state = new Map([[`${CO}|bindings`, bindings]]);
   const emitted = [];
   const calls = [];
@@ -40,7 +40,7 @@ function setup({ bindings = { b1: { userId: 'u1', status: 'active' }, b2: { user
     reportAction: rec('reportAction'), pendingScreenActions: async () => pending,
   };
   let n = 0;
-  const bridge = createTasksBridge({ ctx, notifyFor: async () => notify, now: () => clock, newId: () => `id${(n++).toString().padStart(6, '0')}` });
+  const bridge = createTasksBridge({ ctx, work, notifyFor: async () => notify, now: () => clock, newId: () => `id${(n++).toString().padStart(6, '0')}` });
   // tasks の plugin の答えを作る（本体が付ける名前と actor）
   const reply = (req, kind, value, over = {}) => ({ eventType: `plugin.${TASKS_PLUGIN_KEY}.tasks-bridge-result`, actorType: 'plugin', actorId: TASKS_PLUGIN_KEY, companyId: req.companyId,
     payload: { v: 1, requestId: req.payload.requestId, bindingId: req.payload.bindingId, kind, sealed: seal(req.payload.key, req.payload.requestId, value) }, ...over });
@@ -227,4 +227,29 @@ test('(5) 通し: 結びつけごとに、その人に見える物だけが置�
   await pump();
   assert.equal(s.calls.find(c => c[0] === 'reportAction')[2].ok, false);
   assert.equal(fake.D.items.find(i => i.id === 'itemHide01').status, 'todo');
+});
+
+test('受領は本人の要求と出し手と封が一致した時のみ。元の依頼と制御値を画面や公開イベントに載せない', async () => {
+  const key = newOpener();
+  const rows = [{key:'issue:abcd', title:'private test subject', state:'queued'}];
+  const accepted = [];
+  const roles=[];
+  const work = {setOwner:(...args)=>roles.push(args),batch:async()=>rows, ack:async (...args)=>{if(args[3]) accepted.push(args);}};
+  const s = setup({members:['u1'],work});
+  await s.bridge.sync(CO);
+  const first = s.emitted[0];
+  assert.ok(!first.payload.op.workSeal);
+  const value = mainOf({workPub:key.pub,workOwner:true});
+  assert.equal((await s.bridge.onResult(s.reply(first,'main',value))).ok,true);
+  await s.bridge.sync(CO);
+  const req = s.emitted[1];
+  assert.deepEqual(key.open(req.payload.op.workSeal,req.payload.requestId),rows);
+  assert.ok(!JSON.stringify(req).includes(rows[0].title));
+  const reply = s.reply(req,'main',mainOf({workAck:['issue:abcd'],workPub:key.pub}));
+  assert.equal((await s.bridge.onResult({...reply,companyId:'wrong'})).ok,false);
+  assert.equal(accepted.length,0);
+  assert.equal((await s.bridge.onResult(reply)).ok,true);
+  assert.deepEqual(accepted,[[CO,'b1','u1',rows,['issue:abcd']]]);
+  assert.deepEqual(roles[0],[CO,'u1',true]);
+  assert.doesNotMatch(JSON.stringify(s.calls),/workPub|workOwner|workAck|private test subject/);
 });

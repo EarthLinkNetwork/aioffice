@@ -3,6 +3,7 @@
 import { createApi } from '../../office/src/api.mjs';
 import { createTasksApi } from '../../tasks/src/ui/api.mjs';
 import { loadThreads } from '../../board/src/thread-lib.mjs';
+import { loadRoutines, loadRules } from './rules-lib.mjs';
 import { DECIDE_KINDS, decideRows, fallbackRows } from './view-lib.mjs';
 
 const WORK_PAGES = 6, PAGE = 500;
@@ -71,6 +72,8 @@ export function createConsoleApi(companyId, fetchFn = (...a) => fetch(...a)) {
       }
       return { issues: out, partial: true };
     },
+    rules: () => loadRules(call, companyId),
+    routines: () => loadRoutines(call, companyId),
     today: () => tasks.today().catch(missing),
     finishTask: (id, opId) => tasks.itemPatch(id, { opId, status: 'done' }),
     frame: url => call('GET', url.replaceAll('{companyId}', encodeURIComponent(companyId))),

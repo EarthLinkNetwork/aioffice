@@ -78,8 +78,9 @@ export function isEchoIssue(issue, { secretaryId = null, ancestors = [] } = {}) 
   if (issue.hiddenAt || issue.conversationAgentId || issue.harnessKind) return true;
   return ancestors.some(a => a && (isRoundIssue(a) || (secretaryId && a.createdByAgentId === secretaryId)));
 }
-// 人が書いたコメントか（ほかの plugin が名前無しで書いた物・AI の物は人ではない）
-export const isHumanComment = c => !!c && c.authorType === 'user' && !!str(c.authorUserId) && !c.deletedAt && !!str(c.body).trim();
+// 人が書いたコメントか（ほかの plugin が名前無しで書いた物・AI の物は人ではない）。
+// 頭が「[自動]」の文は、押した人の名義で仕組みが書いた物（mobile の approval-decide.mjs）なので、人の言葉として数えない
+export const isHumanComment = c => !!c && c.authorType === 'user' && !!str(c.authorUserId) && !c.deletedAt && !!str(c.body).trim() && !/^\s*\[自動\]/.test(str(c.body));
 
 // 1 件の出来事を 1 行の文にする（読み直した物から）。こだまは null
 export function eventLine(row, { issue = null, comment = null, approval = null, secretaryId = null, ancestors = [] } = {}) {

@@ -150,12 +150,10 @@ test('差し戻しは同じ中身に 1 回: 担当の run が課題を更新し�
   await sync(25 * MIN);
   assert.equal(returnsOn('c1').length, 3);
   assert.equal((await stateOf('judge')).roots['issue:c1'].returns, 3);
-  // 3 回目の後の 30 分たっても当たる: 直らない物として、足りない所の印を付けて元の問いのまま受信箱に出す
-  // （0.18.0・持ち主 2026-12-13「閉じるか相談としか話せなくて非常に使いにくい」。前は出さず 1 日 1 回の一覧に載せていた）
   h.issues[0].status = 'in_review';
   await sync(31 * MIN);
-  assert.equal(cards.has(caseKey('c1')), true, '3 回目の差し戻しの後は印つきで受信箱に出る');
-  assert.match(cards.get(caseKey('c1')).status.text, /^未解決（足りない所: /);
+  assert.equal(cards.has(caseKey('c1')), false, '3 回差し戻しても原文を配信しない');
+  assert.equal(puts.some(p=>p.cardId===caseKey('c1')),false);
   const st = await relay.judgeStatus(CO);
   assert.deepEqual([st.stuck, st.marked, st.withheld], [1, 0, 0]);
   assert.deepEqual([st.cards[0].stage, st.cards[0].why], ['stuck', 'limit']);
@@ -166,33 +164,30 @@ test('差し戻しは同じ中身に 1 回: 担当の run が課題を更新し�
 const digestKey = (day, user = 'u1') => cardKeyOf('stuck-digest', CO, `${day}.${user}`);
 const digestPuts = () => puts.filter(p => p.cardId.includes(':stuck-digest.'));
 
-test('最初に止めてから 24 時間たっても直らない物は、足りない所の印を付けて元の問いのまま受信箱に出す・1 日 1 回の一覧は作らない（0.18.0）', async () => {
+test('24 時間後も不合格の問いは内部に保持し、本人への通知も一覧も出さない', async () => {
   h.issues.push(caseIssue('c1', caseBody(ASK3)));
   await sync();
   h.issues[0].status = 'in_review';
   await sync(23 * HOUR); // 12/5 8:00（日本時間）
   assert.equal(cards.has(caseKey('c1')), false, '24 時間までは出さない（担当が直すのを待つ）');
   await sync(2 * HOUR); // 12/5 10:00・止めてから 25 時間
-  const c = cards.get(caseKey('c1'));
-  assert.ok(c, '24 時間たったら受信箱に出す');
-  assert.match(c.status.text, /^未解決（足りない所: .*挙げた答えが選択肢に無い/);
-  assert.ok(c.sections.some(x => /挙げた答えが選択肢に無い/.test(x.text || '')), '足りない所の節が付く');
-  assert.ok(c.actions.length > 0, '元の問いの押す口はそのまま');
+  assert.equal(cards.has(caseKey('c1')), false);
+  assert.equal(puts.length,0);
   assert.equal(returnsOn('c1').length, 1, '同じ中身に差し戻しは 1 回のまま');
   const st = await relay.judgeStatus(CO);
   assert.deepEqual([st.stuck, st.cards[0].stage, st.cards[0].why], [1, 'stuck', 'limit']);
   await sync(MIN); await sync(24 * HOUR);
   assert.equal(digestPuts().length, 0, '一覧は作らない');
   assert.equal(cards.has(digestKey('2026-12-05')) || cards.has(digestKey('2026-12-06')), false);
-  assert.ok(cards.has(caseKey('c1')), '直らない間は出し続ける');
+  assert.equal(cards.has(caseKey('c1')), false);
 });
 
-test('印つきで出たカードは、担当が直して確かめを通れば印が外れる・課題が閉じれば消える', async () => {
+test('上限で止めたカードは、担当が直して確かめを通れば初めて届く・課題が閉じれば消える', async () => {
   h.issues.push(caseIssue('c1', caseBody(ASK3)), caseIssue('c2', caseBody(ASK3), { identifier: 'T-77' }));
   await sync();
   for (const is of h.issues) is.status = 'in_review';
   await sync(25 * HOUR); // 12/5 10:00
-  assert.ok(cards.has(caseKey('c1')) && cards.has(caseKey('c2')), '2 件とも印つきで出る');
+  assert.equal(cards.size,0);
   // c1 は担当が直す（選択肢を足す）・c2 は課題が閉じる
   h.issues[0] = caseIssue('c1', caseBody(ASK3, OPTIONS3), { updatedAt: new Date(clock).toISOString() });
   h.issues[1].status = 'done';
@@ -373,7 +368,7 @@ test('読めない回に一時的に通ったカードが当たり直しても�
   assert.equal(h.wakes.length, 1);
 });
 
-test('件の差し戻しを隠し続けない: 未着手に戻したまま担当が動かず 24 時間たったら、数に出し、確認待ちに戻し、印つきで受信箱に出す（0.18.0）', async () => {
+test('件の差し戻しを隠し続けない: 未着手に戻したまま担当が動かず 24 時間たったら、数に出し、確認待ちに戻して内部に保つ', async () => {
   h.issues.push(caseIssue('c1', caseBody(ASK3)));
   await sync();
   assert.equal(h.issues[0].status, 'todo');
@@ -389,20 +384,20 @@ test('件の差し戻しを隠し続けない: 未着手に戻したまま担当
   assert.deepEqual(st.awayIssueIds, ['c1']);
   assert.equal(h.issues[0].status, 'in_review', '確認待ちに戻す');
   await sync(MIN);
-  assert.match(cards.get(caseKey('c1'))?.status?.text || '', /^未解決（足りない所: /, '直らない物は印つきで受信箱に出る');
+  assert.equal(cards.has(caseKey('c1')),false);
   st = await relay.judgeStatus(CO);
   assert.deepEqual([st.away, st.stuck, st.marked], [0, 1, 0], '数は away から stuck に移る');
   assert.equal(returnsOn('c1').length, 1, '差し戻しを足さない');
-  // 24 時間たった後に中身が変わっても、また未着手に戻さない（印つきで出したまま）
+  // 24 時間たった後に中身が変わっても、また未着手に戻さない（内部保留）
   h.comments.c1 = [{ id: 'm9', authorAgentId: 'g1', authorType: 'agent', body: caseBody('発送は「やった」「あとで」「やらない」のどれですか。'), createdAt: new Date(clock).toISOString() }];
   h.issues[0].updatedAt = new Date(clock).toISOString();
   await sync(40 * MIN); await sync(MIN);
   assert.equal(h.issues[0].status, 'in_review');
   assert.equal((await relay.judgeStatus(CO)).stuck, 1);
   assert.equal(returnsOn('c1').length, 1);
-  // 次の日も印つきで受信箱に出し続ける（一覧は作らない）
+  // 翌日も本人には出さない
   await sync(24 * HOUR);
-  assert.ok(cards.has(caseKey('c1')));
+  assert.equal(cards.has(caseKey('c1')),false);
   assert.equal(cards.has(digestKey(new Date(clock + 9 * HOUR).toISOString().slice(0, 10))), false);
 });
 
@@ -472,6 +467,10 @@ test('外の問い: 出どころが returns を名乗る時だけ止めて出来
   await relay.outside.onSnapshot(CO, 'acme.tickets', { v: 1, returns: true, items: [item, item2] });
   await sync(MIN); await sync(MIN);
   assert.equal(cards.has(key), false);
+  await sync(25 * HOUR);
+  await relay.outside.onSnapshot(CO, 'acme.tickets', { v: 1, returns: false, items: [item, item2] });
+  await sync(MIN);
+  assert.equal(cards.has(key), false, '上限後に差し戻しを受け取れなくなっても再公開しない');
   assert.ok(cards.has(key2), '出どころが直せない問いは印つきで出る');
   assert.equal((await relay.judgeStatus(CO)).cards.find(c => c.key === key2).stage, 'stuck');
   assert.equal(events.filter(e => e.name === 'question-withheld' && e.payload.itemId === 'job-9').length, 0);
@@ -543,7 +542,7 @@ test('差し戻しのコメントは前提の経緯に入らない・本文に�
   assert.equal(historyOf([{ id: '1', body, createdAt: '2026-12-04T00:00:00Z' }, { id: '2', authorAgentId: 'g1', body: '在庫を確かめました', createdAt: '2026-12-04T00:01:00Z' }]), '担当: 在庫を確かめました');
 });
 
-test('判定の段が落ちた回は、判定せずに全部出す（受信箱を止めない）', async () => {
+test('判定後の保存だけが失敗したときは合格したカードを出す', async () => {
   h.issues.push(issue('is1'));
   h.interactions.push(question('q1', 'is1', '次の発注先を A 社にしますか。', GOOD));
   const set = ctx.state.set;
@@ -563,12 +562,16 @@ test('判定の後の保存が落ちた回も、止めると決めたカード�
   assert.ok(cards.has(qKey('q1')), '通るカードは出る');
   assert.equal(cards.has(qKey('q2')), false, '当たったカードは、保存が落ちても出ない');
   assert.ok(h.logs.some(l => l.includes('judge state could not be saved')));
-  // 保存が落ち続けても、止め始めた時刻と差し戻しの回数は次の回に引き継ぐ: 差し戻しは 1 回・24 時間で直らない物として印つきで出る（毎回 1 回目に戻って隠し続けない）
+  // 保存が落ち続けても、止め始めた時刻と差し戻しの回数は次の回に引き継ぐ: 差し戻しは 1 回・24 時間で内部保留（毎回 1 回目に戻って隠し続けない）
   for (let i = 0; i < 5; i++) await sync(MIN);
   assert.equal(returnsOn('is1').length, 1, '同じ中身への差し戻しは、保存が落ち続けても 1 回');
   for (let i = 0; i < 25; i++) await sync(HOUR);
   assert.equal(returnsOn('is1').length, 1);
-  assert.match(cards.get(qKey('q2'))?.status?.text || '', /^未解決（足りない所: /, '24 時間たったら印つきで受信箱に出る（印なしでは出さない）');
+  assert.equal(cards.has(qKey('q2')),false);
+  ctx.state.set = set;
+  await sync(MIN);
+  assert.equal(cards.has(qKey('q2')),false);
+  assert.equal((await stateOf('judge')).cards[qKey('q2')].why,'limit');
 });
 
 test('名乗らない出どころの外の問いでも、相手が済んでいれば受信箱に出さない（出来事で渡すのは returns を名乗った束だけ）', async () => {
@@ -624,4 +627,31 @@ test('sendRulesOf: 会社 id ごとの配列を小文字にして返す・無い
   assert.deepEqual(sendRulesOf(CFG, CO), { sendableChannels: ['gmail'], unsendableTargets: ['no-reply@', 'market.example'] });
   assert.deepEqual(sendRulesOf({}, CO), { sendableChannels: [], unsendableTargets: [] });
   assert.deepEqual(sendRulesOf({ sendableChannelsByCompany: { [CO]: 'gmail' }, unsendableTargetsByCompany: { [CO]: [' ', 3, 'X.example'] } }, CO), { sendableChannels: [], unsendableTargets: ['x.example'] });
+});
+
+test('判定の読み取り障害では新規配信を保留し、以前の合格カードを消さない',async()=>{
+  h.issues.push(issue('is1'));
+  h.interactions.push(question('q1','is1','発注先を A 社にしますか。',GOOD));
+  await sync();
+  assert.ok(cards.has(qKey('q1')));
+  h.interactions.push(question('q2','is1','心当たりは「ある／ない／不明」のどれですか。',BAD));
+  const get=ctx.state.get;
+  ctx.state.get=async x=>{if(x.stateKey==='judge')throw Error('offline');return get(x);};
+  await sync(MIN); await sync(MIN);
+  assert.ok(cards.has(qKey('q1')));
+  assert.equal(cards.has(qKey('q2')),false);
+});
+
+test('上限到達時は既に出ていた問いでも一度の同期で消し、操作の対象から外す',async()=>{
+  h.issues.push(issue('s2',{identifier:'T-30'}));
+  h.approvals.push({id:'a2',companyId:CO,type:'request_board_approval',status:'pending',payload:{title:'送信の承認 T-30',to:'b@example.com',deadline:'2026-12-04T06:00:00Z'},requestedByAgentId:'g1',createdAt:'2026-12-03T00:00:00Z'});
+  await sync();
+  const key=cardKeyOf('approval',CO,'a2');
+  assert.ok(cards.has(key));
+  const judge=await stateOf('judge');
+  judge.roots['issue:s2']={firstAt:clock-25*HOUR,returns:1,lastAt:clock-HOUR};
+  await ctx.state.set({scopeKind:'company',scopeId:CO,namespace:'mobile',stateKey:'judge'},judge);
+  await sync(MIN);
+  assert.equal(cards.has(key),false);
+  assert.equal((await stateOf('sent'))[key],undefined);
 });

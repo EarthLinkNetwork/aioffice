@@ -1,3 +1,5 @@
+import {regularThreads} from '../chat/taskScope';
+import appConfig from '../../app.json';
 import { useEffect, useRef, useState } from 'react';
 import { View, TextInput, Pressable, ScrollView, Image, useWindowDimensions } from 'react-native';
 import { useColors } from '../theme';
@@ -43,7 +45,7 @@ export function useMaterials(
     if (active && agentId) {
       warn('会話を確認しています…');
       (async () => {
-        const threads = await client.listThreads(bindingId, agentId),
+        const threads = regularThreads(await client.listThreads(bindingId, agentId)),
           found: ChatMessage[] = [];
         let missing = 0;
         for (const t of threads.slice(0, 6)) {
@@ -74,8 +76,8 @@ export function Brand({ size = 31 }: { size?: number }) {
   return (
     <Image
       accessibilityIgnoresInvertColors
-      source={require('../../assets/office-mark.png')}
-      style={{ width: size, height: size }}
+      source={require('../../assets/icon.png')}
+      style={{ width: size, height: size,borderRadius:size*0.24 }}
     />
   );
 }
@@ -133,7 +135,7 @@ export function Preview({ m, open, mini = false }: { m: ChatMessage; open: () =>
               }}
             />
             <T weight="bold" style={{ color: '#92512f', letterSpacing: 2, fontSize: 11 }}>
-              AI OFFICE　/　資料
+              {appConfig.expo.name}　/　資料
             </T>
             <T numberOfLines={2} weight="heavy" style={{ fontSize: 19, lineHeight: 28, color: '#162d27' }}>
               {label}
@@ -180,7 +182,7 @@ export function BriefCard({
       <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
         <Brand />
         <T weight="bold">秘書</T>
-        <T style={{ fontSize: 12, color: c.sub }}>{timeLabel(m.at)}</T>
+
         {parent ? (
           <Pressable style={{ marginLeft: 'auto', paddingVertical: 9 }} onPress={() => openItem(parent)}>
             <T style={{ color: c.accent }}>親タスク ›</T>
@@ -274,7 +276,7 @@ export function BriefCard({
           <T style={{ color: c.accent }}>全文を読む ›</T>
         </Pressable>
       </View>
-      {b.material ? <Preview m={m} open={() => show({ mode: 'doc', msg: m })} /> : null}
+
       {b.proposal ? (
         <Btn label={'提案を見る　›　' + b.proposal} onPress={() => show({ mode: 'idea', msg: m })} />
       ) : null}
@@ -610,7 +612,7 @@ export function Materials({
       const r = await desk.client.createThread(desk.bindingId, {
         agentId: desk.agentId,
         text:
-          '次の提案について、自分のタスクに親と子を登録し、調査を開始してください。結果はこの会話に、親タスクIDとチェックリスト付きで報告してください。外部送信や予定の変更、購入はしないでください。\n' +
+          '【タスク依頼】次の提案について調査を開始してください。結果はこの会話にチェックリスト付きで報告してください。外部送信や予定の変更、購入はしないでください。\n' +
           proposal,
       });
       if (!r.ok) {
@@ -731,7 +733,7 @@ export function Materials({
             ) : null}
             {mode === 'idea' ? (
               <>
-                <T>自分の親子タスクへの登録と調査だけを依頼します。外部への送信は含みません。</T>
+                <T>自分のタスクに登録して調査を依頼します。外部への送信は含みません。</T>
                 <Btn
                   variant="primary"
                   label={

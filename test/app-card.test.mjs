@@ -24,7 +24,7 @@ test('札: 急ぎ・外への送信・お金・取り消せない、サーバー
 });
 
 test('外への送信・お金・取り消せない件は一覧から見たにできない（開いて全文を見てから決める）', () => {
-  assert.equal(isGuarded(card({ risk: 'internal' })), false);
+  assert.equal(isGuarded(card({ kind: 'interaction', risk: 'internal' })), false);
   for (const risk of ['external-send', 'money', 'irreversible']) assert.equal(isGuarded(card({ risk })), true);
 });
 

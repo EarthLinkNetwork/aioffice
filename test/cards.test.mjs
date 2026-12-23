@@ -10,7 +10,6 @@ test('送る本文がある承認は external-send で、送る本文を全文�
   const c = M.approvalToCard(ap({ title: '返信', summary: 's', replyBody: body, gmailMessageId: 'm1', options: ['approve', 'reject'] }));
   assert.equal(c.risk, 'external-send');
   assert.deepEqual(c.sections[0], { kind: 'outgoing', label: 'Outgoing text', text: body });
-  assert.ok(c.sections.some(s => s.label === 'gmailMessageId'));
   assert.deepEqual(c.options.map(o => o.id), ['approve', 'reject']);
 });
 
@@ -220,3 +219,43 @@ test('承認の題: title が無ければ subject、それも無ければ要約�
   assert.notEqual(t, 'request_board_approval'); assert.equal(t, 'Approval request');
 });
 
+
+const sendPayload = { title: '送信の承認', summary: '確かめを頼む DM です。', replyBody: '本文です。', to: '佐藤さん', subject: '確かめ', channel: 'slack', slackChannelId: 'D0ABC123', threadTs: '1798071554.445899', permalink: 'https://chat.example/x', 根拠: '本人の依頼' };
+test('承認の欄: 実行に使う内部の id は出さず、宛先・件名・送る手段は名前つきで出す（payload は変えない）', () => {
+  const before = structuredClone(sendPayload);
+  const c = M.approvalToCard(ap(sendPayload));
+  assert.deepEqual(c.sections, [
+    { kind: 'outgoing', label: 'Outgoing text', text: '本文です。' },
+    { kind: 'field', label: '宛先', text: '佐藤さん' }, { kind: 'field', label: '件名', text: '確かめ' }, { kind: 'field', label: '送る手段', text: 'slack' }, { kind: 'field', label: '根拠', text: '本人の依頼' },
+  ]);
+  assert.equal(c.risk, 'external-send');
+  assert.deepEqual(sendPayload, before);
+});
+
+test('承認の欄: 宛先の手がかりは落とさない（宛先が無い時の id・id の名前に入ったアドレスと文・id の形でない名前）', () => {
+  const shown = p => M.approvalToCard(ap({ title: 'T', replyBody: 'b', ...p })).sections.slice(1).map(s => [s.label, s.text]);
+  assert.deepEqual(shown({ channel: 'slack', slackChannelId: 'C1' }), [['送る手段', 'slack'], ['slackChannelId', 'C1']]);
+  assert.deepEqual(shown({ to: 'A', calendarId: 'a@example.com', ticketId: '番号はまだ決まっていません', valid: 'ok', 金額: '300' }), [['宛先', 'A'], ['calendarId', 'a@example.com'], ['ticketId', '番号はまだ決まっていません'], ['valid', 'ok'], ['金額', '300']]);
+  assert.deepEqual(shown({ to: 'A', channel: '#general' }), [['宛先', 'A'], ['送る手段', '#general']]);
+});
+
+test('承認の版: 欄に出さない送り先の id だけが変わっても、カードの版は変わる（古いカードの押しを断る）', async () => {
+  const { cardVersion } = await import('../plugins/mobile/src/relay.mjs');
+  const v = id => cardVersion(M.approvalToCard(ap({ ...sendPayload, slackChannelId: id })));
+  assert.notEqual(v('D1'), v('C2'));
+  assert.equal(v('D1'), v('D1'));
+});
+
+test('承認の欄の名前は AI に渡す前提にだけ付け、機械の判定が見る前提は値だけにする', async () => {
+  const { viewOf } = await import('../plugins/mobile/src/judge-view.mjs');
+  const { judgeCard } = await import('../plugins/card-judge.mjs');
+  const view = p => { const a = ap(p); return viewOf({ kind: 'approval', id: 'a1', approval: a, card: M.approvalToCard(a) }); };
+  const v = view(sendPayload);
+  assert.equal(v.authoredPremise, '承認内容:\n確かめを頼む DM です。\n\n宛先:\n佐藤さん\n\n件名:\n確かめ\n\n送る手段:\nslack\n\n本文（全文）:\n本文です。\n\n根拠:\n本人の依頼'); // 決まった順と見出し（mobile-approval-order.test.mjs）
+  assert.equal(v.premise, '確かめを頼む DM です。\n佐藤さん\n確かめ\nslack\n本人の依頼\n本文です。');
+  // 欄の名前が「題の言い直し」の規則や、中身の無い前提の字数に当たらない
+  const codes = p => judgeCard(view(p)).fails.map(f => f.code);
+  assert.deepEqual(codes({ title: '料金表のページを新しい版に差し替える', summary: '今の料金表は古い版のままです。新しい版に替えてよいかを決めてください。', details: '料金表のページを新しい版に差し替える\n古い版は 11 月の物。新しい版は確認済みで、戻す手順もある。' }), []);
+  assert.deepEqual(codes({ title: '担当の設定を変える', summary: 'お願いします', nextActionOnApproval: '変更する', proposedComment: '承認' }), ['no-premise']);
+  assert.match(view({ title: 'T', summary: 's', 状態: '取引先の合意済み' }).authoredPremise, /状態: 取引先の合意済み/);
+});

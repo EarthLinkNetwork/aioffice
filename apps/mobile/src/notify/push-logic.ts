@@ -88,3 +88,8 @@ export async function registerForPush(d: PushDeps): Promise<string | null> {
   const token = await d.getToken();
   return (await d.register(token, await d.env(), BUNDLE_ID)) ? token : null;
 }
+
+// βの情報が欠けていても、別のアプリから通常版の端末登録には触れない。
+export function ownsPush(os:string, appId:string|null, beta:boolean) {
+  return os!=='ios' || (!beta && appId===BUNDLE_ID);
+}

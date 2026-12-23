@@ -25,28 +25,46 @@ export const pickOf = (picks: Picks, q: CardQuestion): Pick1 => picks[q.id] ?? e
 // 選択肢を押した時: 1 つを選ぶ問いは入れ替え、複数を選べる問いは足し引きする
 // 書く欄が選択肢の 1 つの問い（freeIsChoice・1 つを選ぶ）では、選択肢を選ぶと書いた文を消し、文を書くと選んだ物を外す（両方は送れない）
 const exclusive = (q: CardQuestion) => !!q.freeIsChoice && !q.multiSelect;
+const alone = (q: CardQuestion,id:string) => q.exclusiveIds?.includes(id) || /^(?:none|none_of_above|not_started)$/i.test(id);
+export const activeQuestions = (qs: CardQuestion[], picks:Picks) => {
+  const active: CardQuestion[] = [];
+  for (const q of qs) {
+    const w = q.when;
+    if (!w || active.some(a=>a.id===w.questionId && pickOf(picks,a).sel.includes(w.optionId))) active.push(q);
+  }
+  return active;
+};
 export function toggle(picks: Picks, q: CardQuestion, optionId: string): Picks {
   const cur = pickOf(picks, q);
-  const sel = q.multiSelect ? (cur.sel.includes(optionId) ? cur.sel.filter(x => x !== optionId) : [...cur.sel, optionId]) : cur.sel[0] === optionId ? [] : [optionId];
-  return { ...picks, [q.id]: { ...cur, sel, free: exclusive(q) && sel.length ? '' : cur.free } };
+  const sel = q.multiSelect ? (cur.sel.includes(optionId) ? cur.sel.filter(x => x !== optionId) : alone(q,optionId) ? [optionId] : [...cur.sel.filter(id=>!alone(q,id)), optionId]) : cur.sel[0] === optionId ? [] : [optionId];
+  return { ...picks, [q.id]: { ...cur, sel, free: (exclusive(q) || alone(q,optionId)) && sel.length ? '' : cur.free } };
 }
 export const setFree = (picks: Picks, q: CardQuestion, text: string): Picks => {
   const cur = pickOf(picks, q);
-  return { ...picks, [q.id]: { ...cur, sel: exclusive(q) && text.trim() ? [] : cur.sel, free: q.allowFreeText ? text : '' } };
+  return { ...picks, [q.id]: { ...cur, sel: text.trim() ? exclusive(q) ? [] : cur.sel.filter(id=>!alone(q,id)) : cur.sel, free: q.allowFreeText ? text : '' } };
 };
 
 // 答えのそろった問い（選んだ物か、書いてよい問いの文がある）
-export const answered = (picks: Picks, q: CardQuestion): boolean => { const p = pickOf(picks, q); return p.sel.length > 0 || (q.allowFreeText && !!p.free.trim()); };
+export const answered = (picks: Picks, q: CardQuestion): boolean => { const p = pickOf(picks, q); const count = p.sel.length + Number(!!q.allowFreeText && !!p.free.trim());
+  if (count > 1 && (p.sel.some(id=>alone(q,id)) || (!q.multiSelect && (q.freeIsChoice || p.sel.length>1)))) return false;
+  return count > 0 || !!q.optional; };
 // まだの問いの番号（0 から）。全部そろえば空
-export const missingOf = (qs: CardQuestion[], picks: Picks): number[] => qs.flatMap((q, i) => (answered(picks, q) ? [] : [i]));
+export const missingOf = (qs: CardQuestion[], picks: Picks): number[] => activeQuestions(qs,picks).flatMap((q, i) => (answered(picks, q) ? [] : [i]));
 
 // 送る値（通知 API の inputs は文字列だけ・5000 字まで）
 export function answerInputs(qs: CardQuestion[], picks: Picks): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const q of qs) {
+  for (const q of activeQuestions(qs,picks)) {
     const p = pickOf(picks, q);
     out[SEL_PREFIX + q.id] = JSON.stringify(p.sel.filter(id => q.options.some(o => o.id === id)));
     if (q.allowFreeText && p.free.trim()) out[FREE_PREFIX + q.id] = p.free.trim().slice(0, 5000);
   }
   return out;
+}
+
+export function prune(qs:CardQuestion[],picks:Picks):Picks {
+  const visible = activeQuestions(qs,picks);
+  const next = {...picks};
+  for (const q of qs) if (!visible.includes(q)) delete next[q.id];
+  return next;
 }

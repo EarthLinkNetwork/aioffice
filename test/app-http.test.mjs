@@ -85,6 +85,34 @@ test('Bearer を付けて呼ぶ: me・bindings・cards・actions・seen の口',
   assert.ok(calls.every(c => c.auth === 'Bearer TOK'));
 });
 
+test('読んだ版を回答に添えて送り、通知の確認は既読の口だけを呼ぶ。履歴の照合用の版は表示の番号に混ぜない', async ()=>{
+  const requestVersion='ab'.repeat(16);
+  const {client,calls}=setup({token:'T',routes:{
+    'POST /api/v1/app/bindings/b1/cards/c1/actions':{status:200,body:{ok:true}},
+    'POST /api/v1/app/bindings/b1/cards/c2/seen':{status:200,body:{ok:true}},
+    'GET /api/v1/app/cards':{status:200,body:{state:'resolved',cards:[{
+      id:'c1',bindingId:'b1',title:'見本',decision:'承認',decidedBy:'human',ref:'answer:'+requestVersion,decidedAt:'2026-01-01T10:00:00Z'
+    }]}},
+  }});
+  await client.act(card('c1',{requestVersion}),'approve',{inputs:{'sel:q':'["a"]'}});
+  await client.markSeen(card('c2',{kind:'notice',actions:[]}));
+  const page=await client.listResolved('b1');
+  assert.equal(calls.length,3);
+  assert.deepEqual(calls[0].body.values.inputs,{'sel:q':'["a"]','aio:requestVersion':requestVersion});
+  assert.ok(calls[1].key.endsWith('/seen'));
+  assert.equal(page.cards[0].requestVersion,requestVersion);
+  assert.equal(page.cards[0].ref,undefined);
+});
+test('回答の通信開始前に端末の資格を読めない場合は照合待ちにしない',async()=>{
+  const store=mem('T');
+  store.get=async()=>{throw Error('unavailable');};
+  let posts=0;
+  const client=createHttpClient({baseUrl:BASE,store,fetch:async()=>{posts++;},openAuth:async()=>null});
+  const r=await client.act(card('c1'),'approve');
+  assert.equal(posts,0);
+  assert.equal(r.ok,false);
+  assert.ok(!r.uncertain);
+});
 test('act: サーバーの失敗は画面に出す文にする。bindingId の無い件は送らない', async () => {
   const { client, calls } = setup({ token: 'T', routes: { 'POST /api/v1/app/bindings/b1/cards/c1/actions': { status: 400, body: { code: 'note-required' } } } });
   assert.deepEqual(await client.act(card('c1'), 'reject'), { ok: false, message: '理由を書いてください' });
@@ -292,4 +320,20 @@ test('一覧: サーバーが 500 の時は空の一覧にせず失敗にする�
 test('prefs: 500 の時は既定値を作らず失敗にする（切り替えで設定を誤った値に上書きしない）', async () => {
   const { client } = setup({ token: 'TOK', routes: { 'GET /api/v1/app/prefs': { status: 500, body: {} } } });
   await assert.rejects(() => client.prefs());
+});
+
+test('回答の受付前に始めた一覧を受付後の読み直しに流用しない', async()=>{
+  let resolve;
+  const old=new Promise(done=>{resolve=done});
+  let reads=0;
+  const {client}=setup({token:'sample',routes:{
+    'GET /api/v1/app/cards':()=>({status:200,body:++reads===1?old:{cards:[]}}),
+    'POST /api/v1/app/bindings/b1/cards/c/actions':{status:200,body:{ok:true}}
+  }});
+  const first=client.listCards('b1');
+  assert.equal((await client.act(card('c'),'approve')).ok,true);
+  const fresh=client.listCards('b1');
+  resolve({cards:[card('c')]});
+  await first;
+  assert.deepEqual(await fresh,[]);
 });

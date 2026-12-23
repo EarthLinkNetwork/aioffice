@@ -15,7 +15,9 @@ import { createDecisionsClient } from './decisions-client.mjs';
 import { createHostAuthClient } from './host-auth-client.mjs';
 import manifest from './manifest.mjs';
 import { createRelay } from './relay.mjs';
+import { createLinkedWork } from './linked-work.mjs';
 import { createChat } from './chat.mjs';
+import { decisionPushStatus } from './push-identity.mjs';
 import { createBoardSync } from './board-sync.mjs';
 import {
   createLibraryBridge, LIBRARY_PLUGIN_KEY, LIBRARY_RESULT_EVENT,
@@ -25,7 +27,7 @@ import { OQ_EVENTS, SOURCE_ID_RE, sourceOfEvent } from './outside-questions.mjs'
 
 
 let C = null;
-let relay = null;
+let relay = null, work = null;
 let chat = null;
 let board = null;
 let tasks = null, library = null;
@@ -160,18 +162,36 @@ export function boardWithin(p, ms) {
   return Promise.race([p, new Promise(r => { t = setTimeout(() => r({ ok: true, pending: true }), ms); t.unref?.(); })]).finally(() => clearTimeout(t));
 }
 
+// 会社・種類・処理別に実行中の処理を保持。RPCの待ち時間を超えても同じ処理を積まない。
+// 先に戻るのはAPIの応答だけ。遅い処理の終了・例外までロックを持つ。
+const activeParts = new Set();
+export async function tickPart(lock, part, run, ms=BOARD_TICK_WAIT_MS) {
+  const key = JSON.stringify([lock,part]);
+  if (activeParts.has(key)) return {pending:true};
+  activeParts.add(key);
+  const job = Promise.resolve().then(run).finally(()=>activeParts.delete(key));
+  const timedOut = Symbol('running');
+  let timer;
+  const timeout = new Promise(resolve=>{timer=setTimeout(()=>resolve(timedOut),ms);timer.unref?.();});
+  const value = await Promise.race([job,timeout]).finally(()=>clearTimeout(timer));
+  return value===timedOut ? {pending:true} : value;
+}
+
 const plugin = definePlugin({
   async setup(ctx) {
     C = ctx;
-    relay = createRelay({ ctx, notifyFor, decisionsFor, hostAuthFor, pageUrlFor, outsideFor, judgeFor, sendRulesFor, talkFor: async id => secretaryIdOf(await cfgOf(id), id), issueUrlFor: issueUrlBaseFor, emitEvent: (name, companyId, payload) => ctx.events.emit(name, companyId, payload), sendKeysFor: async id => sendKeysOf(await cfgOf(id)) });
-    chat = createChat({ ctx, notifyFor, configFor: cfgOf });
+    work = createLinkedWork({ ctx });
+    relay = createRelay({ work, ensureReply: (...args) => chat.ensureReply(...args), ctx, notifyFor, decisionsFor, hostAuthFor, pageUrlFor, outsideFor, judgeFor, sendRulesFor, talkFor: async id => secretaryIdOf(await cfgOf(id), id), issueUrlFor: issueUrlBaseFor, emitEvent: (name, companyId, payload) => ctx.events.emit(name, companyId, payload), sendKeysFor: async id => sendKeysOf(await cfgOf(id)) });
+    chat = createChat({ work, ctx, notifyFor, configFor: cfgOf });
+    const {name:toolName,...declaration} = manifest.tools[0];
+    ctx.tools?.register(toolName,declaration,chat.readFile);
     board = createBoardSync({ ctx, notifyFor, decisionsFor, urlBaseFor: issueUrlBaseFor });
     // 予定とタスク（tasks-bridge.mjs）: 結びつけの人の名義で tasks の plugin に読む・書くを頼み、答えを結びつけごとの画面の文書にする
     library = createLibraryBridge({ ctx, notifyFor });
     ctx.events.on('plugin.' + LIBRARY_PLUGIN_KEY + '.' + LIBRARY_RESULT_EVENT, async e => {
       await library.onResult(e).catch(() => ctx.logger.warn('mobile: library review unavailable'));
     });
-    tasks = createTasksBridge({ ctx, notifyFor });
+    tasks = createTasksBridge({ work, ctx, notifyFor });
     ctx.events.on(`plugin.${TASKS_PLUGIN_KEY}.${TASKS_RESULT_EVENT}`, async e => { await tasks.onResult(e).catch(err => ctx.logger.warn('mobile: tasks result failed', { error: String(err?.message || err).slice(0, 200) })); });
     // 承認は出た時の出来事で 1 分以内に送る・決まったら消す
     for (const ev of ['approval.created', 'approval.decided']) {
@@ -216,6 +236,7 @@ const plugin = definePlugin({
       // 会社ごとの定期の 1 回。what=sync は判断待ちを探して送る（毎分）、what=poll は押された操作を取りに行く（15 秒おき）。
       // 本体の API の口は 30 秒で切れるので、2 つを 1 回の呼び出しに詰めない（件が多い時に途中で切れて半端になる）。
       const what = String(input.query?.what || '');
+      if (what === 'decision-push') return decisionPushStatus(C, input, relay.decisionKeys.has);
       // what=judge は状態の口（読むだけ）: 出す前の判定で止めているカードの数・印つきで出した数・一番古い時刻・足りない項目・判定していない形の数（judge-stage.mjs）
       // と、AI の判定の数（ai: pass・add・return・時間切れ・閉じた束・待たせている枚数・ai-judge.mjs）
       if (what === 'judge') return { status: 200, body: { v: 1, what, ok: true, ...(await relay.judgeStatus(input.companyId)) } };
@@ -237,19 +258,19 @@ const plugin = definePlugin({
         const tasksFailed = label => e => { C.logger.warn(`mobile: tasks ${label} failed`, { error: String(e?.message || e).slice(0, 200) }); return { ok: false }; };
         const [out, chatOut, boardOut, libraryOut, tasksOut] = what === 'sync'
           ? await Promise.all([
-            relay.syncCompany(input.companyId).then(() => ({ ok: true }), e => { C.logger.warn('mobile: sync failed', { error: String(e?.message || e) }); return { ok: false }; }),
-            chat.sync(input.companyId).catch(chatFailed('sync')),
+            tickPart(lock, 'relay', () => relay.syncCompany(input.companyId).then(() => ({ ok: true }), e => { C.logger.warn('mobile: sync failed', { error: String(e?.message || e) }); return { ok: false }; })),
+            tickPart(lock, 'chat', () => chat.sync(input.companyId).catch(chatFailed('sync'))),
             // 写しの作成は人ごとに本体を読むので長くなりうる。tick は BOARD_TICK_WAIT_MS で返し、残りは会社の lock の中で続ける（30 秒の上限で tick が切れて見えないように）
-            boardWithin(board.sync(input.companyId).catch(boardFailed('sync')), BOARD_TICK_WAIT_MS),
-            library.sync(input.companyId).catch(() => ({ ok: false })),
-            tasks.sync(input.companyId).catch(tasksFailed('sync')),
+            tickPart(lock, 'board', () => board.sync(input.companyId).catch(boardFailed('sync'))),
+            tickPart(lock, 'library', () => library.sync(input.companyId).catch(() => ({ ok: false }))),
+            tickPart(lock, 'tasks', () => tasks.sync(input.companyId).catch(tasksFailed('sync'))),
           ])
           : await Promise.all([
-            relay.pollActions(input.companyId).catch(e => { C.logger.warn('mobile: poll failed', { error: String(e?.message || e) }); return { ok: false }; }),
-            chat.poll(input.companyId).catch(chatFailed('poll')),
-            board.poll(input.companyId).catch(boardFailed('poll')),
-            library.poll(input.companyId).catch(() => ({ ok: false })),
-            tasks.poll(input.companyId).catch(tasksFailed('poll')),
+            tickPart(lock, 'relay', () => relay.pollActions(input.companyId).catch(e => { C.logger.warn('mobile: poll failed', { error: String(e?.message || e) }); return { ok: false }; })),
+            tickPart(lock, 'chat', () => chat.poll(input.companyId).catch(chatFailed('poll'))),
+            tickPart(lock, 'board', () => board.poll(input.companyId).catch(boardFailed('poll'))),
+            tickPart(lock, 'library', () => library.poll(input.companyId).catch(() => ({ ok: false }))),
+            tickPart(lock, 'tasks', () => tasks.poll(input.companyId).catch(tasksFailed('poll'))),
           ]);
         return { status: 200, body: { v: 1, what, ...out, chat: chatOut, board: boardOut, tasks: tasksOut, library: libraryOut } };
       } finally { ticking.delete(lock); }
@@ -265,6 +286,12 @@ const plugin = definePlugin({
       const status = { 'owner-only': 403, 'bad-key': 400, 'not-found': 404, 'not-dismissable': 409, 'not-configured': 503, 'notify-failed': 502 }[r.reason] || 500;
       return { status, body: { v: 1, ok: false, error: r.reason, ...(r.reason === 'notify-failed' ? { key: r.key, version: r.version, pending: r.pending } : {}) } };
     }
+    if (input.routeKey === 'work-plans') {
+      // 人は本体の認証で決まる actor の userId だけ（query・本文の人は使わない）
+      const userId = input.actor?.actorType === 'user' && typeof input.actor.userId === 'string' ? input.actor.userId : '';
+      if (!userId) return { status: 403, body: { error: 'only a signed-in member can read their work plans' } };
+      return { status: 200, body: { v: 1, ...(await work.plansFor(input.companyId, userId)) } };
+    }
     if (input.routeKey === 'inbox') {
       const list = await C.approvals.list({ companyId: input.companyId, status: 'pending' });
       return { status: 200, body: { v: 1, companyId: input.companyId, cards: inbox(list, { sendKeys }) } };
@@ -274,8 +301,8 @@ const plugin = definePlugin({
       if (!b.id || !['approve', 'reject'].includes(b.action)) return { status: 400, body: { error: 'id and action (approve | reject) are required' } };
       if (b.action === 'reject' && !String(b.note || '').trim()) return { status: 400, body: { error: 'a note is required to reject' } };
       if (!input.actor.userId) return { status: 403, body: { error: 'only a signed-in member can decide' } };
-      const r = await C.approvals.decide(String(b.id), { action: b.action, actorUserId: input.actor.userId, decisionNote: String(b.note || '').slice(0, 2000) || null }, input.companyId);
-      return { status: 200, body: { v: 1, id: r.approval.id, status: r.approval.status, applied: r.applied } };
+      const r = await relay.decideApprovalAs(input.companyId, { approvalId: String(b.id), action: b.action, userId: input.actor.userId, note: String(b.note || '').slice(0, 2000) });
+      return { status: 200, body: { v: 1, id: String(b.id), status: b.action === 'approve' ? 'approved' : 'rejected', applied: r.applied } };
     }
     return { status: 404, body: { error: 'unknown route' } };
   },

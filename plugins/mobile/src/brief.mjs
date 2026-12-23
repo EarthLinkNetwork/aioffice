@@ -31,8 +31,31 @@ const BOILERPLATE = [
 const DEADLINE_LINE = /^期限: \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/;
 
 // 本文から決まり文句・仕組みの節（<!-- …:begin --> 〜 <!-- …:end -->）・コードの枠の印・markdown の link の URL を除いた文
+// 表示直前だけで照合情報を外す。引用符内の括弧・入れ子・旧版の途中で切れた JSON に対応。
+export function readable(text) {
+  let s = text;
+  const marker = /\bmail-(?:case|batch)\s*[:：]\s*(?=[{[]|$)/im;
+  let match;
+  while ((match = marker.exec(s))) {
+    let end = match.index + match[0].length;
+    let depth = 0, quote = false;
+    for (; end < s.length; end++) {
+      const ch = s[end];
+      if (quote && ch === '\\') { end++; continue; }
+      if (ch === '"') quote = !quote;
+      if (quote) continue;
+      if (ch === '{' || ch === '[') depth++;
+      if ((ch === '}' || ch === ']') && --depth === 0) { end++; break; }
+    }
+    s = s.slice(0, match.index).trimEnd() + '\n' + s.slice(end).trimStart();
+  }
+  return s.replace(/(?:元の通知\s*)?-\s*経路[:：]\s*Slack\s+[^（\n]+（[A-Z0-9]{8,}）/gi,'')
+    .replace(/(?:-\s*)?ID[:：]\s*[A-Z0-9]{8,}:\d{9,}\.\d+(?:#\d+)?/gi,'')
+    .replace(/(?:題[:：]\s*)?\[Slack\]\s*[A-Z0-9]{8,}:\d{9,}\.\d+(?:#\d+)?\s*/gi, '').trim();
+}
+
 export function cleanBody(text) {
-  const s = str(text).replace(/\r\n?/g, '\n')
+  const s = readable(str(text)).replace(/\r\n?/g, '\n')
     .replace(/<!--\s*([a-z][a-z0-9-]*):begin\b[\s\S]*?<!--\s*\1:end\s*-->/g, '')
     .replace(/<!--[\s\S]*?-->/g, '');
   const out = [];
@@ -64,7 +87,8 @@ export function routedRefOf(description) {
 
 // 仕組みが書いたコメント（アプリ・見張り・plugin の決まり文句）。経緯に入れない
 // 「## カードの差し戻し」は、問いを出す前の判定（judge-stage.mjs）が書く差し戻しの見出し
-const AUTO_COMMENT = [/^アプリから[:：]/, /（ops\/[a-z0-9-]+\.mjs）/, /^扱いました/, /^## 通知の報告/, /^## カードの差し戻し/];
+const AUTO_COMMENT = [
+  /^【本人依頼・判断画面の是正 /,/^アプリから[:：]/, /（ops\/[a-z0-9-]+\.mjs）/, /^扱いました/, /^## 通知の報告/, /^## カードの差し戻し/];
 export const isAutoComment = body => AUTO_COMMENT.some(re => re.test(str(body).trim()));
 const ts = c => { const x = Date.parse(c?.createdAt); return Number.isFinite(x) ? x : 0; };
 // 本体の listComments は新しい順で返すことがあるので、作った時刻で古い順に並べ直す
@@ -126,7 +150,7 @@ export function splitPrompt(prompt) {
 export function briefOf({ subject, comments = [], ask = '', lead = '', nameOf = () => '' }) {
   const s = subject && typeof subject === 'object' ? subject : {};
   const body = cleanBody(s.description).split('\n').filter(l => !DEADLINE_LINE.test(l.trim())).join('\n');
-  const head = [str(s.identifier).trim(), oneLine(s.title)].filter(Boolean).join(' ');
+  const head = [str(s.identifier).trim(), oneLine(readable(str(s.title)))].filter(Boolean).join(' ');
   const routed = routedRefOf(s.description);
   const what = [head, clip(oneLine(body), 300), routed ? `（ほかの会社の ${routed} から渡された課題）` : ''].filter(Boolean).join('\n');
   const deadline = DEADLINE_LINE.exec(str(s.description).split('\n', 1)[0].trim());

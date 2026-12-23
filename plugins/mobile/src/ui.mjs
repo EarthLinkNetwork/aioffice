@@ -31,6 +31,7 @@ const MSG = {
   'not-claimed:rejected': 'もう断られています。code を出し直してください', 'not-claimed:expired': '10 分で切れました。code を出し直してください',
   'not-issuer': 'code を出した人だけが「つなぐ」を押せます', 'not-member': '会社のメンバーでないため、つなげません',
   'not-linked': '先にスマホとつないでください', 'not-configured': 'この会社では会社ごとの判断を受ける設定（hostUrl）がありません。管理者に頼んでください',
+  'revoke-failed': '通知APIで解除を確認できませんでした。通信を確認し、同じ端末でもう一度お試しください。',
   forbidden: '外せるのは自分の分と、会社の管理者だけです',
 };
 const msgOf = r => MSG[r?.reason] || (r?.reason ? `できませんでした（${r.reason}）` : 'できませんでした');
@@ -68,24 +69,33 @@ function LinkSection({ onLinked }) {
     setErr(null);
     try {
       const r = await start({});
+      if (r.reason === 'not-configured') {
+        setErr('この会社の通知APIが未設定です。管理者がスマホ連携の通知APIのURLと会社用のキーを設定すると、QRコードを発行できます。');
+        return;
+      }
       if (r.claimed) { await refresh(); return; } // 合間に相手が code を入れていた: 確認の表示に戻す
-      setW({ bindingId: r.bindingId, code: r.code }); setPend([{ bindingId: r.bindingId, state: 'waiting', expiresAt: r.expiresAt || null, createdAt: new Date().toISOString() }]);
+      setW({ bindingId: r.bindingId, code: r.code, deviceCode: r.deviceCode }); setPend([{ bindingId: r.bindingId, state: 'waiting', expiresAt: r.expiresAt || null, createdAt: new Date().toISOString() }]);
     } catch { setErr('code を出せませんでした。時間をおいてやり直してください'); }
   };
-  const drop = async item => { if (w?.bindingId === item.bindingId) setW(null); await remove({ bindingId: item.bindingId }).catch(() => null); await refresh(); };
+  const drop = async item => {
+    const r = await remove({ bindingId: item.bindingId }).catch(() => null);
+    setErr(r?.ok ? null : msgOf(r));
+    if (r?.ok && w?.bindingId === item.bindingId) setW(null);
+    await refresh();
+  };
   const answer = async (item, accept) => {
     if (w?.bindingId === item.bindingId) setW(null); // 答えた結びつけは「切れた」扱いにしない
     const r = await confirm({ bindingId: item.bindingId, accept }).catch(() => ({ ok: false }));
     await refresh();
     if (accept && r.ok) onLinked(); else if (accept) setErr(msgOf(r));
   };
-  if (view.kind === 'none') return h(Sec, { title: 'スマホとつなぐ' }, [h('p', { style: S.sub }, 'アプリの「会社とつなぐ」に、ここで出す code を入れます。'), h(Btn, { primary: true, label: 'スマホとつなぐ', onClick: go }), err ? h('p', { style: S.err }, err) : null]);
+  if (view.kind === 'none') return h(Sec, { title: 'スマホとつなぐ' }, [h('p', { style: S.sub }, 'スマホに表示する仕事と通知を、この会社の自分の分だけに設定します。'), h(Btn, { primary: true, label: 'スマホとつなぐ', onClick: go }), err ? h('p', { style: S.err }, err) : null]);
   if (view.kind === 'waiting') {
     const mine = w && w.bindingId === view.item.bindingId;
     return h(Sec, { title: 'スマホとつなぐ' }, [
-      mine ? h(BindQr, { code: w.code }) : null,
+      mine ? h(BindQr, { code: w.code, deviceCode: w.deviceCode }) : null,
       mine ? h('div', { style: S.code, 'aria-label': 'つなぐための code' }, fmtCode(w.code)) : h('p', { style: { margin: 0 } }, `待っている code があります${view.minutesLeft != null ? `（あと ${view.minutesLeft} 分）` : ''}。`),
-      h('p', { style: S.sub }, mine ? 'iPhone のカメラで QR を読むと、アプリが開いて code が入ります。アプリで「つなぐ」を押してください。読めない時は、アプリの「会社とつなぐ」に code を入れてください。10 分で切れる・1 回だけ使える。' : 'code はこの画面を開き直したので出せません。出し直してください。'),
+      h('p', { style: S.sub }, mine && w.deviceCode ? 'アプリの「QRコードで接続」で読み取り、スマホとここに同じ番号が出たら承認します。サインイン済みなら「会社とつなぐ」に上のコードを入力できます。' : mine ? 'iPhone のカメラで QR を読むと、アプリが開いて code が入ります。アプリで「つなぐ」を押してください。読めない時は、アプリの「会社とつなぐ」に code を入れてください。10 分で切れる・1 回だけ使える。' : 'code はこの画面を開き直したので出せません。出し直してください。'),
       h('p', { style: S.sub }, 'アプリで入れられるのを待っています…'),
       h('div', { style: S.actions }, mine ? null : h(Btn, { primary: true, label: 'code を出し直す', onClick: go }), h(Btn, { label: 'やめる', onClick: () => drop(view.item) })),
       err ? h('p', { style: S.err }, err) : null,
@@ -93,10 +103,10 @@ function LinkSection({ onLinked }) {
   }
   return h(Sec, { title: 'スマホとつなぐ' }, [
     ...view.items.flatMap(item => [
-      h('p', { key: `${item.bindingId}-q`, style: { margin: 0 } }, 'アプリで ', h('b', null, item.email || '（メールアドレスが読めません）'), ' が code を入れました。この人とつなぎますか。'),
+      h('p', { key: `${item.bindingId}-q`, style: { margin: 0 } }, /^端末 [0-9]{6}$/.test(item.email) ? 'スマホの番号と一致するか確認してください。' : 'アプリで ', h('b', null, item.email || '（メールアドレスが読めません）'), /^端末 [0-9]{6}$/.test(item.email) ? '' : ' とつなぎますか。'),
       h('div', { key: `${item.bindingId}-a`, style: S.actions }, h(Btn, { primary: true, label: 'つなぐ', onClick: () => answer(item, true), disabled: !item.email }), h(Btn, { label: '断る', onClick: () => answer(item, false) })),
     ]),
-    h('p', { style: S.sub }, 'メールアドレスが違う時は「断る」を押してください。code は使えなくなります。'),
+    h('p', { style: S.sub }, '番号やメールアドレスが違う時は「断る」を押してください。code は使えなくなります。'),
     err ? h('p', { style: S.err }, err) : null,
   ]);
 }
@@ -145,7 +155,7 @@ function ListSection({ rows, reload, admin }) {
   const [note, setNote] = useState(null);
   const [sure, setSure] = useState(false);
   const all = async () => { setSure(false); const r = await revokeAll({}).catch(() => ({ ok: false })); if (r.ok) setNote(`全員の判断の承認を取り消しました（${r.revoked} 件${r.pending ? `・${r.pending} 件はやり直し中` : ''}）`); else setErr(msgOf(r)); reload(); };
-  const out = async b => { const r = await remove({ bindingId: b.bindingId }).catch(() => ({ ok: false })); if (!r.ok) setErr(msgOf(r)); reload(); };
+  const out = async b => { const r = await remove({ bindingId: b.bindingId }).catch(() => ({ ok: false })); setErr(r.ok ? null : msgOf(r)); reload(); };
   return h(Sec, { title: 'つないでいるスマホ' }, [
     ...(rows.length ? rows.map(b => h('div', { key: b.bindingId, style: S.row }, h('span', { style: { flex: 1, minWidth: 0 } }, b.email || '（メールアドレスなし）', b.mine ? h('span', { style: S.pill }, 'あなた') : null), h(Btn, { small: true, label: '外す', onClick: () => out(b) })))
       : [h('p', { style: S.sub }, 'まだつないでいません。')]),
@@ -186,8 +196,8 @@ export function AiOfficeSidebar() {
 }
 
 // code の QR（aioffice://bind?code=…）。iPhone の標準のカメラで読むとアプリが開き、code が入る（送るのは本人が「つなぐ」を押した時）。作れない時は出さない（code は下に出る）
-function BindQr({ code }) {
+function BindQr({ code, deviceCode }) {
   let src = null;
-  try { src = qrDataUrlOf(bindLinkOf(code)); } catch { return h('p', { style: S.sub }, 'この code は QR にできませんでした。下の code をアプリに入れてください。'); }
+  try { src = qrDataUrlOf(bindLinkOf(code, deviceCode)); } catch { return h('p', { style: S.sub }, 'この code は QR にできませんでした。下の code をアプリに入れてください。'); }
   return h('img', { src, alt: 'つなぐための QR（iPhone のカメラで読む）', width: 200, height: 200, style: { width: 200, height: 200, background: '#fff', borderRadius: 8, justifySelf: 'start' } });
 }

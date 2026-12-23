@@ -10,7 +10,7 @@ export const UI_SLOTS = [
 export default {
   id: 'aioffice.ai-company',
   apiVersion: 1,
-  version: '0.3.0',
+  version: '0.6.0',
   displayName: 'AI Company console',
   description: 'One sidebar line that opens a full-screen AI Company console: a dashboard of pluggable frames, plus AI office, inbox, secretary, task board, the daily digest, company and settings, scoped to the companies the signed-in person belongs to.',
   author: 'AI Office',

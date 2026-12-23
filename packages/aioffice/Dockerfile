@@ -94,6 +94,10 @@ COPY packages/aioffice/RUN.txt /opt/aioffice/RUN.txt
 COPY LICENSE /opt/aioffice/LICENSE
 # office と design の plugin（起動の時に本体へ入れる・網には取りに行かない）
 COPY --from=plugins /opt/aioffice/plugins /opt/aioffice/plugins
+# 担当が必要な時に読む手順と、標準入力で使う照合の道具。外部の認証情報は含めない。
+COPY plugins/secretary/skills /opt/aioffice/plugins/secretary/skills
+COPY plugins/secretary/src/commerce.mjs /opt/aioffice/plugins/secretary/src/commerce.mjs
+COPY plugins/secretary/src/mercari.mjs /opt/aioffice/plugins/secretary/src/mercari.mjs
 # 図書室の意味の近さの検索（Ollama は loopback だけで起こす・launcher/lib/ollama.mjs）。許諾の文は THIRD_PARTY_NOTICES.txt の末尾に足す
 COPY --from=embed /opt/embed/ollama /opt/aioffice/ollama
 # model の置き場は root の物で読み取りだけ（担当の user から /api/delete・/api/pull で書き換えられない・独立レビュー P2-4）。

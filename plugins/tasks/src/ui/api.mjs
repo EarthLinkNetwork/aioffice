@@ -1,7 +1,9 @@
 // 「予定とタスク」の画面から呼ぶ口（同じ origin）。読み書きは全部、この plugin の人の口（/api/plugins/aioffice.tasks/api/...）。
-// 本体の /api は「秘書に話す」の部品が課題を作る口と、AI の担当の一覧の読み出しだけ（ほかの本体の口は使わない）。
+// 仕事の工程だけは、持っているスマホアプリの plugin の口から読む。本体の /api は「秘書に話す」の部品が課題を作る口・AI の担当の一覧・
+// 資料のための本人と秘書の話の読み出しだけ（ほかの本体の口は使わない）。
 // 口の約束は開発元の記録（2026-12-18 の予定とタスクの口の約束）。fetchFn を渡せるので試験では偽物にする
 const BASE = '/api/plugins/aioffice.tasks/api';
+const PLANS_MS = 10000;
 
 export function createTasksApi(companyId, fetchFn = (...a) => fetch(...a)) {
   async function call(method, path, { query = {}, body } = {}) {
@@ -72,6 +74,18 @@ export function createTasksApi(companyId, fetchFn = (...a) => fetch(...a)) {
     notes: id => call('GET', `/v1/items/${e(id)}/notes`),
     noteDecide: (id, body) => call('POST', `/v1/notes/${e(id)}/decision`, { body }),
     consult: (id, body) => call('POST', `/v1/items/${e(id)}/consult`, { body }),
+    commentsCount: async id => (await pages(`/v1/items/${e(id)}/comments`, {})).reduce((n, p) => n + (p.comments || []).length, 0),
+    // 本人の仕事の工程（スマホアプリの plugin が持つ）。plugin が無い・口の無い古い版（404）は「工程なし」。
+    // ready: false は、口がまだ持ち主を確かめられない間。返事が来ない時は 10 秒で失敗にする
+    workPlans: async () => {
+      let timer;
+      const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error('timeout')), PLANS_MS); });
+      try {
+        const r = await Promise.race([call('GET', `/api/plugins/aioffice.mobile/api/v1/work-plans?companyId=${e(companyId)}`), late]);
+        if (!Array.isArray(r?.plans)) throw new Error('work-plans');
+        return { ready: r.ready === true, plans: r.plans };
+      } catch (err) { if (err?.status === 404) return { ready: true, plans: [] }; throw err; } finally { clearTimeout(timer); }
+    },
     // 本体: AI の担当の一覧（秘書の状態と、担当の名前を出すため）
     agents: () => call('GET', `/api/companies/${e(companyId)}/agents`),
   };

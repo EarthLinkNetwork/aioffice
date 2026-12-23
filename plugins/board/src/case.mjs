@@ -67,7 +67,8 @@ export const CASE_CSS = `
 .aioc-bub > :first-child { margin-top: 0; } .aioc-bub > :last-child { margin-bottom: 0; }
 .aioc-bub p { margin: 0 0 6px; white-space: pre-wrap; }
 .aioc-bub h4 { font-size: 14px; margin: 8px 0 4px; }
-.aioc-bub ul, .aioc-bub ol { margin: 0 0 6px; padding-left: 1.4em; }
+.aioc-bub ul, .aioc-bub ol { margin: 0 0 6px; padding-left: 1.6em; }
+.aioc-bub ul { list-style: disc; } .aioc-bub ol { list-style: decimal; }
 .aioc-bub blockquote { margin: 0 0 6px; padding-left: 10px; border-left: 3px solid var(--aio-line); white-space: pre-wrap; }
 .aioc-bub pre { margin: 0 0 6px; padding: 8px; border-radius: 8px; background: var(--aio-hover); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
 .aioc-bub code { font-size: .92em; background: var(--aio-hover); border-radius: 4px; padding: 0 3px; }
@@ -153,7 +154,7 @@ function Md({ text }) {
   return mdBlocks(text).map((b, i) => {
     if (b.type === 'code') return h('pre', { key: i }, b.text);
     if (b.type === 'h') return h('h4', { key: i }, inline(b.text));
-    if (b.type === 'ul' || b.type === 'ol') return h(b.type, { key: i }, b.items.map((x, j) => h('li', { key: j }, inline(x))));
+    if (b.type === 'ul' || b.type === 'ol') return h(b.type, { key: i, start: b.start }, b.items.map((x, j) => h('li', { key: j }, inline(x))));
     if (b.type === 'quote') return h('blockquote', { key: i }, inline(b.text));
     if (b.type === 'table') {
       const n = Math.max(...b.rows.map(r => r.length));

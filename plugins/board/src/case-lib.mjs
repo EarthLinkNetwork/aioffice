@@ -130,9 +130,14 @@ export function pickCase(issue, comments, table) {
   return p ? { ...p, from: 'description', commentId: null, at: issue?.updatedAt || null } : null;
 }
 
-// 会話の並び（古い順）。消されたコメントは出さない。who は 'agent'（担当）・'me'（開いている人）・'person'（他の人・作者の分からない物）
+// 本体や見張りが担当に向けて自動で書いた文（次の状態を求める知らせ・カードの差し戻し・担当に渡すまとめ）。人への返事ではないので会話に出さない。
+// 作者が仕組み（system）の時だけ見る。人や担当が同じ書き出しで書いた文は消さない
+const MACHINE_NOTE = /^(?:Paperclip (?:needs|could not|automatically)\b|## カードの差し戻し|<!--)/;
+export const isMachineNote = c => c?.authorType === 'system' && !c.authorAgentId && !c.authorUserId && MACHINE_NOTE.test(String(c.body || '').trim());
+
+// 会話の並び（古い順）。消されたコメントと、担当に向けた自動の知らせは出さない。who は 'agent'（担当）・'me'（開いている人）・'person'（他の人・作者の分からない物）
 export function chatItems(comments, myUserId = '') {
-  return [...(comments || [])].filter(c => !c.deletedAt && String(c.body || '').trim())
+  return [...(comments || [])].filter(c => !c.deletedAt && String(c.body || '').trim() && !isMachineNote(c))
     .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')))
     .map(c => ({ id: String(c.id), who: c.authorAgentId ? 'agent' : (myUserId && String(c.authorUserId || '') === String(myUserId) ? 'me' : 'person'), agentId: c.authorAgentId ? String(c.authorAgentId) : '', userId: c.authorUserId ? String(c.authorUserId) : '', body: String(c.body), at: c.createdAt || null }));
 }
@@ -308,30 +313,34 @@ export const parentNote = (template, title, result) => String(template).replace(
 
 // 3-3: 担当の書いた Markdown を、HTML を通さずに描くための塊に分ける（見出し・箇条・番号・引用・表・コード・段落）。
 // 文字は全部「文字」として扱い、画面は React の要素で組み立てる（担当の文を HTML として解釈しない）
+const FENCE = /^\s{0,3}(`{3,}|~{3,})(?!.*(?:```|~~~))/; // 記号は続く分を全部取る（閉じは同じ記号で同じ長さ以上）。1 行の中で閉じている物（```x```）は囲みにしない
 export function mdBlocks(text) {
   const out = [], lines = String(text ?? '').replace(/\r/g, '').split('\n');
   let i = 0;
   const isTable = l => /^\s*\|.*\|\s*$/.test(l);
   const cells = l => l.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+  const isSep = l => cells(l).every(c => /^:?-+:?$/.test(c)); // 全部の欄が区切りの時だけ（文の入った行を捨てない）
   while (i < lines.length) {
     const l = lines[i];
-    const fence = /^\s{0,3}(```|~~~)/.exec(l);
-    if (fence) { const body = []; i++; while (i < lines.length && !lines[i].trim().startsWith(fence[1])) body.push(lines[i++]); i++; out.push({ type: 'code', text: body.join('\n') }); continue; }
+    const fence = FENCE.exec(l);
+    if (fence) { const info = l.trim().slice(fence[1].length).trim(), body = /^[\w.+#-]*$/.test(info) ? [] : [info]; i++; // 開始の行の言語名は出さない。文が書いてあれば中身として残す
+      while (i < lines.length && !(lines[i].trim().startsWith(fence[1]) && /^(`+|~+)$/.test(lines[i].trim()))) body.push(lines[i++]); i++; out.push({ type: 'code', text: body.join('\n') }); continue; }
     if (!l.trim()) { i++; continue; }
     const hd = /^\s{0,3}(#{1,6})\s+(.*)$/.exec(l);
     if (hd) { out.push({ type: 'h', level: hd[1].length, text: hd[2].replace(/\s+#+\s*$/, '') }); i++; continue; }
-    if (isTable(l) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
+    if (isTable(l) && i + 1 < lines.length && isSep(lines[i + 1])) {
       const rows = [cells(l)]; i += 2; while (i < lines.length && isTable(lines[i])) rows.push(cells(lines[i++]));
       out.push({ type: 'table', rows }); continue;
     }
-    const bullet = /^\s*(?:[-*+・])\s+(.*)$/, num = /^\s*\d{1,3}[.)]\s+(.*)$/;
+    const bullet = /^\s*(?:[-*+・])\s+(.*)$/, num = /^\s*\d{1,3}[.)]\s+(.*)$/, start = parseInt(l.trim(), 10);
     if (bullet.test(l) || num.test(l)) {
       const kind = bullet.test(l) ? 'ul' : 'ol', re = kind === 'ul' ? bullet : num, items = [];
       while (i < lines.length && re.test(lines[i])) items.push(re.exec(lines[i++])[1]);
-      out.push({ type: kind, items }); continue;
+      out.push(kind === 'ol' ? { type: kind, start, items } : { type: kind, items }); continue;
     }
     if (/^\s*>\s?/.test(l)) { const q = []; while (i < lines.length && /^\s*>\s?/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/, '')); out.push({ type: 'quote', text: q.join('\n') }); continue; }
-    const p = []; while (i < lines.length && lines[i].trim() && !/^\s{0,3}(```|~~~|#{1,6}\s)/.test(lines[i]) && !bullet.test(lines[i]) && !num.test(lines[i]) && !/^\s*>/.test(lines[i]) && !isTable(lines[i])) p.push(lines[i++]);
+    const p = [lines[i++]]; // 1 行目は必ず取る（表に見えて表でない行で、進まずに回り続けないように）
+    while (i < lines.length && lines[i].trim() && !FENCE.test(lines[i]) && !/^\s{0,3}#{1,6}\s/.test(lines[i]) && !bullet.test(lines[i]) && !num.test(lines[i]) && !/^\s*>/.test(lines[i]) && !isTable(lines[i])) p.push(lines[i++]);
     out.push({ type: 'p', text: p.join('\n') });
   }
   return out;
@@ -378,4 +387,6 @@ export function fitHeight({ viewH, top, covers = [] }) {
 }
 
 // 会話の吹き出しとコピーに出す文。担当の提案の JSON は隠し、自分が頼んだ文（raw）は書いたとおりに出す
-export const shownBody = m => (m.raw ? m.body : hideJson(m.body) || m.body);
+// 資料をタスクに結ぶための行（「親タスクID：…」・スマホアプリの desk.ts と同じ形）も、担当の返信では隠す
+const TASK_MARK = /^親タスクID[：:][ \t]*[\w-]+[ \t]*(?:\r?\n|$)/gm;
+export const shownBody = m => { if (m.raw) return m.body; const s = hideJson(m.body) || m.body; return m.who === 'agent' ? s.replace(TASK_MARK, '').trimEnd() || s : s; };

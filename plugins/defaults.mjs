@@ -15,3 +15,6 @@ export const links = Object.freeze({
   slackHelp: 'https://api.slack.com/messaging/webhooks',
   webhookPrefix: 'https://hooks.slack.com/services/',
 });
+
+// 質問への回答を接続前に渡せなかった場合と、通信制限を受けた場合の合計。
+export const answerRetry = Object.freeze({ attempts: 3, waitMs: 60_000 });

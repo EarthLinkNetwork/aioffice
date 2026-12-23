@@ -30,6 +30,9 @@ export const HISTORY = Object.freeze({
   undo: { undo: false },
 });
 export const HISTORY_ACTIONS = Object.freeze(Object.keys(HISTORY));
+// 物の欄を変える（updatedAt を進める）操作。コメント・添付・お知らせ・AI への引き渡しは欄を変えないので入れない
+const CHANGES_ITEM = new Set(['add', 'edit', 'status', 'assign', 'labels', 'move', 'archive', 'restore', 'share_end_unassign', 'suggestion_accept', 'undo']);
+export const changesItem = action => CHANGES_ITEM.has(action);
 
 const refuse = (code, reason, extra = {}) => ({ ok: false, status: 409, code, reason, ...extra });
 // 取り消し: 自分の直前の操作を 1 つ戻す。
@@ -66,6 +69,11 @@ export function lastOpOf(events, { userId }) {
   const op = mine.filter(e => e.opId === opId);
   return { opId, action: op[op.length - 1].action, count: new Set(op.map(e => e.itemId)).size, undoable: op.every(e => HISTORY[e.action]?.undo) };
 }
+// 見ていた版（rowVersion = 物の updatedAt）より、今の物が新しいか
+export const isStale = (updatedAt, rowVersion) => typeof rowVersion === 'string' && !!rowVersion && !!updatedAt && String(updatedAt) > rowVersion;
+// 見ていた版より後に、ほかの人が物の欄を変えた履歴のうち、並びの先頭の 1 つ（自分の変更の続き・コメントなどは数えない）。無ければ null
+// 欄を変えた履歴の createdAt は、その変更でできた版と同じ時刻（store の insertEvents）。見ていた版そのものの変更は「後」にならない
+export const laterByOther = (events, { userId, rowVersion }) => (events || []).find(e => changesItem(e.action) && String(e.createdAt ?? '') > rowVersion && e.actorUserId !== userId) || null;
 // 変えた欄だけの old / new（同じ値の欄は落とす）。変わっていなければ null
 export function diffOf(before, patch) {
   const oldValue = {}; const newValue = {};

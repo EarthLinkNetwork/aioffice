@@ -71,9 +71,9 @@ export const itemRoute = (item: TItem): Route => ({ name: 'titem', item, open: +
 // 話の画面の鍵: 会社・担当・開いた番号。threadId は入れない（最初の発言で話の id が付いた時に作り直さない）
 export const chatKey = (officeId: string, r: ChatRoute): string => `${officeId}:${r.agentId}:${r.open}`;
 // 最初の発言で作られた話の id を、今の話の画面に付ける（開いた番号はそのまま = 作り直さない）
-export const withThread = (s: Stack, threadId: string): Stack => {
+export const withThread = (s: Stack, threadId: string, opening?: number): Stack => {
   const r = top(s);
-  return r.name === 'chat' ? [...s.slice(0, -1), { ...r, threadId }] : s;
+  return r.name === 'chat' && (opening == null || r.open === opening) ? [...s.slice(0, -1), { ...r, threadId }] : s;
 };
 // 話の返事の通知を押した時: 秘書のタブの上に、その話を新しい画面で開く（担当が通知に無ければ名前は「担当」）
 export const openThreadStack = (t: { threadId: string; agentId?: string; agentName?: string }): Stack =>

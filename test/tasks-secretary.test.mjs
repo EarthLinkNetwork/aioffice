@@ -92,6 +92,7 @@ test('見張りが数える物: 期日が今日・明日・遅れ・7 日動い�
   const parent = W('parent'); const kid = W('kid', { parentId: 'parent', status: 'done' });
   const its = [
     W('today', { dueDate: '2026-12-18' }), W('tomorrow', { dueDate: '2026-12-19' }), W('late', { dueDate: '2026-12-01' }),
+    W('delegated', { dueDate: '2026-12-01' }),
     W('stale', { status: 'doing', updatedAt: new Date(NOW - 8 * 86400000).toISOString() }), parent, kid,
     W('othersLate', { assigneeUserId: 'mate1', dueDate: '2026-12-01' }),
     W('viewOnly', { projectId: 'pShared', dueDate: '2026-12-18' }),
@@ -99,7 +100,7 @@ test('見張りが数える物: 期日が今日・明日・遅れ・7 日動い�
     W('cancelled', { status: 'cancelled', dueDate: '2026-12-18' }),
   ];
   const w = watchFor({ userId: 'own1', items: its, ownProjectIds: own, now: NOW,
-    handoffs: [{ id: 'h1', itemId: 'today', state: 'finished', byUserId: 'own1' }, { id: 'h2', itemId: 'late', state: 'open' }],
+    handoffs: [{ id: 'h1', itemId: 'today', state: 'finished', byUserId: 'own1' }, { id: 'h2', itemId: 'delegated', state: 'open', byUserId: 'own1' }],
     reminders: [{ id: 'r1', itemId: 'ev1', userId: 'own1', minutesBefore: 60 }, { id: 'r2', itemId: 'today', userId: 'own1', remindAt: new Date(NOW - 1000).toISOString() }, { id: 'r3', itemId: 'today', userId: 'mate1', remindAt: new Date(NOW - 1000).toISOString() }],
     fires: [] });
   const ids = k => w[k].map(i => i.id ?? i.item?.id);

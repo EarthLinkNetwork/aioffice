@@ -157,21 +157,27 @@ test('要約を出さない画面（判断の画面で決めてほしい事が�
   const s = src('screens/Detail.tsx');
   const choice = s.slice(s.indexOf('function Choice('), s.indexOf('function Questions('));
   assert.match(choice, /const lay = detailLayout\(card\);\s*const secs = lay\.sections;/);
-  assert.match(choice, /<Premise text=\{lay\.premise\}(?: fold=\{lay\.premiseFold\})? \/>/);
+  assert.ok(choice.includes('numberOfLines={lay.premiseFold?PREMISE_LINES:undefined}'));
 });
 
-test('判断の画面: 決めてほしい事 → 前提（畳む）→ 選択肢（推奨を目立たせ説明つき）→ 経緯 → 担当と話す（目立たせない）', () => {
+test('判断と元の情報と相談を分ける。推奨は未選択で、確定時だけ送信の段へ進む', () => {
   const s = src('screens/Detail.tsx');
   const choice = s.slice(s.indexOf('function Choice('), s.indexOf('function Questions('));
   const at = k => { const i = choice.indexOf(k); assert.ok(i >= 0, k); return i; };
-  // 2026-12-04: 聞いている事 → 前提 → 前提の節（畳む）→ 選択肢 → 詳しく（経緯・根拠は畳んだ箱）→ 担当と話す
-  assert.ok(at('<AskBox text={lay.ask} />') < at('<Premise text={lay.premise} fold={lay.premiseFold} />'));
-  assert.ok(at('<Premise text={lay.premise} fold={lay.premiseFold} />') < at('secs.filter(isPremiseSection)'));
-  assert.ok(at('secs.filter(isPremiseSection)') < at('<Sec title="押すと決まります"'));
-  assert.ok(at('<Sec title="押すと決まります"') < at('<MoreBox items={lay.details}'));
-  assert.ok(at('<MoreBox items={lay.details}') < at('<TalkButton quiet talk={talk} />'));
-  assert.match(choice, /<SectionView key=\{k\} s=\{s\} clamp \/>/, '前提は長ければ畳む');
-  assert.match(choice, /note=\{optionDescription\(card, o\) \|\| undefined\} emphasis=\{o\.id === rec\}/);
+  assert.ok(at('lay.ask||card.title') < at('lay.premiseFold'));
+  assert.ok(at('lay.premiseFold') < at('secs.filter(isPremiseSection)'));
+  assert.ok(at('secs.filter(isPremiseSection)') < at('回答を選択'));
+  assert.ok(at('lay.outgoing') < at('回答を選択'));
+  assert.ok(choice.includes('isGuarded(card)?secs.filter(isPremiseSection)'), '外部送信、金銭、取り消せない判断は選択前に全文を表示');
+  assert.ok(choice.includes('isGuarded(card)?lay.premise:facts.context'), '通常の依頼は短い前提を先に出す');
+  assert.ok(at('onPress={source}') < at('回答を選択'), '元の情報を選択前に開ける');
+  assert.ok(choice.includes('pick(checked?null:o)'));
+  assert.ok(choice.includes('onPress={()=>selected&&press(selected)}'));
+  assert.ok(choice.includes('disabled={!selected||missing||!!sending}'));
+  assert.ok(choice.includes('optionDescription(card,o)'));
+  assert.ok(s.includes("pane==='source'") && s.includes("pane==='chat'"));
+  assert.equal(s.match(/<CardTalk /g)?.length,1);
+  assert.doesNotMatch(choice, /<TalkButton|<CardTalk/);
   assert.match(choice, /optionLabel\(o, o\.id === rec\)/);
   assert.match(choice, /この判断には押す選択肢が付いていません/, '文で答える時はそう書く');
   assert.doesNotMatch(choice, /<TalkButton talk=\{talk\} \/>/, '担当と話すを選択肢より目立たせない');

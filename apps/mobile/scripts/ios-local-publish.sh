@@ -68,6 +68,8 @@ else
 fi
 
 cd "$(dirname "$0")/.."            # → apps/mobile
+node ../../scripts/check-lifecycle.mjs
+node_modules/.bin/tsc --noEmit
 WORK="$(mktemp -d)"
 AR="$WORK/app.xcarchive"
 export PATH="/opt/homebrew/bin:$PATH"
@@ -106,6 +108,7 @@ else
 fi
 
 echo "### 2/5 expo prebuild (ios 再生成) ###"
+node scripts/prepare-speech.mjs
 CI=1 npx expo prebuild -p ios --clean
 
 echo "### 3/5 pod install ###"
@@ -141,7 +144,7 @@ PLIST
 # EXPORT_PROFILE があれば手動の署名で書き出す（ASC API キーに cloud 署名の権限が無い時。
 # プロファイルは App Store Connect API で作り ~/Library/MobileDevice/Provisioning Profiles に入れておく）
 if [ -n "${EXPORT_PROFILE:-}" ]; then
-  BUNDLE_ID="$(node -p "require('./app.json').expo.ios.bundleIdentifier")"
+  BUNDLE_ID="$(node -p "require('./app.config.js')({config:require('./app.json').expo}).ios.bundleIdentifier")"
   cat > "$WORK/ExportOptions.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -155,6 +158,11 @@ if [ -n "${EXPORT_PROFILE:-}" ]; then
 </dict></plist>
 PLIST
   echo "手動の署名で書き出す: profile=$EXPORT_PROFILE"
+fi
+
+# 社内の接続先に固定した版を App Store へ提出できないようにする。
+if [ "${AIOFFICE_INTERNAL_IOS:-}" = 1 ] || [ "${AIOFFICE_BETA_IOS:-}" = 1 ]; then
+  /usr/libexec/PlistBuddy -c 'Add :testFlightInternalTestingOnly bool true' "$WORK/ExportOptions.plist"
 fi
 
 echo "### 5/5 export(.ipa) → altool で TestFlight 提出 ###"

@@ -49,6 +49,10 @@ beforeEach(async () => {
       if (req.method === 'PUT') s.cards.set(cid, json); else s.cards.delete(cid);
       return send(200, { ok: true });
     }
+    if (req.method==='PUT' && p.includes('/resolved-cards/')) {
+      (s.history ??= []).push(json);
+      return send(200, { ok:true });
+    }
     if (p === '/api/v1/plugin/actions') return send(200, { actions: s.actions.filter(a => !s.results.has(a.id)) });
     if ((m = p.match(/\/actions\/([^/]+)\/result$/))) { s.results.set(m[1], json); return send(200, { ok: true }); }
     send(404, {});
@@ -197,4 +201,12 @@ test('答えを渡す口の無い会社では、選んで返す確認もお知�
   h.interactions.push(box());
   await relay.syncCompany(CO);
   assert.equal(cardOf('cb1').kind, 'notice');
+});
+
+test('理由必須のチェックリストを断ると、否認の履歴だけ残し記述は転記しない',async()=>{
+  h.interactions.push(box({}, {rejectRequiresReason:true}));
+  await relay.syncCompany(CO);
+  assert.deepEqual(await answer('cb1', [], 'この理由は保存しない'),{ok:true});
+  assert.deepEqual(srv.s.history.map(row=>row.decision),['断る']);
+  assert.ok(!JSON.stringify(srv.s.history).includes('この理由は保存しない'));
 });

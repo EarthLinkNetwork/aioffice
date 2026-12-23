@@ -180,17 +180,19 @@ test('聞いている事: brief の決めてほしい事が先、無ければ承
 test('画面: 要約の大きな箱をやめ、どの種類も 聞いている事 → 前提 → 送る物 → 詳しく の並び。承認のボタンの下に起きる事', () => {
   const s = readFileSync(new URL('../apps/mobile/src/screens/Detail.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(s, /<Sec title="要約">/, '要約の 1 つの大きな箱は出さない');
-  for (const fn of ['function Notice(', 'function Body(', 'function Choice(']) {
+  for (const fn of ['function Notice(', 'function Body(']) {
     const body = s.slice(s.indexOf(fn), s.indexOf('\n}\n', s.indexOf(fn)));
     const at = k => { const i = body.indexOf(k); assert.ok(i >= 0, `${fn} ${k}`); return i; };
     assert.ok(at('<AskBox text={lay.ask} />') < at('<Premise text={lay.premise} fold={lay.premiseFold} />'), fn);
     assert.ok(at('<Premise text={lay.premise} fold={lay.premiseFold} />') < at('<SendBox out={lay.outgoing} />'), fn);
     assert.ok(at('<SendBox out={lay.outgoing} />') < at('<MoreBox items={lay.details}'), fn);
   }
-  // 判断の画面は、送る物の箱を選択肢のボタンの下に置く（長くなりうる節はボタンの下・裁定 L62cb3004。範囲の文書の保証 1 に書いた形）
-  const ch = s.slice(s.indexOf('function Choice('), s.indexOf('\n}\n', s.indexOf('function Choice(')));
-  assert.ok(ch.indexOf('<Sec title="押すと決まります"') >= 0);
-  assert.ok(ch.indexOf('<Sec title="押すと決まります"') < ch.indexOf('<SendBox out={lay.outgoing} />'));
+  // 判断では外部送信内容を選択前に提示し、元の情報は独立したタブで全文表示。
+  const ch = s.slice(s.indexOf('function Choice('),s.indexOf('function Questions('));
+  const order=['lay.ask||card.title','lay.premiseFold','<SendBox out={lay.outgoing}','回答を選択'].map(k=>ch.indexOf(k));
+  assert.ok(order.every((n,i)=>n>=0 && (!i || n>order[i-1])));
+  const source=s.slice(s.indexOf("pane==='source'"),s.indexOf("pane==='chat'"));
+  assert.ok(source.includes('lay.details.map') && source.includes('card.links?.map'));
   assert.match(s, /\{fx\.approve\}/); assert.match(s, /\{fx\.reject\}/);
   assert.doesNotMatch(s, /numberedLines\(/, 'お知らせの行は linesOf で、ただの段落に番号を付けない');
   assert.match(s, /const READ = \{ fontSize: 15, lineHeight: 25 \}/, '読む文は 15・行の高さ 25');

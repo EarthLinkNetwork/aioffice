@@ -66,7 +66,7 @@ export function MailSection({ api, companyId, t, status, reload = () => {}, focu
     h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
       h('h3', { style: { margin: 0, fontSize: 15 } }, t('mail_title')), h(Status, { tone, text: t(stateKey), 'data-mail-state': stateKey })),
     h('p', { className: 'aio-help', style: { marginTop: 6 } }, t('mail_help')),
-    h('ol', { style: { paddingLeft: 18, margin: '0 0 6px', fontSize: 13 } }, h('li', null, t('mail_step1')), h('li', null, t('mail_step2')), h('li', null, t('mail_step3'))),
+    h('ol', { style: { listStyle: 'decimal', paddingLeft: 18, margin: '0 0 6px', fontSize: 13 } }, h('li', null, t('mail_step1')), h('li', null, t('mail_step2')), h('li', null, t('mail_step3'))),
     h('p', { style: { margin: '0 0 8px', fontSize: 13 } }, h(Link, { href: GOOGLE_DOCS, external: true }, t('mail_docs'))),
     h('p', { className: 'aio-help', 'data-mail-limit': '1' }, t('mail_limit')),
     // 止まった理由・状態（M9）

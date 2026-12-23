@@ -155,3 +155,12 @@ test('本体が遅くて failed を書いた後でも、同じ中身が ready �
   assert.deepEqual(host.calls, []);
   assert.deepEqual([rec['aioffice.office'].status, rec['aioffice.office'].error, rec['aioffice.office'].buildId], ['ready', null, 'b1']);
 });
+
+test('同梱版と稼働版が違うと ready でも更新済みにせず、同梱外の古い記録を返さない',async()=>{
+  const root=tmp(),data=tmp(),dir=bundle(root,'office','aioffice.office','b1');
+  fs.writeFileSync(path.join(dir,'package.json'),JSON.stringify({version:'1.2.0'}));
+  fs.writeFileSync(path.join(data,'plugins.json'),JSON.stringify({'aioffice.office':{status:'ready',buildId:'b1'},old:{status:'ready'}}));
+  const h=fakeHost({installed:[{pluginKey:'aioffice.office',version:'1.1.0',status:'ready',packagePath:dir}]});
+  const installer=make(h,root,data);assert.notEqual(installer.readRecord()["aioffice.office"]?.status,"ready");const r=await installer.ensure();
+  assert.equal(r['aioffice.office'].status,'failed');assert.equal(r.old,undefined);
+});

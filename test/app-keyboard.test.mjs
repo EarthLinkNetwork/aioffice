@@ -20,7 +20,23 @@ test('文字の欄のある画面は、どの ScrollView もキーボードを�
     const src = readFileSync(join(dir, f), 'utf8');
     if (!/<TextInput\b/.test(src)) continue;
     if (/<KeyboardAvoidingView\b/.test(src)) continue; // 話す画面のように画面ごと避けている
-    const views = src.match(/<ScrollView\b[^]*?>/g) || [];
+    let outside = src;
+    if (src.includes('<ConversationArea>')) {
+      const area = readFileSync(join(dir, 'ConversationArea.tsx'), 'utf8');
+      assert.match(area, /<KeyboardAvoidingView[^>]*keyboardVerticalOffset=\{top\}[^>]*>\s*\{children\}/);
+      assert.match(area, /measureInWindow\(/);
+      // 独立したタスクや検索・他のシートまで一括して検査対象から外さない。
+      outside = src.replace(/<ConversationArea>[\s\S]*?<\/ConversationArea>/g,'');
+      if (f === 'Detail.tsx') {
+        const wrapped = src.match(/<ConversationArea>[\s\S]*?<\/ConversationArea>/)[0];
+        for(const name of ['CardTalk','Approval','Choice','Questions']){
+          assert.ok(wrapped.includes('<'+name+' '));
+          outside=outside.replace(new RegExp('function '+name+'\\([\\s\\S]*?\\n}\\n'),'');
+        }
+        assert.match(outside,/function Notice\(/);
+      }
+    }
+    const views = outside.match(/<ScrollView\b[^]*?>/g) || [];
     assert.ok(views.length > 0, f);
     for (const v of views) assert.match(v, /automaticallyAdjustKeyboardInsets/, `${f}: ${v.slice(0, 60)}`);
   }

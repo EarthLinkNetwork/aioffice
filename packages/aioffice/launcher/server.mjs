@@ -17,7 +17,7 @@ import { aiChoices, aiBin, aiHome, deskAdapterConfig, swapAdapterConfig, catalog
 import { createDeviceLogin } from './lib/device-login.mjs';
 import { createPaperclip, writeInstructions } from './lib/paperclip.mjs';
 import { TEMPLATES, templateText } from './lib/templates.mjs';
-import { syncCaseFormat } from './lib/case-format.mjs';
+import { syncManaged, restoreManaged } from './lib/managed-templates.mjs';
 import { DICT, pickLang } from './lib/i18n.mjs';
 import { createGate, WRITE_METHODS } from './lib/gate.mjs';
 // isLoopback は下の Slack の物（127.0.0.0/8・::1）を、試験の口（TEST_HOOK_PATH）にも使う
@@ -478,7 +478,7 @@ export function createLauncher({ roleWriter = null, relayMailKeep = 5000, dataDi
       return base;
     }
     const office = pluginStatus()['aioffice.office'], library = pluginStatus()['aioffice.library'];
-    return { ...base, agentsDone: !!s.agentsDone, library: library ? library.status : 'pending', timeZone: s.timeZone || null, rounds: roundsStatus(), company: s.companyId ? { id: s.companyId, name: s.companyName, prefix: s.companyPrefix } : null, secretaryId: s.secretaryId, office: office ? office.status : 'pending', agents: s.agents, codex: codex.view(), ai: { chosen: !!s.aiChosen, selected: s.aiSelected || [], agentAi: s.agentAi || {}, claude: claude.view(), names: Object.fromEntries((s.aiSelected || []).map(t => [t, catalogEntry(t)?.name?.[lang] || t])) },
+    return { ...base, templateStatus: ok ? templateStatus : [], agentsDone: !!s.agentsDone, library: library ? library.status : 'pending', timeZone: s.timeZone || null, rounds: roundsStatus(), company: s.companyId ? { id: s.companyId, name: s.companyName, prefix: s.companyPrefix } : null, secretaryId: s.secretaryId, office: office ? office.status : 'pending', agents: s.agents, codex: codex.view(), ai: { chosen: !!s.aiChosen, selected: s.aiSelected || [], agentAi: s.agentAi || {}, claude: claude.view(), names: Object.fromEntries((s.aiSelected || []).map(t => [t, catalogEntry(t)?.name?.[lang] || t])) },
       slack: Object.fromEntries(Object.entries(s.slack || {}).map(([cid, v]) => [cid, { savedAt: v?.savedAt || null }])), // 保存した日時だけ（URL も指紋も出さない・S3）
       mail: Object.fromEntries(Object.entries(s.mail || {}).map(([cid, v]) => [cid, { savedAt: v?.savedAt || null, masked: maskAddr(v?.addr) }])), // 伏せたアドレスと保存した日時だけ（アプリ パスワードも指紋も出さない・M3）
       noInstructions: s.noInstructions || [], templates: Object.entries(TEMPLATES).filter(([, t]) => !t.required).map(([id, t]) => ({ id, name: t.name[lang], title: t.title[lang], added: !!s.agents[id] })) };
@@ -500,16 +500,29 @@ export function createLauncher({ roleWriter = null, relayMailKeep = 5000, dataDi
     store.update(x => { x.agentAi = { ...(x.agentAi || {}), [id]: aiType }; });
     let ok = false; try { ok = writeInstructions(agent, templateText(id, lang)); } catch (e) { console.log(`aioffice: could not write instructions for ${id}: ${e.code || e.message}`); }
     if (!ok) store.update(x => { x.noInstructions = [...new Set([...(x.noInstructions || []), id])]; }); // 完了の画面で知らせる // 担当はできているので、覚えずにやり直して 2 人目を作ることはしない
-    await runCaseSync(); // 判断の書き方を、足した担当を含む全部の AI の担当に揃える（失敗しても担当づくりは止めない）
+    await runCaseSync([agent.id,id]); // 判断の書き方を、足した担当を含む全部の AI の担当に揃える（失敗しても担当づくりは止めない）
     return agent.id;
   }
 
   // 判断の書き方（templates/case-format.*.md）を会社の全部の AI の担当の指示書に揃える（範囲 docs/review/2026-11-25-case-format-in-public-scope.md）。
   // 起動の後に 1 回（見回りの毎分が、成功するまで呼ぶ）と、担当を足した時。同じ本文の担当には書かない。成功で true
   const syncCase = () => serial(runCaseSync);
-  async function runCaseSync() {
-    try { const r = await syncCaseFormat(pc, { lang: pickLang(store.get().lang), log: m => console.log(m) }); if (r.insert || r.replace || r.failed) console.log(`aioffice: case-format insert ${r.insert} replace ${r.replace} same ${r.same} failed ${r.failed}`); return r.failed === 0; }
-    catch (e) { console.log(`aioffice: case-format sync failed: ${String(e?.message || e).slice(0, 200)}`); return false; }
+  let templateStatus = [];
+  async function runCaseSync(created) {
+    try {
+      const s=store.get();
+      const roles=Object.fromEntries(Object.entries(s.agents||{}).map(([role,id])=>[id,role]));
+      if(s.secretaryId)roles[s.secretaryId]='secretary';
+      if(created)roles[created[0]]=created[1];
+      const result=await syncManaged(pc,{companyId:s.companyId,roles,dir:path.join(dataDir,'template-updates'),lang:pickLang(s.lang)});
+      templateStatus=result.rows.filter(r=>r.company===s.companyId && (r.held.length||r.changes.length))
+        .map(r=>({role:roles[r.id],id:r.id,held:r.held,failed:r.failed,diffs:r.diffs}));
+      return result.failed===0;
+    } catch {
+      templateStatus=[{role:'',held:['retry'],changes:[]}];
+      console.log('aioffice: template sync failed');
+      return false;
+    }
   }
 
   const running = new Map(); // 段ごとに、作っている途中の Promise を 1 つだけ持つ
@@ -909,6 +922,15 @@ export function createLauncher({ roleWriter = null, relayMailKeep = 5000, dataDi
     },
     'POST /setup/api/mail/off': async (req, b) => { const cid = COMPANY_ID.test(String(b.companyId || '')) ? b.companyId : null; return cid ? mail.off(cid) : [400, { error: 'company_bad' }]; },
     'POST /setup/api/mail/test': async (req, b) => { const cid = COMPANY_ID.test(String(b.companyId || '')) ? b.companyId : null; return cid ? mail.test(cid) : [400, { error: 'company_bad' }]; },
+    'POST /setup/api/restore-template': async (req,b) => serial(async () => {
+      const {companyId}=store.get();
+      if(!isJson(req.headers['content-type']) || !companyId || typeof b?.agentId!=='string' || !b.agentId) return [400,{error:'invalid_request'}];
+      try {
+        await restoreManaged(pc,{dir:path.join(dataDir,'template-updates')},companyId,b.agentId);
+        templateStatus=[...templateStatus.filter(r=>r.id!==b.agentId),{id:b.agentId,held:['restored']}];
+        return [200,{restored:true}];
+      } catch { return [409,{error:'restore_incomplete'}]; }
+    }),
     'POST /setup/api/finish': async req => { const s = store.get(); if (!s.companyId || !s.secretaryId) return [409, { error: 'not_ready' }]; store.update(x => { x.done = true; }); return [200, publicState(req)]; },
   };
   // ログイン後に / を開いたらオフィスへ（範囲 2026-11-18 G4・F3）。次の全部の時だけ: GET・path がちょうど /・query 無し・accept に text/html・

@@ -4,6 +4,7 @@ import { createElement as h, useState, useEffect, useRef } from 'react';
 import { Button } from '../../../office/src/controls.mjs';
 import { STATUSES, PRIORITIES, KANBAN_COLUMNS, rateParts, dueState, shortDate, eventTimes, eventDate, fill, shareMark } from './view-lib.mjs';
 import { can as canByRole } from '../lib/guard.mjs';
+import { workMark } from './day-model.mjs';
 
 export const TASKS_CSS = `
 .aiot { --ev: #6b3fb0; --ev-bg: #efe6fb; --ok-bg: #e2f3e9; --warn-bg: #fbf0d9; --bad-bg: #fbe5e1; --chip: rgba(127,127,127,.12); --acc-bg: #e7efff;
@@ -163,6 +164,46 @@ select.aiot-st { padding: 2px 4px; cursor: pointer; }
 .aiot-note[data-state="accepted"] { opacity: .7; }
 .aiot-note[data-state="dismissed"] { opacity: .5; text-decoration: line-through; }
 .aiot details > summary { cursor: pointer; }
+.aiot-wk { font-size: 11.5px; border-radius: 5px; padding: 1px 7px; white-space: nowrap; background: var(--acc-bg); color: var(--aio-accent); }
+.aiot-wk[data-tone="warn"] { background: var(--warn-bg); color: var(--aio-warn); }
+.aiot-wk[data-tone="bad"] { background: var(--bad-bg); color: var(--aio-err); }
+.aiot-wk[data-tone="wait"] { background: var(--chip); color: var(--aio-muted); }
+.aiot-tt:disabled { color: var(--aio-muted); cursor: default; text-decoration: none; }
+.aiot-info { background: var(--chip); border-radius: 10px; padding: 8px 14px; margin-bottom: 12px; font-size: 13px; }
+.aiot-lr[data-next="true"] { background: var(--ev-bg); box-shadow: inset 4px 0 0 var(--ev); }
+.aiot-lr[data-sub="true"] .aiot-c1 { padding-left: 18px; }
+.aiot-grp-h { background: rgba(127,127,127,.05); }
+.aiot-grp-h .aiot-tt { font-weight: 600; }
+.aiot-case { padding: 10px 14px; border-bottom: 1px solid var(--aio-line); }
+.aiot-case[data-inline="true"] { padding: 6px 12px 8px; }
+.aiot-case-h { display: flex; gap: 10px; align-items: baseline; justify-content: space-between; }
+.aiot-case-h .aiot-tt { font-weight: 600; font-size: 14.5px; }
+.aiot-steps { display: flex; align-items: center; max-width: 620px; margin: 8px 0 4px; }
+.aiot-steps i { flex: 1; height: 2px; background: var(--aio-line); }
+.aiot-steps i[data-done="true"] { background: var(--aio-ok); }
+.aiot-step { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 99px; font-size: 12px; font-weight: 700; background: var(--chip); color: var(--aio-muted); }
+.aiot-step[data-st="done"] { background: var(--ok-bg); color: var(--aio-ok); }
+.aiot-step[data-st="now"] { background: var(--aio-accent); color: var(--aio-accent-fg); }
+.aiot-step[data-dot="true"] { width: 10px; height: 10px; }
+.aiot-step[data-dot="true"][data-st="done"] { background: var(--aio-ok); }
+.aiot-step[data-box="true"] { border-radius: 7px; }
+.aiot-case-now { font-size: 13px; color: var(--aio-ok); }
+.aiot-case-kid { display: flex; gap: 10px; align-items: center; justify-content: space-between; border-left: 2px solid var(--aio-line); margin: 6px 0 0 6px; padding: 3px 0 3px 12px; font-size: 13.5px; }
+.aiot-flow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; margin: 10px 0 16px; }
+.aiot-flow > div { display: grid; gap: 14px; align-content: start; min-width: 0; }
+.aiot-box { border: 1px solid var(--aio-line); border-radius: 12px; padding: 12px 14px; font-size: 13.5px; min-width: 0; overflow-wrap: anywhere; }
+.aiot-box h3 { margin: 0 0 6px; font-size: 12.5px; color: var(--aio-muted); font-weight: 600; }
+.aiot-box[data-now="true"] { background: var(--acc-bg); border-color: var(--aio-accent); }
+.aiot-box b { display: block; font-size: 15px; }
+.aiot-all { display: flex; gap: 10px; align-items: flex-start; padding: 7px 0; border-top: 1px solid var(--aio-line); }
+.aiot-all:first-of-type { border-top: 0; }
+.aiot-all[data-st="done"], .aiot-all[data-st="next"] { color: var(--aio-muted); }
+.aiot-check { display: flex; gap: 8px; align-items: flex-start; padding: 4px 0; cursor: pointer; }
+.aiot-paper { background: var(--background, var(--aio-card)); border: 1px solid var(--aio-line); border-radius: 8px; padding: 14px 16px; margin: 6px 0; font-size: 13.5px; overflow-wrap: anywhere; }
+.aiot-paper > div { margin: 3px 0; white-space: pre-wrap; }
+.aiot-paper > [data-line="heading"] { font-weight: 700; font-size: 15px; margin-top: 10px; }
+.aiot-drawer[data-wide="true"] { width: 860px; }
+@media (max-width: 760px) { .aiot-flow { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 1100px) { .aiot-body { grid-template-columns: minmax(0, 1fr); } .aiot-calw { grid-template-columns: minmax(0, 1fr); } .aiot-lr { grid-template-columns: minmax(200px, 1fr) 150px 110px 100px; } .aiot-lr > :nth-child(n+5) { display: none; } .aiot-cols { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media print { body * { visibility: hidden; } .aiot-print, .aiot-print * { visibility: visible; } .aiot-print { position: absolute; left: 0; top: 0; width: 100%; } .aiot-print .aiot-acts, .aiot-print .aiot-dh button { display: none; } }
 `;
@@ -184,6 +225,19 @@ export function Rate({ t, progress, leaf = true, small = false }) {
   if (!r) return null;
   return h('span', { className: 'aiot-rate', 'data-rate': `${r.m}/${r.n}` }, h(Bar, { pct: r.pct }), ' ', fill(t('tasks_rate'), { m: r.m, n: r.n, pct: r.pct }),
     leaf && !small ? h('small', { 'data-leaf': `${r.lm}/${r.ln}` }, fill(t('tasks_rate_leaf'), { m: r.lm, n: r.ln, pct: r.lpct })) : null);
+}
+
+// AI の状態の印（順番待ち・作業中・確認待ち・停止）と、前の工程が済むまで開けない印
+export function WorkMark({ x, item }) {
+  if (x.shut(item)) return h('span', { className: 'aiot-wk', 'data-tone': 'wait', 'data-shut': item.id }, x.t(x.shut(item)));
+  const m = workMark(item);
+  return m ? h('span', { className: 'aiot-wk', 'data-tone': m.tone, 'data-work': item.id }, fill(x.t(m.key), { name: m.name || 'AI' })) : null;
+}
+// 受信箱・元の会話・元の仕事へのリンク。AI カンパニーの中では画面を移らずに開き（x.host）、単独の画面では URL で移る
+export function Go({ x, inbox, talk, issue, className = 'aio-link', children }) {
+  const act = inbox ? x.host?.openInbox : talk ? x.host?.openThread : null;
+  return h('a', { className, href: inbox ? x.inboxHref(inbox) : x.issueHref(talk || issue), 'data-go': inbox ? 'inbox' : talk ? 'talk' : 'issue',
+    onClick: e => { if (!act || e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; e.preventDefault(); act(inbox || talk); } }, children);
 }
 
 // 状態。変えられる時は選ぶ部品（予定は「予定」の印）

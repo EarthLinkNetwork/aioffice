@@ -34,13 +34,14 @@ async function open(hash = '', { settings = {}, enter, routes = [], missing = nu
   };
   const { publicSettings } = await import('../plugins/ai-company/src/settings.mjs');
   const saved = { fetch: globalThis.fetch, window: globalThis.window, document: globalThis.document };
-  const location = { pathname: '/ACM/ai-company', search: '', hash, origin: 'http://localhost' };
+  const went = [];
+  const location = { pathname: '/ACM/ai-company', search: '', hash, origin: 'http://localhost', assign: u => went.push(u) };
   const on = { addEventListener() {}, removeEventListener() {} };
   Object.assign(globalThis, { fetch, document: { visibilityState: 'visible', ...on }, window: { location, ...on, history: { state: null, pushState(_s, _t, u) { location.hash = u.slice(u.indexOf('#')); } }, scrollTo() {} } });
-  const went = [];
   const data = { settings: { data: publicSettings({ officeUrl: '/o/', ...settings }), loading: false, error: null } };
   const enterFn = enter || (async () => ({ ok: true, company: { id: 'CO', name: '花子の会社', prefix: 'ACM' } }));
-  const nav = { navigate: u => went.push(u) };
+  // 本体の navigate は、今の会社の prefix を前に付ける（@paperclipai の実物と同じ動き）
+  const nav = { navigate: u => went.push(`/ACM${u}`) };
   globalThis.__paperclipPluginBridge__ = { sdkUi: { useHostContext: () => ({ companyId: 'CO', companyPrefix: 'ACM' }), useHostNavigation: () => nav, usePluginAction: () => enterFn, usePluginData: k => data[k] } };
   const { CompanyConsolePage } = await import('../plugins/ai-company/src/ui.mjs');
   const root = R.render(h(CompanyConsolePage)); await R.settle(20);
@@ -157,7 +158,43 @@ test('見る範囲: member の会社だけが並び、押すとその会社の�
     const menu = R.find(s.root.tree, n => n.props.className === 'ac-menu-pop');
     assert.deepEqual(R.findAll(menu, n => n.type === 'button').map(R.text), ['花子の会社', '全体']);
     await s.press('全体', menu);
-    assert.deepEqual(s.went, ['/ALL/ai-company']);
+    assert.deepEqual(s.went, ['/ALL/ai-company#dashboard']);
+  } finally { s.close(); }
+  const t = await open('#taskboard');
+  try {
+    await t.press('花子の会社 ▾');
+    await t.press('全体', R.find(t.root.tree, n => n.props.className === 'ac-menu-pop'));
+    assert.deepEqual(t.went, ['/ALL/ai-company#taskboard'], '開いているメニューのまま会社だけ替わる');
+  } finally { t.close(); }
+});
+
+test('左上に、どの会社の AI カンパニーかを出す。タスクボードには個人の物だと書く', async () => {
+  const s = await open('#taskboard');
+  try {
+    assert.equal(R.text(R.find(s.root.tree, n => n.props.className === 'ac-brand')).startsWith('🏢 花子の会社の AI カンパニー'), true);
+    assert.match(s.text(), /あなた個人のタスクです/);
+    assert.match(s.text(), /自分で足したタスクは、どの会社を開いても出ます。AI の担当の仕事の写しは、その会社を開いた時に出ます/);
+    assert.doesNotMatch(s.text(), /見る範囲を変えても変わりません/);
+  } finally { s.close(); }
+});
+
+test('タスクボード: 確認待ちのタスクから、画面を移らずにこの画面の受信箱へ行く。受信箱にもう無い物は元の課題へ行く', async () => {
+  const task = (id, title, cardId) => ({ id, projectId: 'pj', parentId: null, kind: 'task', title, status: 'todo', priority: 'medium', labelIds: [], sortKey: 1, updatedAt: now, my: { role: 'owner', assignee: false, can: { item_status: true } }, work: { key: `k-${id}`, state: 'review', issueId: `job-${id}`, cardId } });
+  const mine = [task('taskHere1', '整理の返事', 'approval:CO:ap1'), task('taskGone1', '済んだ確認', 'approval:CO:ap9')];
+  const v1 = p => new RegExp(`aioffice\\.tasks/api/v1/${p}`);
+  const s = await open('#taskboard', { routes: [
+    [v1('me\\?'), { userId: 'me', name: '花子', inboxProjectId: 'pj', roster: [], secretaryAgentId: null }], [v1('projects\\?'), { projects: [{ id: 'pj', name: '受け皿', isInbox: true, role: 'owner', ownerUserId: 'me' }] }],
+    [v1('today'), { today: '2026-12-23', events: [], due: [], doing: [], mine, ai: [], carry: [], askComplete: [] }], [v1('labels'), { labels: [], owners: {} }],
+    ...mine.flatMap(i => [[v1(`items/${i.id}/`), {}], [v1(`items/${i.id}\\?`), { item: i, children: [], ancestors: [], files: [], handoff: null }]]),
+  ] });
+  try {
+    const go = async id => { await R.find(s.root.tree, n => n.props['data-open-item'] === id).props.onClick(); await R.settle(30); return R.byAttr(s.root.tree, 'data-work-links', id); };
+    const gone = await go('taskGone1');
+    assert.equal(R.byAttr(gone, 'data-go', 'inbox'), null); assert.match(R.byAttr(gone, 'data-go', 'issue').props.href, /job-taskGone1/);
+    const link = R.byAttr(await go('taskHere1'), 'data-go', 'inbox');
+    assert.equal(link.props.href, '/ACM/ai-company#inbox/approval%3Aap1');
+    link.props.onClick({ preventDefault() {} }); await R.settle(30);
+    assert.match(s.location.hash, /^#inbox\/approval(:|%3A)ap1$/); assert.ok(R.byAttr(s.root.tree, 'data-inbox', 'approval:ap1'));
   } finally { s.close(); }
 });
 
@@ -173,4 +210,51 @@ test('ほかの plugin が無い会社: 壊れず、0 件や準備中と書か�
     assert.match(s.frame('secretary'), /タスクボードの plugin が入っていない/);
     for (const [menu, want] of [['🗂️', /aioffice\.tasks/], ['⚙️', /aioffice\.secretary/], ['📰', /この会社には号がありません/]]) { await s.press(menu); assert.match(s.text(), want); }
   } finally { s.close(); }
+});
+
+const RULE = (title, agents, timing, body) => `---\ntitle: ${title}\nkind: routing\nagents: ${JSON.stringify(agents)}\nsources: []\ntiming: ${timing}\nnote: 1\n---\n\n${body}\n`;
+const SKILL = { id: 'sk', slug: 'business-rules', key: 'company/CO/business-rules', fileInventory: ['SKILL.md', 'rules/routing/a.md', 'rules/routing/b.md', 'rules/routing/c.md', 'rules/routing/gone.md'].map(path => ({ path })) };
+
+test('会社の業務ルール: 判断のルールと定期実行が出て、読めない物は行だけに出し、書く口を呼ばない', async () => {
+  const s = await open('#company/rules', { missing: /gone\.md/, routes: [
+    [/files\?path=rules%2Frouting%2Fa\.md$/, { content: RULE('依頼の回し先', [], 'always', '見積もりは事務へ回す') }],
+    [/files\?path=rules%2Frouting%2Fb\.md$/, { content: RULE('請求の手順', ['a1', 'x9'], 'on-demand', '月末に出す') }],
+    [/files\?path=rules%2Frouting%2Fc\.md$/, { content: '頭の無い文' }],
+    [/\/skills$/, [{ id: 'other', slug: 'x', key: 'x' }, SKILL]],
+    [/\/routines$/, [{ id: 'r1', title: '朝のまとめ', status: 'active', assigneeAgentId: 'a1' }, { id: 'r2', title: '古い巡回', status: 'paused', assigneeAgentId: null }, { id: 'r3', title: '捨てた物', status: 'archived' }, { id: 'r4', title: '時刻を切った物', status: 'active', assigneeAgentId: 'gone', triggers: [{ enabled: false }] }]],
+  ] });
+  try {
+    const row = p => R.text(R.byAttr(s.root.tree, 'data-rule', p));
+    assert.match(s.text(), /判断のルール 3/);
+    assert.match(row('rules/routing/a.md'), /依頼の回し先全員毎回守る本文 ▾見積もりは事務へ回す/);
+    assert.match(row('rules/routing/b.md'), /請求の手順担当 2 人要る時に読む/, '居ない担当がいる時は人数だけ');
+    assert.match(row('rules/routing/c.md'), /rules\/routing\/c\.md読めない形/);
+    assert.match(s.text(), /定期実行 3朝のまとめ事務動いている古い巡回担当なし止めている時刻を切った物担当を確かめられない止めている/);
+    assert.doesNotMatch(s.text(), /捨てた物|gone/);
+    assert.deepEqual(s.calls, []);
+    await s.press('部署と担当'); assert.equal(s.location.hash, '#company');
+    await s.press('業務ルール'); assert.equal(s.location.hash, '#company/rules');
+  } finally { s.close(); }
+});
+
+test('会社の業務ルール: 仕組みを始めていない会社と、読めない時を分けて出す', async () => {
+  const none = await open('#company/rules', { routes: [[/\/skills$/, []], [/\/routines$/, []]] });
+  try { assert.match(none.text(), /まだ始めていません/); assert.match(none.text(), /定期実行はありません/); } finally { none.close(); }
+  const bad = await open('#company/rules', { missing: /\/skills$|\/agents$/, routes: [[/\/routines$/, [{ id: 'r1', title: '朝のまとめ', status: 'active', assigneeAgentId: 'a1' }]]] });
+  try {
+    assert.match(bad.text(), /判断のルール読めませんでした/); assert.doesNotMatch(bad.text(), /まだ始めていません|ルールはまだありません|担当なし/);
+    assert.match(bad.text(), /定期実行 1朝のまとめ担当を確かめ中/, 'ルールが読めなくても定期実行は出る');
+  } finally { bad.close(); }
+});
+
+test('会社の業務ルール: 1 つのファイルの失敗はその行だけに出し、同時に読むのは 5 つまで', async () => {
+  const { loadRules } = await import('../plugins/ai-company/src/rules-lib.mjs');
+  const paths = Array.from({ length: 12 }, (_, i) => `rules/routing/r${i}.md`); let now2 = 0, peak = 0;
+  const rows = await loadRules(async (_m, url) => {
+    if (url.endsWith('/skills')) return [{ ...SKILL, fileInventory: paths.map(path => ({ path })) }];
+    peak = Math.max(peak, ++now2); await new Promise(r => setTimeout(r, 2)); now2--;
+    if (url.endsWith('r3.md')) throw Object.assign(new Error('x'), { status: 500 });
+    return { content: RULE('題', [], 'always', '本文') };
+  }, 'CO');
+  assert.equal(rows.length, 12); assert.deepEqual(rows.filter(r => r.failed).map(r => r.path), ['rules/routing/r3.md']); assert.equal(peak, 5);
 });

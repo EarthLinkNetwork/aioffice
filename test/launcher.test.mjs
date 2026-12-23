@@ -222,7 +222,7 @@ function upgrade(port, { cookie, origin } = {}) {
 
 test('wizard の通し（偽の本体）: 守り → 言語 → 持ち主 → 会社 → 秘書 → 担当 → 完了 → 本体へ中継', async () => {
   const dir = tmp(), pc = fakePaperclip(dir), pcPort = await listen(pc.srv), sp = fakeSpawn();
-  const { server, store } = createLauncher({ dataDir: path.join(dir, 'aioffice'), paperclipUrl: `http://127.0.0.1:${pcPort}`, codexHome: path.join(dir, 'codex-home'), spawnFn: sp.fn });
+  const { server, store, syncCase } = createLauncher({ dataDir: path.join(dir, 'aioffice'), paperclipUrl: `http://127.0.0.1:${pcPort}`, codexHome: path.join(dir, 'codex-home'), spawnFn: sp.fn });
   const port = await listen(server), me = `http://127.0.0.1:${port}`;
   try {
     assert.equal((await req(port, 'GET', '/setup/api/state', { host: 'evil.example:3100' })).status, 403, '外の Host は断る');
@@ -279,6 +279,16 @@ test('wizard の通し（偽の本体）: 守り → 言語 → 持ち主 → �
     assert.match(await upgrade(port, { cookie, origin: 'http://evil.example' }), /403/, '外の Origin の WebSocket は断る');
     assert.match(await upgrade(port, { origin: me }), /401/, 'cookie なしの WebSocket は断る');
 
+    const restore='/setup/api/restore-template', body={agentId:'a1'};
+    assert.equal((await req(port,'POST',restore,{body})).status,401);
+    assert.equal((await req(port,'POST',restore,{body:{agentId:'not-in-this-office'},cookie})).status,409);
+    const secretFile=pc.agents[0].adapterConfig.instructionsFilePath;
+    const updated=fs.readFileSync(secretFile,'utf8');
+    assert.equal((await req(port,'POST',restore,{body,cookie})).status,200);
+    assert.notEqual(fs.readFileSync(secretFile,'utf8'),updated);
+    await syncCase();
+    assert.equal(fs.readFileSync(secretFile,'utf8'),templateText('secretary','ja'));
+    assert.equal((await req(port,'POST',restore,{body,cookie})).status,409);
     store.resetOwner();
     assert.equal((await req(port, 'GET', '/hello', { cookie })).status, 302, '持ち主を消すと前の cookie は通らない');
     assert.equal(fs.statSync(path.join(dir, 'aioffice', 'secret')).mode & 0o777, 0o600);

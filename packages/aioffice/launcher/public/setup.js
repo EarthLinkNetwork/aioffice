@@ -331,6 +331,14 @@
         ? el('button', { class: 'primary', id: 'open-office', disabled: true }, t('office_preparing'))
         : el('a', { href, id: 'open-office', class: 'btn primary', 'data-office': office }, t('open_office')); // リンクをボタンの形の a 1 つにする（a の中に button を入れない・範囲 2026-11-18 F10）
       frame('done', el('p', {}, t('done_help')),
+        ...(S.templateStatus || []).map(row => {
+          const held = row.held.map(k => t('tpl_' + k));
+          return el('section', {class:held.length?'warn':''},
+            el('p', {}, [row.role, row.id, held.length ? t('tpl_held')+' · '+held.join(', ') : t('tpl_updated')].filter(Boolean).join(' · ')),
+            ...(row.diffs || []).map(d => el('details', {},
+              el('summary', {}, [t('tpl_'+d.part), t(d.held || row.failed ? 'tpl_held' : 'tpl_updated'), t('tpl_line')+' '+d.line, t('tpl_diff')+' −'+d.removed+' / +'+d.added].join(' · ')),
+              el('p', {style:'white-space:pre-wrap;overflow-wrap:anywhere'}, d.proposal))));
+        }),
         (S.noInstructions || []).length ? el('p', { class: 'warn', role: 'alert', id: 'no-instructions' }, `${t('no_instructions')} ${S.noInstructions.join(', ')}`) : null,
         office === 'failed' ? el('p', { class: 'warn', role: 'alert', id: 'office-failed' }, t('office_failed')) : null,
         Object.values(S.rounds || {}).some(r => r && (r.late || r.lastError)) ? el('p', { class: 'warn', role: 'alert', id: 'rounds-late' }, t('rounds_late')) : null,

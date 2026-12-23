@@ -32,7 +32,7 @@ const plugin = definePlugin({
     };
     api = createApi(deps, [registerHumanRoutes, registerTalkRoutes, registerTick, registerAssist, registerBridge]);
     // 仲立ちの口（スマホアプリ・bridge.mjs）: mobile の plugin の出来事だけを受け、封をした答えを出来事で返す
-    const bridge = createBridge({ runAs: api.runAs, now: deps.now, hash: deps.hash });
+    const bridge = createBridge({ runAs: api.runAs, store: deps.store, now: deps.now, hash: deps.hash });
     ctx.events.on(BRIDGE_REQUEST_TYPE, async e => {
       try {
         for (const payload of await bridge.handle(e)) await ctx.events.emit(BRIDGE_RESULT, e.companyId, payload);

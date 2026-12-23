@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 import { createApi, registerBridge } from '../plugins/tasks/src/dispatch.mjs';
 import { registerHumanRoutes } from '../plugins/tasks/src/routes-human.mjs';
 import { HUMAN_ROUTES, TALK_ROUTES, SYSTEM_ROUTES } from '../plugins/tasks/src/manifest.mjs';
+import { createBridge } from '../plugins/tasks/src/bridge.mjs';
 import { fakeStore } from './tasks-fake-store.mjs';
 
 const NOW = Date.parse('2026-12-18T03:00:00.000Z');
@@ -48,8 +49,8 @@ const SEED = {
 };
 const SECRET = /secret(?!ary)|XXXX|labelSec|commX|fileX|handX|evX0|remiX/i;
 
-function setup() {
-  const fake = fakeStore(SEED);
+function setup(seed = SEED, config = cfg) {
+  const fake = fakeStore(seed);
   const issues = [];
   const ctx = {
     agents: { list: async () => [{ id: 'ag1', name: 'Agent one', status: 'idle' }], get: async id => (id === 'ag1' ? { id: 'ag1', name: 'Agent one', status: 'idle' } : null) },
@@ -57,7 +58,7 @@ function setup() {
     companies: { get: async () => ({ id: 'c1', name: 'Company one' }) },
     access: { members: { list: async () => [{ principalType: 'user', principalId: 'owner1', status: 'active' }] } },
   };
-  const deps = { store: fake.store, ctx, now: () => NOW, hash: s => createHash('sha256').update(s).digest('hex'), cfgOf: async () => cfg, warn: () => {} };
+  const deps = { store: fake.store, ctx, now: () => NOW, hash: s => createHash('sha256').update(s).digest('hex'), cfgOf: async () => config, warn: () => {} };
   // 秘書の係の口（assist.mjs の人の口 3 つ・秘書の口・見張りの口）はここでは空の handler
   const stub = router => { for (const k of ['notes', 'note-decide', 'consult']) router.human(k, async () => ({ status: 200, body: { ok: true } })); for (const r of TALK_ROUTES) router.talk(r.routeKey, async () => ({ status: 200, body: { ok: true } })); router.system('tick', async () => ({ status: 200, body: { ok: true } })); };
   const api = createApi(deps, [registerHumanRoutes, stub, registerBridge]);
@@ -66,9 +67,9 @@ function setup() {
     const route = HUMAN_ROUTES.find(r => r.routeKey === routeKey) || SYSTEM_ROUTES.find(r => r.routeKey === routeKey);
     const b = body && typeof body === 'object' && route.method !== 'GET' && route.method !== 'DELETE' && !('opId' in body) ? { opId: `op${who}${(n++).toString().padStart(4, '0')}`, ...body } : body;
     const q = route.method === 'DELETE' && !('opId' in query) ? { opId: `opdel${who}${(n++).toString().padStart(4, '0')}`, ...query } : query;
-    return api({ routeKey, method: route.method, path: route.path, params, query: { companyId: 'c1', ...q }, body: b ?? (route.method === 'GET' || route.method === 'DELETE' ? undefined : { opId: `op${who}${(n++).toString().padStart(4, '0')}` }), actor: actor ?? { actorType: 'user', actorId: who, userId: who }, companyId: 'c1', headers: {} });
+    return api({ routeKey, method: route.method, path: route.path, params, query: { companyId: 'c1', ...q }, body: b ?? (route.method === 'GET' || route.method === 'DELETE' ? undefined : { opId: `op${who}${(n++).toString().padStart(4, '0')}` }), actor: actor ?? { actorType: 'user', actorId: who, userId: who }, companyId: q.companyId || 'c1', headers: {} });
   };
-  return { fake, call, issues };
+  return { fake, call, issues, api };
 }
 
 // 読む口（どの人にも投げる）。見えない物を指す口は 404
@@ -446,4 +447,145 @@ test('予定は状態と優先度を答えに出さない（取りやめの印 c
   assert.ok(!after.body.events.some(e => e.item.id === 'itemEEEE01'));
   const cal = await call('owner1', 'calendar', { query: { scope: 'all', from: '2026-12-01', to: '2026-12-31' } });
   assert.ok(!JSON.stringify(cal.body).includes('itemEEEE01'));
+});
+
+// ── AI の仕事との結び付き（work）。見える・見えないと work は 1 つの手順（work.mjs の workView）で掛かる ──
+// 題に Elsewhere = 別の会社・Gone = 担当が外れた・OwnerOnly = 持ち主限定 の写し
+const DAY = '2026-12-18';
+const WORK_ITEMS = [
+  t('workTodo01', 'inboxOwner1', 'Copy todo', { dueDate: DAY }),
+  t('workQueue1', 'inboxOwner1', 'Copy queued', { dueDate: DAY }),
+  t('workRevw01', 'inboxOwner1', 'Copy review'),
+  t('workElse01', 'inboxOwner1', 'Elsewhere copy', { dueDate: DAY }),
+  t('workElse02', 'inboxOwner1', 'Elsewhere child copy', { parentId: 'workTodo01', status: 'done' }),
+  t('workGone01', 'inboxOwner1', 'Gone copy', { dueDate: DAY }),
+  t('workOnly01', 'inboxOwner1', 'OwnerOnly copy', { dueDate: DAY }),
+  t('mineKid001', 'inboxOwner1', 'My own child', { parentId: 'workElse01' }),
+  t('arcElse001', 'inboxOwner1', 'Elsewhere put away', { archivedAt: '2026-12-10T00:00:00.000Z' }),
+  t('arcGone001', 'inboxOwner1', 'Gone put away', { archivedAt: '2026-12-10T00:00:00.000Z' }),
+  t('arcOnly001', 'inboxOwner1', 'OwnerOnly put away', { archivedAt: '2026-12-10T00:00:00.000Z' }),
+  t('arcMine001', 'inboxOwner1', 'My own put away', { parentId: 'arcElse001', archivedAt: '2026-12-10T00:00:00.000Z' }),
+  t('handDone01', 'projShared1', 'Handed and finished'),
+  t('handWait01', 'projShared1', 'Handed and waiting'),
+];
+const link = (itemId, extra = {}) => ({ companyId: 'c1', itemId, handoff: false, at: 1, ownerOnly: false, pending: false, ...extra, work: { key: `issue:job-${itemId}`, issueId: `job-${itemId}`, cardId: `card-${itemId}`, state: 'todo', ...extra.work } });
+const LINKS = [
+  link('workTodo01'), link('workQueue1', { work: { state: 'queued' } }), link('workRevw01', { work: { state: 'review' } }),
+  link('workElse01', { companyId: 'c2' }), link('workElse02', { companyId: 'c2' }), link('workGone01', { inactive: true }), link('workOnly01', { ownerOnly: true }),
+  link('arcElse001', { companyId: 'c2' }), link('arcGone001', { inactive: true }), link('arcOnly001', { ownerOnly: true }),
+];
+const hand = (id, itemId, state) => ({ id, itemId, companyId: 'c1', agentId: 'ag1', issueId: `job-${itemId}`, byUserId: 'owner1', via: 'screen', state, seenAt: null });
+const WORK_SEED = { ...SEED, items: [...SEED.items, ...WORK_ITEMS], handoffs: [...SEED.handoffs, hand('handoffD01', 'handDone01', 'finished'), hand('handoffW01', 'handWait01', 'claimed')] };
+async function workSetup(config = cfg) {
+  const s = setup(WORK_SEED, config);
+  for (const l of LINKS) await s.fake.store.setTickState('owner1', `work:${l.itemId}`, l);
+  return s;
+}
+const LISTS = [
+  ['today', {}], ['items', { query: { scope: 'all' } }], ['items', { query: { projectId: 'inboxOwner1' } }], ['items', { query: { scope: 'all', archived: '1' } }],
+  ['calendar', { query: { scope: 'all', from: '2026-12-01', to: '2026-12-31' } }], ['archived', {}], ['export', { query: { scope: 'all' } }], ['item', { params: { itemId: 'workTodo01' } }],
+];
+const sharedCfg = { ...cfg, sharedTalk: true };
+const personalOf = b => [...b.due, ...b.doing, ...b.mine];
+
+test('work: 別の会社・担当が外れた・持ち主限定の写しは、読む 6 つの口のどれにも出ない（直リンクも 404）', async () => {
+  // 共有の場では、名簿の持ち主にも持ち主限定の写しを出さない
+  const { call } = await workSetup(sharedCfg);
+  for (const [key, o] of LISTS) {
+    const r = await call('owner1', key, o);
+    assert.equal(r.status, 200, key);
+    assert.doesNotMatch(JSON.stringify(r.body), /Elsewhere|Gone|OwnerOnly|job-(work|arc)(Else|Gone|Only)|card-(work|arc)(Else|Gone|Only)/, `${key} ${JSON.stringify(o)}`);
+  }
+  for (const itemId of ['workElse01', 'workGone01', 'workOnly01']) assert.equal((await call('owner1', 'item', { params: { itemId } })).status, 404, itemId);
+  // 自分で足した物は、隠れた写しの下に在っても出る。上の親の題は出さない
+  const all = (await call('owner1', 'items', { query: { scope: 'all' } })).body.items.map(i => i.id);
+  assert.ok(all.includes('mineKid001') && all.includes('workTodo01'));
+  const kid = await call('owner1', 'item', { params: { itemId: 'mineKid001' } });
+  assert.deepEqual(kid.body.ancestors, []);
+  assert.deepEqual((await call('owner1', 'archived', {})).body.items.map(i => i.id), ['arcMine001']);
+  // 完了率は、隠した物も入れて数える（アプリと同じ）
+  assert.equal(all.includes('workElse02'), false);
+  const todo = (await call('owner1', 'item', { params: { itemId: 'workTodo01' } })).body;
+  assert.equal(todo.item.progress.total, 1);
+  assert.deepEqual(todo.children, []);
+});
+
+test('work: 会社の持ち主には持ち主限定の写しが出て、別の会社を開けばその会社の写しだけに work が付く', async () => {
+  const { call } = await workSetup();
+  const c1 = new Map((await call('owner1', 'items', { query: { scope: 'all' } })).body.items.map(i => [i.id, i]));
+  assert.equal(c1.get('workOnly01').work.issueId, 'job-workOnly01');
+  assert.equal(c1.get('mineKid001').work, undefined);
+  for (const [key, o] of LISTS.filter(([k]) => k !== 'archived' && k !== 'item')) {
+    if (o.query?.archived) continue;
+    assert.match(JSON.stringify((await call('owner1', key, o)).body), /"cardId":"card-workTodo01"/, key);
+  }
+  assert.equal((await call('owner1', 'item', { params: { itemId: 'workTodo01' } })).body.item.work.cardId, 'card-workTodo01');
+  // c2 では owner1 は持ち主でない
+  const c2 = new Map((await call('owner1', 'items', { query: { scope: 'all', companyId: 'c2' } })).body.items.map(i => [i.id, i]));
+  assert.equal(c2.get('workElse01').work.issueId, 'job-workElse01');
+  assert.ok(!c2.has('workTodo01') && !c2.has('workOnly01') && c2.has('mineKid001'));
+  assert.equal(c2.get('handDone01').work, undefined);
+});
+
+test('work: 共有された相手には付かない。query や body で持ち主を名乗っても変わらない', async () => {
+  const { call } = await workSetup();
+  assert.equal((await call('owner1', 'item', { params: { itemId: 'handDone01' } })).body.item.work.state, 'review');
+  for (const who of ['mate1', 'mate2']) for (const [key, o] of [...LISTS.filter(([k, x]) => k !== 'item' && x.query?.projectId !== 'inboxOwner1'), ['item', { params: { itemId: 'handDone01' } }]]) {
+    const r = await call(who, key, { ...o, query: { ...o.query, userId: 'owner1' }, body: { userId: 'owner1' } });
+    assert.equal(r.status, 200, `${who} ${key}`);
+    assert.doesNotMatch(JSON.stringify(r.body), /"work":|"cardId"|Copy /, `${who} ${key}`);
+  }
+});
+
+test('work: 今日は順番待ちを ai に分け、終わった依頼を確認待ちとして自分の物に戻す。組はアプリの文書と同じ', async () => {
+  for (const config of [cfg, sharedCfg]) {
+    const { call, api, fake } = await workSetup(config);
+    const b = (await call('owner1', 'today', {})).body;
+    assert.deepEqual(b.ai.map(i => [i.id, i.work.state]).sort(), [['handWait01', 'queued'], ['itemXXXX01', 'working'], ['workQueue1', 'queued']]);
+    const mine = new Map(personalOf(b).map(i => [i.id, i]));
+    assert.ok(!mine.has('workQueue1') && !mine.has('handWait01'));
+    assert.equal(mine.get('workRevw01').work.state, 'review');
+    assert.equal(mine.get('handDone01').work.state, 'review');
+    assert.deepEqual(b.askComplete.map(x => [x.itemId, x.done, x.total]).sort(), [['itemBBBB01', 1, 1], ['workTodo01', 1, 1]]);
+
+    const { main } = await createBridge({ runAs: api.runAs, store: fake.store, now: () => NOW }).read('owner1', 'c1');
+    for (const k of ['due', 'doing', 'mine', 'carry']) assert.deepEqual(b[k].map(i => i.id), main.today[k].map(i => i.id), k);
+    assert.deepEqual(b.ai.map(i => i.id).sort(), main.today.ai.map(i => i.id).sort());
+    assert.deepEqual(b.events.map(e => e.item.id), main.today.events.map(e => e.id));
+    const byId = list => [...list].sort((x, y) => x.itemId.localeCompare(y.itemId));
+    assert.deepEqual(byId(b.askComplete), byId(main.today.askComplete));
+  }
+});
+
+test('item-patch: 見ていた版の後にほかの人が変えていたら、上書きせずに断る。自分の続き・版の無い呼び方は通す', async () => {
+  const { fake, call } = setup();
+  const put = (who, body) => call(who, 'item-patch', { params: { itemId: 'itemBBBB01' }, body });
+  const seen = '2026-12-10T00:00:00.000Z';
+  assert.equal((await put('owner1', { title: 'Mine first', rowVersion: seen })).status, 200);
+  assert.equal((await put('owner1', { title: 'Mine again', rowVersion: seen })).status, 200, '自分の変更の後の続き');
+  assert.equal((await put('mate1', { title: 'By the other' })).status, 200, '版を送らない呼び方');
+  const no = await put('owner1', { title: 'Too late', rowVersion: seen });
+  assert.equal(no.status, 409);
+  assert.deepEqual([no.body.error, no.body.reason, no.body.byUserId], ['changed_by_other', 'changed_first', 'mate1']);
+  const row = fake.D.items.find(i => i.id === 'itemBBBB01');
+  assert.equal(row.title, 'By the other');
+  assert.equal((await put('owner1', { title: 'After a look', rowVersion: row.updatedAt })).status, 200);
+});
+
+test('item-patch: 見ていた版を作ったのがほかの人でも、その後のコメントがあっても、自分の続きの変更は通す', async () => {
+  const { fake, call } = setup();
+  const put = (who, body) => call(who, 'item-patch', { params: { itemId: 'itemBBBB01' }, body });
+  const later = () => new Promise(r => setTimeout(r, 5));
+  // 履歴は物を変えた後の別の文で書くので、書く時刻は必ず後になる
+  const { insertEvents } = fake.store; fake.store.insertEvents = async rows => { await later(); return insertEvents(rows); };
+  assert.equal((await put('mate1', { title: 'By the other' })).status, 200);
+  const seen = fake.D.items.find(i => i.id === 'itemBBBB01').updatedAt;
+  await later();
+  assert.equal((await call('mate1', 'comment-create', { params: { itemId: 'itemBBBB01' }, body: { body: 'a word' } })).status, 200);
+  await later();
+  assert.equal((await put('owner1', { note: 'mine', rowVersion: seen })).status, 200);
+  assert.equal((await put('owner1', { status: 'done', rowVersion: seen })).status, 200, '同じ版から続けて送った自分の 2 つ目');
+  await later();
+  assert.equal((await put('mate1', { title: 'Again' })).status, 200);
+  assert.equal((await put('owner1', { title: 'Too late', rowVersion: seen })).body.reason, 'changed_first', '後から変えた物は断る');
 });

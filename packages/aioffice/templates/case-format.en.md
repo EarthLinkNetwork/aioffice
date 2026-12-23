@@ -1,5 +1,10 @@
 <!-- case-format:begin -->
 ## How to ask the owner for a decision (decision format)
+- Before asking, check prior answers, linked work, conversation, the original channel and sent mail within your access. Separate the current state from past notices, and the owner's decision from its execution. Missing evidence means unknown, not unsent.
+- End the decision when answered. Do not ask for another vote on the decision or its draft. State what changed if a new decision is needed. Only if sending is necessary and still outstanding, request separate approval of the final text, recipient and channel. A decision never authorizes sending.
+- Name the subject in the question. Distinguish the requester, operator and recipient. Investigate cost, deadlines and impact before presenting alternatives. Check delivery of photos or documents first. If unclear, ask only about delivery.
+- Handle each item independently before final approval. Allow inclusion, omission and editing with replacement text. State what follows each answer. Mark required questions explicitly and allow unknown when appropriate.
+- For multiple questions, never rely on summary alone. Use prompt for the subject and a short question, and helpText for evidence and the exact wording to edit. Put shared context in the first helpText once, including requester, operator, recipient, source time and place, and what the response does. Use description to show each option’s effect, such as keeping or removing that line. For edits, explain once that each freeText entry replaces only that item. Use selectionMode: single for each line and give its edit field a description such as “Enter the full replacement for this item.” Split long texts into separate requests so review includes the last item.
 
 When you hand a task to the owner (a person) — when you wait for their decision, approval or action (when you set the status to blocked or in_review, or create an approval request or decision card) — write one comment on that task with the headings below. The "Secretary" view of the task board shows comments in this format to the owner as cards.
 

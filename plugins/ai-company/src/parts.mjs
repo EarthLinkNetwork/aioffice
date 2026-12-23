@@ -96,6 +96,15 @@ export const AC_CSS = `
 .ac-muted { color:var(--sub); font-size:13px; margin:4px 0; }
 .ac-err { color:var(--bad); font-size:13px; margin:6px 0; }
 .ac-done { color:var(--ok); font-size:13px; margin:6px 0; }
+.ac-trend { margin:10px 0 6px; } .ac-trend figcaption { font-size:13px; font-weight:600; } .ac-trend figcaption .ac-when { font-weight:400; }
+.ac-trend-key { display:flex; flex-wrap:wrap; gap:2px 14px; font-size:12px; margin:2px 0 4px; font-variant-numeric:tabular-nums; }
+.ac-trend-key i { display:inline-block; width:14px; height:3px; border-radius:2px; margin-right:5px; vertical-align:middle; } .ac-trend-key i.dash { height:0; border-top:1px dashed var(--sub); border-radius:0; }
+.ac-trend-plot { position:relative; padding-left:46px; } .ac-trend-plot svg { display:block; width:100%; height:120px; overflow:visible; }
+.ac-trend-plot svg:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.ac-trend-plot span { position:absolute; left:0; font-size:11px; color:var(--sub); } .ac-trend-plot .hi { top:0; } .ac-trend-plot .lo { bottom:0; }
+.ac-trend-x { display:flex; justify-content:space-between; padding-left:46px; }
+.ac-trend summary { font-size:12px; color:var(--sub); cursor:pointer; min-height:24px; } .ac-trend-tbl { max-height:220px; overflow:auto; }
+.ac-trend table { border-collapse:collapse; font-size:12px; font-variant-numeric:tabular-nums; } .ac-trend th, .ac-trend td { text-align:right; padding:2px 12px 2px 0; border-bottom:1px solid var(--line); font-weight:400; } .ac-trend th:first-child, .ac-trend td:first-child { text-align:left; }
 .ac-office { position:relative; height:240px; border-radius:8px; overflow:hidden; background:linear-gradient(135deg,#e9e4d8,#d7e3dc); }
 .ac-office iframe { width:250%; height:250%; border:0; transform:scale(.4); transform-origin:0 0; pointer-events:none; }
 .ac-office > button { position:absolute; inset:0; width:100%; height:100%; border:0; background:none; cursor:pointer; }
@@ -115,7 +124,7 @@ export const AC_CSS = `
 .ac-tabs { display:flex; gap:8px; margin:0 0 12px; }
 .ac-tabs .ac-btn[aria-pressed="true"] { background:#f1e4dc; color:var(--accent); border-color:var(--accent); font-weight:600; }
 @media (max-width: 900px) {
-  .ac-slots { grid-template-columns:minmax(0,1fr); } .ac-slot.wide { grid-column:auto; }
+  .ac-slots { grid-template-columns:minmax(0,1fr); } .ac-slot.wide { grid-column:auto; } .ac-row > span.ac-t { white-space:normal; overflow-wrap:anywhere; }
 }
 @media (max-width: 720px) {
   .acframe { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); }

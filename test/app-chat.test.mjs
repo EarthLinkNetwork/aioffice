@@ -259,7 +259,7 @@ test('話の一覧の 2 行目: 「今日 10:02・事務担当に回した・済
   assert.equal(handedNote('事務担当'), '事務担当に回した');
   assert.equal(rulesNote('セキュリティ'), 'セキュリティの決まりとスキルに従って答えています');
   assert.equal(talkPlaceholder('セキュリティ', false), 'セキュリティに話す');
-  assert.equal(talkPlaceholder('秘書', true), '秘書に話す（マイクで話して書ける）');
+  assert.equal(talkPlaceholder('秘書', true), '秘書に話す');
 });
 
 test('「考えています…」: 返事待ちの間・自分の発言が最後の間は出す。済み・失敗では出さない', () => {
@@ -419,7 +419,7 @@ test('開いている間の通知: native.ts が setNotificationHandler を fore
   const hook = readFileSync(new URL('../apps/mobile/src/chat/useThread.ts', import.meta.url), 'utf8');
   assert.match(hook, /openThreads\.enter\(\{ bindingId, threadId \}\)/);
   const appJson = JSON.parse(readFileSync(new URL('../apps/mobile/app.json', import.meta.url), 'utf8'));
-  assert.equal(appJson.expo.version, '1.1.9'); assert.equal(appJson.expo.ios.buildNumber, '27');
+  assert.equal(appJson.expo.version, '1.1.28'); assert.equal(appJson.expo.ios.buildNumber, '49');
 });
 
 // 独立レビュー P2（別の話を開いて別の話へ送る）: 通知から開くと積み重ねはいつも [秘書, 話] で長さが同じ。担当が通知に無い・同じ担当の時に
@@ -455,3 +455,89 @@ test('依頼前に認証情報が切れていれば、再ログイン後にや�
   const result=await client.createThread('b1',{agentId:'a',text:'x'})
   assert.equal(result.notSent,true)
 })
+
+test('依頼か相談か曖昧な表現の時だけ送る前に一度確認する',async()=>{
+  const { askTaskIntent }=await import('../apps/mobile/src/chat/logic.ts');
+  for(const text of ['見積もりを頼める？','資料を作ってもらえますか','日程の調整をお願いできる？'])assert.equal(askTaskIntent(text),true);
+  for(const text of ['何時ですか？','資料を作ってください','【タスク依頼】資料を頼める？','延期しないでください'])assert.equal(askTaskIntent(text),false);
+});
+
+test('会話の過去方向は会社・会話を変えず、次の境界を渡し、最後で止まる',async()=>{
+ const {client,calls}=setup({routes:{
+  'GET /api/v1/app/bindings/b1/threads/a/messages':({url})=>({status:200,body:{
+    messages:[{id:url.searchParams.has('before')?'older':'newer',at:'2026-10-01T12:15:00Z',text:'こんにちは',role:'agent'}],
+    before:url.searchParams.has('before')?null:'2026-10-01T12:15:00Z#newer',status:'done'}})
+ }});
+ const first=await client.listMessages('b1','a',undefined,{limit:20});
+ const prev=await client.listMessages('b1','a',undefined,{limit:20,before:first.before});
+ assert.equal(calls[0].search,'?limit=20');
+ assert.equal(calls[1].search,'?limit=20&before=2026-10-01T12%3A15%3A00Z%23newer');
+ assert.equal(prev.messages[0].id,'older');assert.equal(prev.before,undefined);
+});
+test('添付は本文と別に確認先を渡し、拒否・未対応・不正な識別子を成功扱いしない',async()=>{
+ const path='POST /api/v1/app/bindings/b1/chat-files';
+ const file={key:'sample',name:'note.txt',mime:'text/plain',base64:'YWJj'};
+ const scope={cardId:'c1',threadId:null};
+ const {client,calls}=setup({routes:{[path]:{status:201,body:{id:'attachment-1'}}}});
+ assert.equal(await client.putChatFile('b1',file,scope),'attachment-1');
+ assert.deepEqual(calls[0].body,{...scope,...file});
+ for(const status of [403,404,413,201]){
+   const attempt=setup({routes:{[path]:{status,body:{id:'../another'}}}});
+   await assert.rejects(attempt.client.putChatFile('b1',file,scope));
+   assert.equal(attempt.calls.length,1);
+ }
+});
+
+test('初回相談は複数段落と添付名を保持し、内部参照だけ除く。長すぎる相談は切って送らない',async()=>{
+ const {displayMessages}=await import('../apps/mobile/src/chat/logic.ts');
+ const ask='ここを確認\n\nこの点も\n添付「確認.pdf」 [chat-file:abc_01]';
+ const msg={role:'me',text:cardChatText(card(),ask)};
+ assert.equal(displayMessages([msg])[0].text,'ここを確認\n\nこの点も\n添付「確認.pdf」');
+ assert.deepEqual(displayMessages([{...msg,text:cardChatText(card())}]),[]);
+ assert.equal(displayMessages([{...msg,text:'判断の件から: 以前\n\n以前の相談'}])[0].text,'以前の相談');
+ assert.equal(displayMessages([{...msg,text:'本文 [chat-file:x]'}])[0].text,'本文 [chat-file:x]');
+ const res=await startCardChat({chatAgents:async()=>dir,createThread:async()=>assert.fail('truncated')},card(),'あ'.repeat(MAX_TEXT-1)+ask);
+ assert.equal(res.ok,false);
+});
+test('デモの添付は同じ会話で再試行でき、別の会社・別の会話では再利用できない',async()=>{
+ const {createFakeClient}=await import('../apps/mobile/src/notify/fake.ts');
+ const demo=createFakeClient({demo:true});
+ const file={name:'sample.txt',mime:'text/plain',base64:'YQ==',key:'key1'};
+ const scope={threadId:null,agentId:'a-office'};
+ const id=await demo.putChatFile('o1',file,scope);
+ assert.equal(await demo.putChatFile('o1',file,scope),id);
+ assert.notEqual(await demo.putChatFile('o2',file,scope),id);
+ await assert.rejects(demo.putChatFile('o1',file,{threadId:null}));
+ const text='添付「sample.txt」 [chat-file:'+id+']';
+ assert.equal((await demo.createThread('o2',{agentId:'a-office',text})).ok,false);
+ const r=await demo.createThread('o1',{agentId:'a-office',text});
+ assert.equal(r.ok,true);
+ assert.equal((await demo.createThread('o1',{agentId:'a-office',text})).ok,false);
+ assert.equal((await demo.listMessages('o1',r.thread.id)).messages[0].text,text);
+});
+
+test('個別相談の初回は同一のキーを使い、別端末で作成済みなら今回の送信を成功扱いしない', async () => {
+  const key = 'task.thread.' + 'b'.repeat(64);
+  const thread = {id:'t9', agentId:'a1', title:'件名'};
+  const path = 'POST /api/v1/app/bindings/b1/threads';
+  const {client,calls}=setup({routes:{[path]:{status:200,body:{thread,created:false}}}});
+  const r=await client.createThread('b1',{agentId:'a1',text:'別の本文',key});
+  assert.equal(calls[0].body.key,key);
+  assert.equal(r.ok,false);
+  assert.equal(r.existing?.id,thread.id);
+  const plain=await client.createThread('b1',{agentId:'a1',text:'一般の相談'});
+  assert.equal(plain.existing,undefined);
+  assert.equal(Object.hasOwn(calls[1].body,'key'),false);
+  const wrong=await client.createThread('b1',{agentId:'a2',text:'別担当',key});
+  assert.equal(wrong.existing,undefined);
+});
+test('同じ案件の初回送信が競合した時だけ、選択済みファイルを新しい宛先で再登録する',async()=>{
+  const {uploadScope,rebindDraft}=await import('../apps/mobile/src/chat/page.ts');
+  const original={key:'old',id:'oldID',scope:uploadScope('b',null,'a'),uri:'file://x',name:'例'};
+  const rebind=(f,id='t')=>rebindDraft(f,'b',id,'a',undefined,'t',()=> 'new');
+  assert.deepEqual(rebind(original),{key:'new',uri:'file://x',name:'例'});
+  assert.equal(rebind(original,'other'),original);
+  for(const scope of [uploadScope('other',null,'a'),uploadScope('b',null,'a','c'),uploadScope('b',null,'other'),uploadScope('b','prior','a')]){
+    const f={...original,scope};assert.equal(rebind(f),f);
+  }
+});

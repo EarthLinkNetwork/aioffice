@@ -24,8 +24,8 @@ export const readView = search => decodeView(search);
 export function viewSearch(state) { const q = encodeView(state); return q ? `?${q}` : ''; }
 export const projectIdOf = scope => (typeof scope === 'string' && scope.startsWith('p:') ? scope.slice(2) : null);
 export const scopeOfProject = id => `p:${id}`;
-// 範囲の種類: today / all / archived / project
-export const scopeKind = scope => (scope === 'today' || scope === 'all' || scope === 'archived' ? scope : projectIdOf(scope) ? 'project' : 'today');
+// 範囲の種類: today / mine / all / archived / project
+export const scopeKind = scope => (scope === 'today' || scope === 'mine' || scope === 'all' || scope === 'archived' ? scope : projectIdOf(scope) ? 'project' : 'today');
 // 見え方を切り替えた時の範囲（今日・しまった物から見え方を選ぶと「すべて」へ移る）
 export const scopeForView = scope => (scope === 'today' || scope === 'archived' ? 'all' : scope);
 // URL の範囲のプロジェクトが見えない時（公開をやめられた・無い）は「今日」へ戻す
@@ -174,8 +174,20 @@ export function isoOfLocal(v) {
   return n == null ? null : new Date(n).toISOString();
 }
 
-// ── 「今日」の件数（左の並びの数）
-export const todayCount = answer => (answer ? (answer.events?.length || 0) + (answer.due?.length || 0) + (answer.doing?.length || 0) + (answer.mine?.length || 0) : 0);
+// ── AI の仕事から飛ぶ先
+// アプリのカードの id（種類:会社:id）→ この会社の PC の受信箱の行の鍵。ほかの会社の物・まとめのカード（id に . が入る）・知らない種類は null
+const INBOX_KIND = { approval: 'approval', decision: 'decision', interaction: 'issue_thread_interaction' };
+export function inboxKeyOf(cardId, companyId) {
+  const m = /^(approval|decision|interaction):([^:]+):([\w-]+)$/.exec(String(cardId ?? ''));
+  return m && companyId && m[2] === String(companyId) ? `${INBOX_KIND[m[1]]}:${m[3]}` : null;
+}
+// has: 受信箱に今も在るか（true・false。一覧を読めていない・一部だけの時は null）。渡さない時（単独の画面）は、受信箱の画面が入っているか分からないので inbox を出さない
+// 返す物: { inbox（受信箱の鍵）, issue（元の仕事）, talk（元の会話の課題） }。もう受信箱に無い物・まとめのカードは inbox を出さず、元の課題へ行く
+export function workLinksOf(work, companyId, has = () => false) {
+  const key = inboxKeyOf(work?.cardId, companyId);
+  const id = work?.issueId || null;
+  return { inbox: key && has(key) !== false ? key : null, issue: work?.threadId ? null : id, talk: work?.threadId ? id : null };
+}
 
 // ── 口の断りを辞書の key に。error と reason のうち辞書に在る方（reason が先）。無ければ一般の文
 export function errorKey(err, has = () => true) {

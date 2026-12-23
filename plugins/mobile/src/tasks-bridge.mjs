@@ -10,7 +10,7 @@
 // 答えの中身は頼みに載せた鍵でしか開かない（../../bridge-seal.mjs。出来事を購読したほかの plugin には読めない）。
 // 状態は relay と同じ置き場（会社ごと・namespace mobile）。bindings は読むだけ、tasksSent だけを書く。
 import { createHash, randomUUID } from 'node:crypto';
-import { newOpener } from '../../bridge-seal.mjs';
+import { newOpener, seal, isSealKey } from '../../bridge-seal.mjs';
 import { sourceOfEvent } from './outside-questions.mjs';
 
 export const TASKS_PLUGIN_KEY = 'aioffice.tasks';
@@ -64,7 +64,7 @@ export const createLibraryBridge = options => createPrivateBridge({
   ...options, pluginKey: LIBRARY_PLUGIN_KEY, sentKey: 'librarySent', requestEvent: 'library-bridge', resultEvent: LIBRARY_RESULT_EVENT,
 });
 
-function createPrivateBridge({ pluginKey, sentKey, requestEvent, resultEvent, ctx, notifyFor, now = Date.now, newId = () => randomUUID(), opener: givenOpener = null }) {
+function createPrivateBridge({ work, pluginKey, sentKey, requestEvent, resultEvent, ctx, notifyFor, now = Date.now, newId = () => randomUUID(), opener: givenOpener = null }) {
   const st = {
     get: async (companyId, key, dflt) => (await ctx.state.get({ scopeKind: 'company', scopeId: companyId, namespace: NS, stateKey: key })) ?? dflt,
     set: (companyId, key, v) => ctx.state.set({ scopeKind: 'company', scopeId: companyId, namespace: NS, stateKey: key }, v),
@@ -72,6 +72,7 @@ function createPrivateBridge({ pluginKey, sentKey, requestEvent, resultEvent, ct
   const warn = (msg, meta) => { try { ctx.logger?.warn?.(msg, meta); } catch { /* ログが出せなくても止めない */ } };
   let opener = givenOpener;
   const keyOf = () => (opener ??= newOpener());
+  const workKeys = new Map();
   const pending = new Map(); // requestId → { companyId, bindingId, kind, at, rowId? }
   const reading = new Map(); // bindingId → 頼んだ時刻
   const acting = new Map(); // 操作の行の id → 頼んだ時刻
@@ -92,7 +93,15 @@ function createPrivateBridge({ pluginKey, sentKey, requestEvent, resultEvent, ct
   };
   async function ask(companyId, bindingId, userId, op, extra = {}) {
     const requestId = `tb-${newId()}`;
-    pending.set(requestId, { companyId, bindingId, userId, kind: op.kind, at: now(), ...extra });
+    let batch;
+    if (work && pluginKey === TASKS_PLUGIN_KEY && op.kind === 'read') {
+      const pub = workKeys.get(companyId);
+      if (pub) {
+        batch = await work.batch(companyId, bindingId, userId);
+        if (batch.length) op = { ...op, workSeal: seal(pub, requestId, batch) };
+      }
+    }
+    pending.set(requestId, { companyId, bindingId, userId, batch, kind: op.kind, at: now(), ...extra });
     try { await ctx.events.emit(requestEvent, companyId, { v: 1, requestId, bindingId, userId, key: keyOf().pub, op }); }
     catch (e) { pending.delete(requestId); throw e; }
     return requestId;
@@ -176,8 +185,8 @@ function createPrivateBridge({ pluginKey, sentKey, requestEvent, resultEvent, ct
     const req = pending.get(p.requestId);
     if (!req) return { ok: false, reason: 'unknown-request' };
     if (req.bindingId !== p.bindingId || (e.companyId && e.companyId !== req.companyId)) return { ok: false, reason: 'spoofed' };
-    if (pluginKey === LIBRARY_PLUGIN_KEY) {
-      if (e.companyId !== req.companyId || (req.kind === 'read' ? !['main', 'error'].includes(p.kind) : p.kind !== 'action')) return { ok: false, reason: 'spoofed' };
+    if (work || pluginKey === LIBRARY_PLUGIN_KEY) {
+      if (e.companyId !== req.companyId || (req.kind === 'read' ? !(pluginKey === TASKS_PLUGIN_KEY ? ['doc','main','error'] : ['main','error']).includes(p.kind) : p.kind !== 'action')) return { ok: false, reason: 'spoofed' };
       const { active } = await activeOf(req.companyId);
       if (!active.some(([id, b]) => id === req.bindingId && b.userId === req.userId)) return { ok: false, reason: 'binding-inactive' };
     }
@@ -217,6 +226,16 @@ function createPrivateBridge({ pluginKey, sentKey, requestEvent, resultEvent, ct
       pending.delete(p.requestId);
       reading.delete(bid);
       if (!isObj(value.body) || !Array.isArray(value.docIds)) return { ok: false, reason: 'bad-doc' };
+      if (work && pluginKey === TASKS_PLUGIN_KEY) {
+        const { workPub, workAck } = value.body;
+        work.setOwner?.(companyId, req.userId, value.body.workOwner === true);
+        delete value.body.workOwner;
+        delete value.body.workPub;
+        delete value.body.workAck;
+        if (isSealKey(workPub)) workKeys.set(companyId, workPub);
+        await work.ack(companyId, bid, req.userId, req.batch, workAck);
+        if (req.batch?.some(row => !Array.isArray(workAck) || !workAck.includes(row.key))) value.body.workFailed = true;
+      }
       const docIds = new Set(value.docIds.filter(d => DOC_ID_RE.test(String(d))));
       return serial(companyId, async () => {
         const sent = await st.get(companyId, sentKey, {});
@@ -226,6 +245,7 @@ function createPrivateBridge({ pluginKey, sentKey, requestEvent, resultEvent, ct
         entry.results = resultsOf(entry, now());
         const body = { ...value.body, results: entry.results.map(r => ({ clientActionId: r.clientActionId, ok: r.ok, reason: r.reason, at: r.at })) };
         try {
+          if (pluginKey===TASKS_PLUGIN_KEY) await work?.enrich?.(companyId,bid,req.userId,body,DOC_MAX_BYTES);
           const put = await putDoc(notify, sent, bid, MAIN, body);
           // 並びから外れたプロジェクト（公開をやめられた・しまった）の文書を消す（仕様 27・49）
           let removed = 0;

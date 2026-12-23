@@ -13,6 +13,7 @@ import { dailyLabel } from '../../product-labels.mjs';
 import { KEYS } from './api.mjs';
 import { pluginDataHook } from './plugin-data.mjs';
 import { deptRows, shortDay, talkList } from './view-lib.mjs';
+import { Rules } from './rules.mjs';
 import { Btn, Muted, Pill, t, useLoad, View, waiting } from './parts.mjs';
 
 const useBoardData = pluginDataHook(KEYS.board), useOfficeData = pluginDataHook(KEYS.office);
@@ -56,8 +57,14 @@ export function Secretary({ x, talkId }) {
 
 export function TaskBoard({ x }) {
   if (x.today.data === undefined) return waiting(x.today);
-  return x.today.data === null ? card(h(Muted, null, '「予定とタスク」の plugin（aioffice.tasks）が入っていません。')) : h(TasksPage);
+  return x.today.data === null ? card(h(Muted, null, '「予定とタスク」の plugin（aioffice.tasks）が入っていません。')) : h('div', null,
+    h(Muted, null, 'あなた個人のタスクです。スマホのアプリの「予定とタスク」と同じ中身です。自分で足したタスクは、どの会社を開いても出ます。AI の担当の仕事の写しは、その会社を開いた時に出ます。担当の仕事の全部は「会社」の「AI の仕事」にあります。'), h(TasksPage, { host: jumps(x) }));
 }
+// タスクの画面からの飛び先（この画面の受信箱・秘書の話）。hasInbox は、一覧を読めていない・一部だけの時は null（在るか分からない）
+const jumps = x => ({
+  openInbox: key => x.open('inbox', key), openThread: id => x.open('secretary', id), dailyTitle: x.secretary.data?.dailyTitle,
+  hasInbox: key => { const d = x.decide.data; return !d ? null : d.rows.some(r => r.key === key) || (d.partial ? null : false); },
+});
 
 export function Daily({ x }) {
   const { dailyUrl, dailyEmbed } = x.settings;
@@ -68,9 +75,10 @@ export function Daily({ x }) {
 
 const STATE = { running: { text: '作業中', tone: 'ok' }, idle: { text: '待機', tone: 'muted' }, paused: { text: '停止中', tone: 'bad' }, error: { text: 'エラー', tone: 'bad' }, other: { text: '確かめ中', tone: 'muted' } };
 export function Company({ x, tab }) {
-  const view = tab === 'work' ? 'work' : 'people';
-  const tabs = h('div', { className: 'ac-tabs' }, [['people', '部署と担当'], ['work', 'AI の仕事']].map(([k, label]) => h(Btn, { key: k, 'aria-pressed': view === k ? 'true' : 'false', onClick: () => x.open('company', k === 'work' ? k : null) }, label)));
+  const view = tab === 'work' || tab === 'rules' ? tab : 'people';
+  const tabs = h('div', { className: 'ac-tabs' }, [['people', '部署と担当'], ['work', 'AI の仕事'], ['rules', '業務ルール']].map(([k, label]) => h(Btn, { key: k, 'aria-pressed': view === k ? 'true' : 'false', onClick: () => x.open('company', k === 'people' ? null : k) }, label)));
   if (view === 'work') return h('div', null, tabs, x.secretary.data === null ? card(h(Muted, null, 'タスクボードの plugin（aioffice.board）が入っていません。')) : h(BoardPage, { useData: useBoardData, views: ['kanban', 'list'] }));
+  if (view === 'rules') return h('div', null, tabs, h(Rules, { x }));
   const a = x.agents, w = x.work;
   const rows = a.data && w.data ? deptRows({ agents: a.data, issues: w.data.issues, departments: x.settings.departments }) : null;
   return h('div', null, tabs,

@@ -9,7 +9,7 @@ export const UI_SLOTS = [
 export default {
   id: 'aioffice.board',
   apiVersion: 1,
-  version: '0.5.0',
+  version: '0.5.2',
   displayName: 'AI Office task board',
   description: 'The task board: every open task as a list or a Kanban board, with one-click filters by label and owner, and a box to talk to the secretary.',
   author: 'AI Office',

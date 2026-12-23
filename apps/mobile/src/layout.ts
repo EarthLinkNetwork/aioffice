@@ -5,7 +5,7 @@
 // 見出しが無ければ分けず、全文を前提に残す（隠さない。3 行を超える分は「続きを見る」で開く）。
 // 守る件（外への送信・お金・取り消せない）で送る物の箱が作れない時は、見出しがあっても分けず、全文を前提に畳まずに出す（「詳しく」に何も隠さない）。
 // 画面の部品（React Native）を読まない純粋な関数だけにする（node の試験から読む）。
-import { BRIEF_PARTS, briefOf, dedupeSections, isGuarded, shownSummary, type Card, type CardSection } from './card.ts';
+import { BRIEF_PARTS, briefOf, dedupeSections, shownSummary, type Card, type CardSection } from './card.ts';
 
 export type DetailItem = { label: string; text: string };
 export type Outgoing = { to: string; subject: string; body: string; cut: boolean };
@@ -116,7 +116,8 @@ export function detailLayout(c: Card): DetailLayout {
   // 守る件（外への送信・お金・取り消せない）で送る物の箱が作れなかった時は、要約を節に分けず、全文を前提に畳まずに出す。
   // 書き手が別の見出しの語（「返信本文:」「送り先:」など・言い換えは無限にある）を使うと、送る本文が「件名:」などの値に混ざって
   // 「詳しく」の箱だけに入るため、語を足して追わず、何も「詳しく」に隠さない側で塞ぐ（範囲の文書の保証・レビュー P2 12-04 3 回目）
-  const guardedNoBox = isGuarded(c) && !outgoing;
+  // 正式承認には確認画面を付ける。通常の社内説明は見出しで整理する。
+  const guardedNoBox = c.risk !== 'internal' && !outgoing;
   const parts = guardedNoBox ? null : split;
   const details: DetailItem[] = [];
   if (outSec && parts?.body && !same(parts.body, outSec.text)) details.push({ label: '要約の中の本文', text: parts.body });

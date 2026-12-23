@@ -9,7 +9,9 @@ import { BOARD_UNAVAILABLE } from '../board/logic.ts';
 import { RESOLVED_LIMIT } from '../inbox/history.ts';
 import { CONFLICT, DAMAGED, RULES_UNAVAILABLE } from '../rules/logic.ts';
 
-export type TokenStore = { get(): Promise<string | null>; set(token: string): Promise<void>; clear(): Promise<void> };
+import { pairDevice, type PendingPair } from './device-pair.ts';
+
+export type TokenStore = { setIfEmpty?(value: string, signal: AbortSignal): Promise<boolean>; get(): Promise<string | null>; set(token: string): Promise<void>; clear(): Promise<void>; clearIfCurrent?(expected: string, signal?: AbortSignal): Promise<boolean> };
 // ブラウザでサインインを開き、戻りの URL（aioffice://auth?code=…）を返す。閉じた・やめた時は null
 export type OpenAuth = (startUrl: string, redirect: string) => Promise<string | null>;
 export type HttpClientOptions = {
@@ -30,6 +32,7 @@ export const AUTH_REDIRECT = 'aioffice://auth';
 export type DeviceEnv = 'sandbox' | 'production';
 
 export interface HttpClient extends NotifyClient {
+  pairDevice(code: string, signal: AbortSignal): Promise<PendingPair>;
   registerDevice(token: string, env: DeviceEnv, bundleId: string): Promise<boolean>;
   unregisterDevice(token: string): Promise<void>;
   hasToken(): Promise<boolean>;
@@ -114,7 +117,9 @@ export function toResolved(raw: unknown): ResolvedCard | null {
     decidedByName: typeof o.decidedByName === 'string' ? o.decidedByName : '',
     agentName: typeof o.agentName === 'string' ? o.agentName : '',
   };
-  const ref = optStr(o.ref); if (ref) x.ref = ref;
+  const ref = optStr(o.ref);
+  if (ref && /^answer:[a-f0-9]{32}$/.test(ref)) x.requestVersion=ref.slice(7);
+  else if (ref) x.ref = ref;
   return x;
 }
 // 404 でも、この code の時は口はある（結びつけ・課題が無いだけ）
@@ -198,15 +203,18 @@ export function createHttpClient(opts: HttpClientOptions): HttpClient {
   let lastDevice: string | null = null; // 最後に登録した端末 token（解除に使う。getDevicePushTokenAsync を呼び直さない）
   const pendingRegs = new Set<Promise<unknown>>(); // 応答待ちの登録（サインアウトは待ってから解除する）
   let signingOut = false; // サインアウト中・後は登録しない（遅れて届いた token の event が DELETE の後に登録しないため）
+  // 401 の対象を例外の本文や公開プロパティに入れない。
+  const rejectedSession = new WeakMap<Unauthorized, string>();
   const api = `${base}/api/v1/app`;
 
   type Res = { status: number; body: any };
   // onSend: 通信を始める直前に呼ぶ（送る口が「送る前の失敗」か「送った後の失敗」かを見分ける）
-  const call = async (method: string, path: string, body?: unknown, auth = true, signal?: AbortSignal, onSend?: () => void, onDenied?: () => void): Promise<Res> => {
+  const call = async (method: string, path: string, body?: unknown, auth = true, signal?: AbortSignal, onSend?: () => void, onDenied?: () => void, expectedSession?: string): Promise<Res> => {
     const headers: Record<string, string> = { accept: 'application/json' };
     if (body !== undefined) headers['content-type'] = 'application/json';
+    const t = auth ? await opts.store.get() : null;
     if (auth) {
-      const t = await opts.store.get();
+      if (expectedSession !== undefined && expectedSession !== t) throw new Error('接続が変わりました');
       if (!t) { onDenied?.(); throw new Unauthorized(); }
       headers.authorization = `Bearer ${t}`;
     }
@@ -214,7 +222,11 @@ export function createHttpClient(opts: HttpClientOptions): HttpClient {
     const r = await doFetch(`${api}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), ...(signal ? { signal } : {}) });
     // 応答本文や端末登録の解除を待つ前に、保護された表示を消す。
     if (auth && (r.status === 401 || r.status === 403)) onDenied?.();
-    if (auth && r.status === 401) throw new Unauthorized();
+    if (t && r.status === 401) {
+      const error = new Unauthorized();
+      rejectedSession.set(error, t);
+      throw error;
+    }
     const json = await r.json().catch(() => ({}));
     return { status: r.status, body: json };
   };
@@ -228,14 +240,25 @@ export function createHttpClient(opts: HttpClientOptions): HttpClient {
     try { return await Promise.race([p.catch(() => undefined), deadline]); }
     finally { clearTimeout(timer); }
   };
-  const dropDevice = async () => {
+  const dropDevice = async (session?: string) => {
     if (!lastDevice) return;
     const t = lastDevice; lastDevice = null;
-    await within(call('DELETE', '/devices', { token: t }));
+    await within(call('DELETE', '/devices', { token: t }, true, undefined, undefined, undefined, session));
   };
   const guarded = async <T>(f: () => Promise<T>): Promise<T> => {
     try { return await f(); } catch (e) {
-      if (e instanceof Unauthorized) { await dropDevice(); await opts.store.clear(); listeners.forEach(cb => cb()); }
+      if (e instanceof Unauthorized) {
+        const saved = rejectedSession.get(e);
+        if (saved && await opts.store.get() !== saved) throw e;
+        if (!saved && await opts.store.get()) throw e;
+        if (saved) await dropDevice(saved);
+        if (saved && opts.store.clearIfCurrent) {
+          if (!await opts.store.clearIfCurrent(saved)) throw e;
+        } else if (saved && await opts.store.get() === saved) {
+          await opts.store.clear();
+        }
+        listeners.forEach(cb => cb());
+      }
       throw e;
     }
   };
@@ -246,10 +269,12 @@ export function createHttpClient(opts: HttpClientOptions): HttpClient {
   let inflight: Promise<Card[]> | null = null;
   const fetchAll = (): Promise<Card[]> => {
     // 200 でない時は空の一覧にせず失敗にする（空にすると件・会社が 0 に見える。呼び元は前の一覧を残す）
-    inflight ??= call('GET', '/cards')
+    if(inflight)return inflight;
+    const request:Promise<Card[]>=call('GET', '/cards')
       .then(r => { if (r.status !== 200 || !Array.isArray(r.body?.cards)) throw new ListFailed(r.status); return r.body.cards as Card[]; })
-      .finally(() => { inflight = null; });
-    return inflight;
+      .finally(() => { if(inflight===request)inflight=null; });
+    inflight=request;
+    return request;
   };
   const fetchCards = async (bindingId?: string): Promise<Card[]> => {
     const all = await fetchAll();
@@ -337,18 +362,54 @@ export function createHttpClient(opts: HttpClientOptions): HttpClient {
   const ruleGuard = (item: RuleItem) => (item.type === 'rule' ? { expectedHash: item.hash } : { baseRevisionId: item.revisionId });
 
   const self: HttpClient = {
-    async authProvider() {
-      try { const r = await call('GET', '/auth/provider', undefined, false); return String(r.body?.name ?? ''); } catch { return ''; }
-    },
-    async me() {
-      if (!(await opts.store.get())) return null;
+    async authProvider(signal) {
       try {
-        const r = await call('GET', '/me');
-        return r.status === 200 ? { email: String(r.body.email), provider: String(r.body.provider), ...(typeof r.body.sub === 'string' && r.body.sub ? { sub: r.body.sub } : {}) } : null;
+        const r = await call('GET', '/auth/provider', undefined, false, signal);
+        return r.status === 200 && typeof r.body?.name === 'string' ? r.body.name.trim() : '';
+      } catch { return ''; }
+    },
+    async me(startup) {
+      const saved = await opts.store.get();
+      if (!saved || startup?.signal.aborted) return null;
+      const checkSession = async () => {
+        if (await opts.store.get() !== saved || startup?.signal.aborted) throw new Error('接続が変わりました');
+      };
+      try {
+        const r = await call('GET', '/me', undefined, true, startup?.signal, undefined, undefined, saved);
+        await checkSession();
+        if (r.status !== 200 || typeof r.body?.email !== 'string' || !r.body.email.trim()) {
+          throw new Error('本人確認に失敗しました');
+        }
+        return { email: r.body.email, provider: String(r.body.provider ?? ''), ...(typeof r.body.sub === 'string' && r.body.sub ? { sub: r.body.sub } : {}) };
       } catch (e) {
-        if (e instanceof Unauthorized) { await dropDevice(); await opts.store.clear(); return null; }
-        return null; // 通信できない時は token を残す（次に開いた時にまた試す）
+        if (startup?.signal.aborted) return null;
+        if (e instanceof Unauthorized) {
+          await checkSession();
+          await dropDevice(saved);
+          await checkSession();
+          if (opts.store.clearIfCurrent) {
+            if (!await opts.store.clearIfCurrent(saved, startup?.signal)) throw new Error('接続が変わりました');
+          } else {
+            await opts.store.clear();
+          }
+          return null;
+        }
+        if (startup) throw e;
+        return null; // 通信できない時は保存情報を残す
       }
+    },
+    pairDevice(code,signal) {
+      return pairDevice({
+        post: (body,abort) => call('POST','/auth/device',body,false,abort),
+        pkce: opts.pkce ?? (() => makePkce(webPkceParts)),
+        occupied: () => opts.store.get(),
+        save: async (token,abort) => {
+          if (!await opts.store.setIfEmpty?.(token,abort)) return false;
+          signingOut = false;
+          return true;
+        },
+        timeout: READ_TIMEOUT_MS,
+      },code,signal);
     },
     async signIn() {
       const { verifier, challenge } = await (opts.pkce ?? (() => makePkce(webPkceParts)))(); // 1 回ごとに作り、token を受けたら捨てる
@@ -359,7 +420,11 @@ export function createHttpClient(opts: HttpClientOptions): HttpClient {
       if (!code) return null;
       const r = await call('POST', '/auth/token', { code, code_verifier: verifier }, false);
       if (r.status !== 200 || typeof r.body?.token !== 'string') return null;
-      await opts.store.set(r.body.token);
+      if (opts.store.setIfEmpty) {
+        if (!await opts.store.setIfEmpty(r.body.token, new AbortController().signal)) return null;
+      } else {
+        await opts.store.set(r.body.token);
+      }
       signingOut = false;
       return { email: String(r.body.me.email), provider: String(r.body.me.provider) };
     },
@@ -447,16 +512,22 @@ export function createHttpClient(opts: HttpClientOptions): HttpClient {
       const bindingId = card.bindingId;
       if (!bindingId) return fail('この判断の結びつけが分かりません');
       // 押した操作は、通信の失敗・応答の無さも必ず画面に出す文にする（例外にすると画面は何も出さず固まる）
+      let started=false;
       const ac = new AbortController();
       const timer = setTimeout(() => ac.abort(), opts.actTimeoutMs ?? 20_000);
       try {
         return await guarded(async () => {
-          const r = await call('POST', `/bindings/${bid(bindingId)}/cards/${bid(card.id)}/actions`, { actionId, ...(values ? { values } : {}) }, true, ac.signal);
+          const payload=card.requestVersion ? {...values,inputs:{...values?.inputs,'aio:requestVersion':card.requestVersion}} : values;
+          const r = await call('POST', `/bindings/${bid(bindingId)}/cards/${bid(card.id)}/actions`, { actionId, ...(payload ? { values:payload } : {}) }, true, ac.signal,()=>{started=true;});
+          inflight=null;
+          if(r.status>=500 || r.body?.code==='action-already-pending')return {...fail(msg(r,'回答の受付を確認しています')),uncertain:true};
           return r.status === 200 ? { ok: true } : fail(msg(r, `送れませんでした（${r.status}）`));
         });
       } catch (e) {
         if (e instanceof Unauthorized) return fail('サインインし直してください');
-        return fail(ac.signal.aborted ? '応答がありません。電波を確かめて、もう一度押してください' : '通信できませんでした。電波を確かめて、もう一度押してください');
+        if(!started)return fail('端末の接続を確認できず、送信できませんでした。もう一度お試しください');
+        inflight=null;
+        return {...fail(ac.signal.aborted ? '応答がありません。受付を確認しています' : '通信できませんでした。受付を確認しています'),uncertain:true};
       } finally { clearTimeout(timer); }
     },
     async markSeen(card): Promise<ActResult> {
@@ -464,6 +535,7 @@ export function createHttpClient(opts: HttpClientOptions): HttpClient {
       if (!bindingId) return fail('この判断の結びつけが分かりません');
       return guarded(async () => {
         const r = await call('POST', `/bindings/${bid(bindingId)}/cards/${bid(card.id)}/seen`, {});
+        if(r.status===200)inflight=null;
         return r.status === 200 ? { ok: true } : fail(msg(r, '見たにできませんでした'));
       });
     },
@@ -480,9 +552,17 @@ export function createHttpClient(opts: HttpClientOptions): HttpClient {
     async createThread(bindingId, input): Promise<CreateThreadResult> {
       const bad = checkText(input.text);
       if (bad) return {...fail(bad),notSent:true};
-      const body = { agentId: input.agentId, text: input.text, ...(input.cardId ? { cardId: input.cardId } : {}) };
-      return pressChat(`${chatBase(bindingId)}/threads`, body,
-        r => (r.status === 201 && r.body?.thread?.id ? { ok: true as const, thread: r.body.thread as Thread } : null), '話を始められませんでした',
+      const body = { agentId: input.agentId, text: input.text, ...(input.key ? {key:input.key} : {}), ...(input.cardId ? { cardId: input.cardId } : {}) };
+      let existing:Thread|undefined;
+      const result=await pressChat(`${chatBase(bindingId)}/threads`, body,
+        r => {
+          if (r.status === 201 && r.body?.thread?.id) return {ok:true as const,thread:r.body.thread as Thread};
+          if (input.key && r.status===200 && r.body?.created===false &&
+              typeof r.body.thread?.id==='string' && r.body.thread.id && r.body.thread.agentId===input.agentId) {
+            existing=r.body.thread as Thread;
+          }
+          return null;
+        }, '話を始められませんでした',
         async since => {
           // 送った後に動いた話（新しい順）の最初の発言が今回の文なら、その話が作られている
           const ts = (await self.listThreads(bindingId, input.agentId)).filter(t => isFresh(t.lastMessageAt, since)).slice(0, 5);
@@ -493,12 +573,21 @@ export function createHttpClient(opts: HttpClientOptions): HttpClient {
           }
           return null;
         });
+      if(existing)return {ok:false,existing,message:'別の端末で相談が始まりました。履歴を確認し、未送信の内容を送ってください。'};
+      return result;
     },
-    async listMessages(bindingId, threadId, after): Promise<MessagePage> {
-      const q = after ? `?after=${encodeURIComponent(after)}` : '';
+    async putChatFile(bindingId,file,scope){
+      const r=await guarded(()=>call('POST',chatBase(bindingId)+'/chat-files',{...scope,...file},true));
+      if (r.status!==201 || typeof r.body?.id!=='string' || !/^[a-zA-Z0-9_-]+$/.test(r.body.id))
+        throw new Error('添付を保存できませんでした');
+      return r.body.id;
+    },
+    async listMessages(bindingId, threadId, after,page): Promise<MessagePage> {
+      const q=after?'?after='+encodeURIComponent(after):page?'?limit='+page.limit+(page.before?'&before='+encodeURIComponent(page.before):''):'';
       const r = await read(`${chatBase(bindingId)}/threads/${bid(threadId)}/messages${q}`);
       if (r.status !== 200 || !Array.isArray(r.body?.messages)) throw new ListFailed(r.status);
-      return { messages: r.body.messages as ChatMessage[], status: r.body.status };
+      return {messages:r.body.messages as ChatMessage[],status:r.body.status,
+        ...(typeof r.body.before==='string'?{before:r.body.before}:{})};
     },
     async sendMessage(bindingId, threadId, text): Promise<SendResult> {
       const bad = checkText(text);

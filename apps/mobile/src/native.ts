@@ -6,27 +6,28 @@ import * as Notifications from 'expo-notifications';
 import * as Application from 'expo-application';
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
-import { createHttpClient, type HttpClient, type TokenStore } from './notify/http';
+import { resolveConnection, oncePerLaunch } from './notify/connection';
+import { createHttpClient, type HttpClient } from './notify/http';
 import { makePkce } from './notify/pkce';
-import { foregroundBehavior, openThreads, pushEnv, tapTargetOf, type PushDeps, type PushTarget } from './notify/push-logic';
+import { ownsPush, foregroundBehavior, openThreads, pushEnv, tapTargetOf, type PushDeps, type PushTarget } from './notify/push-logic';
 
-const KEY = 'aioffice.appToken';
-const store: TokenStore = {
-  get: () => SecureStore.getItemAsync(KEY),
-  set: t => SecureStore.setItemAsync(KEY, t),
-  clear: () => SecureStore.deleteItemAsync(KEY),
-};
+export const receivesPush=ownsPush(Platform.OS, Application.applicationId, Constants.expoConfig?.extra?.beta===true);
 
-// 通知 API の URL（app.json の extra.notifyBaseUrl）。空なら null → fake を使う
-export const notifyBaseUrl = (): string | null => {
-  const u = (Constants.expoConfig?.extra as { notifyBaseUrl?: string } | undefined)?.notifyBaseUrl;
-  return u && u.trim() ? u.trim() : null;
-};
+export async function openConnection() {
+  const extra = Constants.expoConfig?.extra;
+  if (!extra?.notifyBaseUrl) throw Error('通知の接続先がありません');
+  const connection = await resolveConnection({
+    notifyBaseUrl: extra.notifyBaseUrl,
+    testFlightInternalOnly: Platform.OS === 'ios' && extra.testFlightInternalOnly === true,
+    previousNotifyBaseUrl: extra.previousNotifyBaseUrl,
+  }, SecureStore);
+  return { previous: connection.previous, client: createRealClient(connection) };
+}
 
-export const createRealClient = (baseUrl: string): HttpClient => createHttpClient({
+const createRealClient = ({ baseUrl, store }: Awaited<ReturnType<typeof resolveConnection>>): HttpClient => createHttpClient({
   baseUrl, store,
   devicePlatform: Platform.OS === 'android' ? 'android' : 'ios',
-  deviceToken: async () => String((await Notifications.getDevicePushTokenAsync()).data),
+  deviceToken: !receivesPush ? undefined : async () => String((await Notifications.getDevicePushTokenAsync()).data),
   pkce: () => makePkce({
     randomBytes: n => Crypto.getRandomBytesAsync(n),
     sha256: async d => new Uint8Array(await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256, d as BufferSource)),
@@ -67,6 +68,7 @@ export const onPushTokenChange = (cb: (token: string) => void) => {
 };
 
 // 通知を押した時。閉じていたアプリを押して開いた時は、起動の最初に 1 回だけ返す
+const initialNotification = oncePerLaunch(() => Notifications.getLastNotificationResponseAsync());
 export function onNotificationOpen(cb: (t: PushTarget) => void): () => void {
   const handled = new Set<string>();
   const handle = (r: Notifications.NotificationResponse | null) => {
@@ -75,7 +77,7 @@ export function onNotificationOpen(cb: (t: PushTarget) => void): () => void {
     const t = tapTargetOf(r.notification.request.content, r.notification.request.trigger);
     if (t) cb(t);
   };
-  Notifications.getLastNotificationResponseAsync().then(handle);
+  initialNotification().then(handle).catch(() => undefined);
   const s = Notifications.addNotificationResponseReceivedListener(handle);
   return () => s.remove();
 }
@@ -102,4 +104,4 @@ export function onNotificationReceived(cb: (t: PushTarget) => void): () => void 
 }
 
 // ホーム画面のバッジを件数に合わせる（0 で消す）。失敗しても画面は止めない
-export const setBadge = (n: number): Promise<unknown> => Notifications.setBadgeCountAsync(n).catch(() => undefined);
+export const setBadge = (n: number): Promise<unknown> => !receivesPush ? Promise.resolve() : Notifications.setBadgeCountAsync(n).catch(() => undefined);

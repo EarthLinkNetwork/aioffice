@@ -8,6 +8,7 @@ import { frameBody } from './settings.mjs';
 import { quickText } from './detail-lib.mjs';
 import { activityOf, deptRows, dueRows, shortDay, talkList, todayRows } from './view-lib.mjs';
 import { Btn, Muted, Pill, t, useLoad, waiting } from './parts.mjs';
+import { Trend } from './trend.mjs';
 
 const SHOWN = 4, DEPTS = 7;
 const more = (n, shown, unit = '件') => (n > shown ? h('div', { className: 'ac-when' }, `ほか ${n - shown} ${unit}`) : null);
@@ -104,10 +105,11 @@ function Custom({ frame, x }) {
   const b = q.data;
   return h('div', null,
     b.big ? h('div', { className: 'ac-big' }, b.big) : null, b.pill ? h(Pill, { pill: b.pill }) : null,
+    b.charts.map((c, i) => h(Trend, { key: i, chart: c })),
     b.rows.map((r, i) => h('div', { key: i, className: 'ac-row' }, h('span', { className: 'ac-t', title: r.text }, r.text), h(Pill, { pill: r.pill }))),
     b.note ? h(Muted, null, b.note) : null, b.at ? h('div', { className: 'ac-when' }, `${b.at} の値`) : null,
     b.href ? h('div', { style: { marginTop: 6 } }, h('a', { className: 'ac-btn', href: b.href, target: '_blank', rel: 'noopener' }, '開く ↗')) : null,
-    !b.big && !b.rows.length && !b.note ? h(Muted, null, 'まだ値が届いていません。') : null);
+    !b.big && !b.charts.length && !b.rows.length && !b.note ? h(Muted, null, 'まだ値が届いていません。') : null);
 }
 
 const BODY = { decide: Decide, activity: Activity, office: OfficeMini, secretary: Talks, attention: Attention, mytasks: MyTasks, deptwork: DeptWork };

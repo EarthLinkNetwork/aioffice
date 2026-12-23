@@ -211,6 +211,21 @@ export function judgeCard(view) {
   const checks = new Set(list);
   const fails = []; const skipped = EVERY.filter(k => !checks.has(k)).map(k => CODES[k]);
   const title = str(v.title), ask = str(v.ask);
+  // 正式な送信承認や連問の編集・外部送信の本文には適用しない。
+  if (v.form === 'question' && !v.external) {
+    const labels = (Array.isArray(v.options) ? v.options : []).map(o => str(o?.label));
+    const context = str(v.authoredPremise ?? v.premise);
+    const settled = /回答済み|選択済み|方針は決定済み/.test(context);
+    // 明示された同じ方針の再確認だけを機械で戻す。事情が変わった文案の要否は AI が読む。
+    const repeated = /同じ方針|変更(?:点)?なし|改めて正式な送信承認|送信の正式承認はこの後/.test(context);
+    const draftVote = settled && repeated && /下書き|返信文案|返信案/.test(title + ask)
+      && labels.some(t => /採用/.test(t)) && labels.some(t => /修正|直して/.test(t));
+    const delegated = /どちら|選び/.test(ask) && labels.some(t => /継続準備|継続の準備/.test(t))
+      && labels.some(t => /影響調査|影響を調べ/.test(t));
+    if (draftVote || delegated) fails.push({ code:CODES.a, detail: draftVote
+      ? '判断の前提に既回答があります。下書きの採否を重ねず、新たな判断が必要な理由を確認してください。'
+      : '判断の前提となる影響を先に調査し、結果を添えて必要な判断だけを聞いてください。' });
+  }
   // (a) 前提・元の中身: 題と問いの文を除いた本文が PREMISE_MIN 字に満たない。外への発信の承認は、送る本文が無い時
   if (checks.has('a')) {
     if (v.premiseRead === false) skipped.push(CODES.a);
@@ -407,8 +422,11 @@ function openedFails(v, checks) {
       if (late.length) fails.push({ code: CODES.q, detail: `「${labelCore(late[0].o.label)}」で聞き直すのが ${jstShown(late[0].at)} で、カードの期限・予定（${jstShown(first)}）より後です` });
     }
   }
-  // (t) 集荷の時刻が来ていない（か、書かれていない）のに、「集荷で渡した」を選ばせる
-  if (checks.has('t') && choices.some(o => HANDED_LABEL.test(nfkc(o.label)))) {
+  // (t) 集荷前の催促を止める。本人が開く記録だけは、日時不明・早めの引き渡しにも対応する。
+  const recordLabels = ['集荷で渡した', '自分で持ち込んだ', '集荷待ち', '予定変更'];
+  const recordOnly = asks.every(a => /^発送の記録\(任意\)(?:\n集荷予定: \d{4}-\d\d-\d\d \d\d:\d\d[~〜]\d\d:\d\d)?$/.test(nfkc(a).trim()))
+    && choices.length === recordLabels.length && recordLabels.every(l => choices.some(o => labelCore(o.label) === l));
+  if (checks.has('t') && !recordOnly && choices.some(o => HANDED_LABEL.test(nfkc(o.label)))) {
     const base = msOf(v.createdAt);
     const at = pickupAt(`${title}\n${asks.join('\n')}\n${str(v.premise)}`);
     if (at == null) fails.push({ code: CODES.t, detail: '「集荷で渡した」の選択肢がありますが、集荷の日時（「集荷予定: YYYY-MM-DD HH:MM」の行）がありません' });
@@ -477,5 +495,5 @@ export const FAIL_FIX = Object.freeze({
   'later-after-deadline': '「あとで」で聞き直す時刻を、期限・配達予定の前の具体の時刻（予定の日の 18:00 など）にし、選択肢の説明に書く。期限の無い時は翌朝 9:00 にする。',
   'truncated-ask': '題と問いの文を「…」で切らずに全文で書く（元の課題の題・相手の文を切らない）。何をしてほしいのかを 1 文で書き、元の依頼の要点を 1〜3 行足す。',
   'notice-needs-action': '持ち主の操作が要るなら、同じ課題に判断カード（何を・どこで・送る文の全文・この文で送る／直す／送らない など押せる選択肢）を出す。出すと、このお知らせは受信箱から外れる。要らないなら「直った」の報告を書く。',
-  'before-pickup': '集荷の日時が分からない時は、先にカレンダーと通知のメールを読み、無ければ「集荷はいつですか」を具体の日時の選択肢で聞く。分かったら課題とカードに「集荷予定: YYYY-MM-DD HH:MM〜HH:MM」と書き、カレンダーに予定を入れ、その時刻を過ぎるまで「渡したか・発送通知したか」を聞かない。',
+  'before-pickup': '集荷の日時が分からない時は、先に取引の状態・カレンダー・通知のメールを読む。発送前で日時が分からない時だけ候補と未定を一度聞く。分かったら課題とカードに「集荷予定: YYYY-MM-DD HH:MM〜HH:MM」と書き、カレンダーに予定を入れ、その時刻を過ぎるまで「渡したか・発送通知したか」を聞かない。',
 });

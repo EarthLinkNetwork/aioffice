@@ -1,7 +1,15 @@
 // 話（チャット）・会社・号の決め事（RN に依らない部分）。画面の文言は mock docs/mocks/app-chat-mock.html のもの。
 // 仕様: docs/review/2026-11-14-app-chat-spec.md
+import {visibleTaskText,visibleAttachments} from './taskScope.ts';
 import { isCommonAction, type Card } from '../card.ts';
 import type { AgentDirectory, ChatAgent, ChatMessage, NotifyClient, Overview, ThreadStatus, Thread } from '../notify/client';
+
+// 質問形の依頼は、送る本人が選んだ場合だけ明示の印を付ける。
+export function askTaskIntent(text:string) {
+  const body=text.trim();
+  return !body.startsWith('【タスク依頼】') &&
+    /(?:頼める|頼めますか|お願いできる|お願いできますか|てもらえる|てもらえますか|ていただけますか|てくれますか|てくれる)[？?。！!]*$/.test(body);
+}
 
 export const THINKING = '考えています…';
 export const MAX_TEXT = 4000; // 発言は 4000 字まで（仕様 11）
@@ -29,7 +37,7 @@ export function dayLabel(iso: string, now = Date.now()): string {
 
 export const handedNote = (name: string) => `${name}に回した`;
 export const rulesNote = (name: string) => `${name}の決まりとスキルに従って答えています`;
-export const talkPlaceholder = (name: string, secretary: boolean) => `${name}に話す${secretary ? '（マイクで話して書ける）' : ''}`;
+export const talkPlaceholder = (name: string, secretary: boolean) => `${name}に話す`;
 
 // 話の一覧の 2 行目（mock ②: 「今日 10:02・事務担当に回した・済み」）
 export const threadMeta = (t: Thread, now = Date.now()): string =>
@@ -69,13 +77,15 @@ export const DEFAULT_ASK = 'まだ決められません。決めるのを手伝�
 export function cardChatText(card: Card, said = ''): string {
   const opts = (card.options.length ? card.options : card.actions).filter(o => !isCommonAction(o.id)).map(o => `・${o.label}`).join('\n');
   const head = `${CARD_PREFIX}${card.title}`;
-  const ask = said.trim() || DEFAULT_ASK;
+  const bodyText = said.trim() || DEFAULT_ASK;
+  const ask = bodyText.includes('\n\n') || said.trim()===DEFAULT_ASK
+    ? '相談本文（'+bodyText.length+'）\n'+bodyText : bodyText;
   const tail = [opts ? `選択肢:\n${opts}` : '', card.recommendation ? `AI の推奨: ${card.recommendation}` : '', ask].filter(Boolean).join('\n\n');
   const body = card.risk === 'internal' ? (card.sections.find(x => x.text?.trim())?.text.trim() ?? '') : '';
   const summary = [card.summaryDerived ? (card.from ?? '') : card.summary, body ? `詳細:\n${body}` : ''].filter(Boolean).join('\n\n');
   const room = MAX_TEXT - head.length - tail.length - 4;
-  const mid = summary.length > room ? `${summary.slice(0, Math.max(0, room - 1))}…` : summary;
-  return [head, mid, tail].filter(Boolean).join('\n\n').slice(0, MAX_TEXT);
+  const mid = room <= 1 ? '' : summary.length > room ? `${summary.slice(0, Math.max(0, room - 1))}…` : summary;
+  return [head, mid, tail].filter(Boolean).join('\n\n');
 }
 
 // 話の id から元の判断カードを探す（card に付いた話・この端末で始めた話）。見つからなければ null（もう受信箱に無い）
@@ -110,7 +120,9 @@ export async function startCardChat(client: Pick<NotifyClient, 'chatAgents' | 'c
   try { d = await client.chatAgents(bindingId); } catch { return { ok: false, message: '担当の一覧を読めませんでした。もう一度押してください' }; }
   const agent = cardAgent(card, d);
   if (!agent.id) return { ok: false, message: 'この会社には話せる担当がいません' };
-  const r = await client.createThread(bindingId, { agentId: agent.id, text: cardChatText(card, said), cardId: card.id });
+  const text=cardChatText(card,said);
+  if(text.length>MAX_TEXT)return {ok:false,message:'カードと合わせて文字数の上限を超えました。相談文を短くしてください'};
+  const r = await client.createThread(bindingId, { agentId: agent.id, text, cardId: card.id });
   return r.ok ? { ok: true, threadId: r.thread.id, thread: r.thread, agent } : { ok: false, message: r.message };
 }
 
@@ -129,4 +141,22 @@ export const editionLabel = (edition: string) => (/号$/.test(edition.trim()) ? 
 export function todayMeta(today: string[]): string {
   const due = today.filter(x => x.includes('期限きょう')).length;
   return `${today.length} 件${due ? `・期限きょう ${due}` : ''}`;
+}
+
+// 新しい相談は本文の長さを記録し、選択肢や本文の中に空行があっても境界を失わない。
+function cardBody(text:string){
+  for(const m of text.matchAll(/\n\n相談本文（(\d+)）\n/g)){
+    const body=text.slice(m.index+m[0].length);
+    if(body.length===Number(m[1]))return body;
+  }
+  const legacy=text.split('\n\n').at(-1)?.trim();
+  return legacy===DEFAULT_ASK?'':legacy;
+}
+export function displayMessages(rows:ChatMessage[]):ChatMessage[]{
+  return rows.flatMap((m,index)=>{
+    if(m.role!=='me')return [{...m,text:visibleAttachments(m.text)}];
+    const body=index===0&&isCardStart(m.text)?cardBody(m.text):visibleTaskText(m.text);
+    if(!body)return [];
+    return [{...m,text:visibleAttachments(body)}];
+  });
 }

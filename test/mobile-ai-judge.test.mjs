@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { createRelay, cardKeyOf } from '../plugins/mobile/src/relay.mjs';
+import { createRelay, cardKeyOf, ownerJustReplied, OWNER_REPLY_MS } from '../plugins/mobile/src/relay.mjs';
 import { RETURN_HEAD } from '../plugins/mobile/src/judge-stage.mjs';
 import { JUDGE_REV, BODY_MAX, sigOf, JUDGE_ORIGIN, AI, AI_ADD_LABEL, AI_MARK_STATUS, AI_EVENT, DICT, batchBody, parseVerdicts, normalizeVerdict, openAi, isPermission, FACT_NOTE, shapeOf, CARRIED_NOTE, paceOf } from '../plugins/mobile/src/ai-judge.mjs';
 import { viewOf as viewOfCard } from '../plugins/mobile/src/judge-view.mjs';
@@ -167,18 +167,20 @@ test('return: 出さずに、機械の差し戻しと同じ道（同じ見出し
   assert.equal(answered.length, 0);
 });
 
-test('AI の return が 24 時間直らない物は、AI の理由の要点の印つきで元の問いのまま受信箱に出す・一覧は作らない（0.18.0）', async () => {
+test('AI の return が 24 時間直らない物は、本人に原文を出さず内部に保留する', async () => {
   one();
   await sync(); await sync(5 * MIN);
   reply([{ card: '1', verdict: 'return', reason: 'A 社と B 社の値段が書かれていないので、納期だけでは決められません。' }]);
   await sync(MIN);
   for (let i = 0; i < 26; i++) await sync(60 * MIN);
-  const c = cards.get(qKey('q1'));
-  assert.ok(c, '24 時間たったら受信箱に出る');
-  assert.match(c.status.text, /^未解決（足りない所: /);
-  assert.match(c.sections.map(x => x.text || '').join('\n'), /値段が書かれていない/, 'AI の理由の要点が印に載る');
+  assert.equal(cards.has(qKey('q1')),false);
   const st = await relay.judgeStatus(CO);
   assert.equal(st.stuck, 1);
+  const get=ctx.state.get;
+  ctx.state.get=async x=>{if(x.stateKey==='aiJudge')throw Error('offline');return get(x);};
+  await sync(MIN);
+  assert.equal(cards.has(qKey('q1')),false);
+  assert.equal((await stateOf('judge')).cards[qKey('q1')].why,'limit');
   assert.equal([...cards.keys()].some(k => k.includes(':stuck-digest.')), false, '一覧は作らない');
 });
 
@@ -589,8 +591,8 @@ test('問いに答える道がコードに無い: ai-judge.mjs は本体の口�
   assert.deepEqual(calls, ['ctx.issues.create', 'ctx.issues.createComment', 'ctx.issues.get', 'ctx.issues.listComments', 'ctx.issues.requestWakeup', 'ctx.issues.update', 'emitEvent']);
 });
 
-test('AI の判定の文（DICT）と JUDGE_REV: 12-10 に 5 問目（対象に届くか）を足して JUDGE_REV 5（項目 l は機械の判定だけ）', () => {
-  assert.equal(JUDGE_REV, 5);
+test('AI の判定の文（DICT）と JUDGE_REV: 12-10 に 5 問目（対象に届くか）を足して JUDGE_REV 6（項目 l は機械の判定だけ）', () => {
+  assert.equal(JUDGE_REV, 6);
   assert.equal(createHash('sha256').update(JSON.stringify(DICT)).digest('hex').slice(0, 16), '3b74de1b817ad94a', 'AI の指示文を変えたら、この試験と範囲の文書を直す');
 });
 
@@ -599,7 +601,7 @@ test('設定: 判定の担当は judgeAgentId（無ければその会社の秘�
   assert.deepEqual(judgeConfigOf({ secretaryId: { [CO]: 's1' } }, CO), { agentId: 's1', enabled: true, lang: 'ja', batchMax: null, perDay: null, waitMs: null, batchWaitMs: 15 * MIN, model: null });
   assert.equal(judgeConfigOf({ secretaryId: { other: 's9' } }, CO), null);
   assert.deepEqual(judgeConfigOf({ secretaryId: { [CO]: 's1' }, judgeAgentId: { [CO]: 'j1' }, judge: { enabled: false, lang: 'en', batchMax: 50, perDay: 0, waitMinutes: 10 } }, CO), { agentId: 'j1', enabled: false, lang: 'en', batchMax: 10, perDay: 0, waitMs: 10 * MIN, batchWaitMs: 15 * MIN, model: null });
-  assert.equal(manifest.version, '0.23.2');
+  assert.equal(manifest.version, '0.27.8');
   assert.ok(manifest.instanceConfigSchema.properties.judgeAgentId && manifest.instanceConfigSchema.properties.judge.properties.perDay);
   assert.deepEqual([AI.batchMax, AI.batchWaitMs, AI.waitMs, AI.batchTtlMs, AI.triesMax, AI.perDay], [10, 5 * MIN, 30 * MIN, 30 * MIN, 2, 48]);
 });
@@ -654,7 +656,7 @@ test('長い判断の本文は判定用に切っても「切ったのは判定�
 });
 
 test('判定の版（JUDGE_REV）が sig に入り、前の版の判定は読み直される。1 束は文字数の上限で区切る', async () => {
-  assert.equal(JUDGE_REV, 5);
+  assert.equal(JUDGE_REV, 6);
   assert.match(sigOf('v1', { premise: 'x' }), /^[0-9a-f]{24}$/);
   const longAsk = 'う'.repeat(BODY_MAX.ask);
   const mk = id => ({ kind: 'interaction', id, issueId: `is-${id}`, briefRead: true, brief: { what: PREMISE, history: '', now: '' }, ask: `${ASK}\n${longAsk}`, card: { v: 1, kind: 'interaction', title: '発注先の件', risk: 'internal', summary: '', sections: [], options: GOOD.map(o => ({ id: o.id, label: o.label })), actions: GOOD.map(o => ({ id: o.id, label: o.label, description: o.description })), question: { id: 'q1' } } });
@@ -909,4 +911,64 @@ test('束: 待ちの上限が 1 分（設定の下限）の会社でも、束の
   assert.equal(batches().length, 0, '1 分の設定は 30 秒では作らない');
   await sync(30_000);
   assert.equal(batches().length, 1, '1 分で作る');
+});
+
+// ---- 持ち主の返事を受けて出し直したカードは、束の待ち（15 分）を待たない（0.23.5） ----
+// 実物: 2026-12-24 に持ち主がカードの不備を指摘し、振込先を載せて出し直したが、15 分の待ちで受信箱に届かなかった。
+const superseded = (id, issueId, extra = {}) => ({ ...question(id, issueId, ASK, GOOD), status: 'expired', resolvedByUserId: 'u1', resolvedAt: new Date(clock - 5 * MIN).toISOString(), result: { version: 1, answers: [], expirationReason: 'superseded_by_comment' }, ...extra });
+
+test('束: 持ち主の返事で終わった問いの後に出し直したカードは、その回に束を作り、判定が通れば次の回に受信箱へ出る', async () => {
+  judgeCfg = { agentId: 's1', lang: 'ja', batchWaitMs: 15 * MIN };
+  one();
+  h.interactions.push(superseded('q0', 'is1'));
+  await sync();
+  assert.equal(batches().length, 1, '待たずに束を作る');
+  reply([{ card: 1, verdict: 'pass' }]);
+  await sync(MIN);
+  assert.ok(cards.has(qKey('q1')), '1 分後の回に届く');
+});
+
+test('束: 担当が取り下げただけ・1 時間より前の返事・担当が終わらせた問いでは早めない', async () => {
+  for (const extra of [
+    { status: 'cancelled', result: { version: 1, answers: [], outcome: 'withdrawn' } },
+    { resolvedAt: new Date(Date.parse('2026-12-04T00:00:00Z') - OWNER_REPLY_MS - MIN).toISOString() },
+    { resolvedByUserId: null, resolvedByAgentId: 'g1' },
+    { result: { version: 1, answers: [], outcome: 'issue_closed' } },
+    { resolvedAt: null },
+  ]) {
+    await setup();
+    judgeCfg = { agentId: 's1', lang: 'ja', batchWaitMs: 15 * MIN };
+    one();
+    h.interactions.push(superseded('q0', 'is1', extra));
+    await sync();
+    assert.equal(batches().length, 0, JSON.stringify(extra));
+  }
+  assert.equal(ownerJustReplied(null, clock), false);
+});
+
+test('束: 出し直しのカードは、先に待っていたカードが多くても束に載る。1 日の上限（perDay）は越えない', async () => {
+  judgeCfg = { agentId: 's1', lang: 'ja', batchWaitMs: 15 * MIN, batchMax: 1 };
+  h.issues.push(issue('is2')); h.interactions.push(question('q2', 'is2', ASK, GOOD));
+  one();
+  h.interactions.push(superseded('q0', 'is1'));
+  await sync();
+  assert.deepEqual((await stateOf('aiJudge')).batch.cards.map(c => c.key), [qKey('q1')]);
+  await setup();
+  judgeCfg = { agentId: 's1', lang: 'ja', batchWaitMs: 15 * MIN, perDay: 0 };
+  one();
+  h.interactions.push(superseded('q0', 'is1'));
+  await sync();
+  assert.equal(batches().length, 0);
+});
+
+test('束: 確認の形（request_confirmation）が持ち主のコメントで終わった時も早める。均した数（paceOf）を使い切った時刻でも待たない', async () => {
+  judgeCfg = { agentId: 's1', lang: 'ja', batchWaitMs: 15 * MIN };
+  one();
+  h.interactions.push(superseded('q0', 'is1', { kind: 'request_confirmation', result: { version: 1, outcome: 'superseded_by_comment', commentId: 'c1' } }));
+  const used = paceOf(clock, AI.perDay);
+  assert.ok(used < AI.perDay, '均した数は使い切り・1 日の上限には余りがある');
+  await ctx.state.set({ scopeKind: 'company', scopeId: CO, namespace: 'mobile', stateKey: 'aiJudge' }, { day: { day: new Date(clock + 9 * 60 * MIN).toISOString().slice(0, 10), batches: used } });
+  await sync();
+  assert.equal(batches().length, 1);
+  assert.equal((await stateOf('aiJudge')).day.batches, used + 1, '均した数を使い切った日として数えている');
 });

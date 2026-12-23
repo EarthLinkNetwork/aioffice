@@ -1,3 +1,4 @@
+import { createLinkedWork } from '../plugins/mobile/src/linked-work.mjs';
 // mobile plugin の「アプリの話（チャット）」（plugins/mobile/src/chat.mjs）。
 // 仕様: docs/review/2026-11-14-app-chat-spec.md の保証 1〜8・12・15・16。
 // 試験用の通知 API（この test の中で立てる node の http server）と、本体の代わりの ctx を相手に確かめる。
@@ -26,6 +27,7 @@ function startNotify() {
     const send = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj ?? {})); };
     if ((req.headers.authorization || '') !== `Bearer ${KEY}`) return send(401, {});
     let m;
+    if (req.method === 'GET' && p === '/api/v1/plugin/chat/messages/m1/files/file1') return send(s.file ? 200 : 404, s.file);
     if (req.method === 'GET' && p === '/api/v1/plugin/chat/pending') return send(200, { messages: s.pending.filter(x => !s.sent.some(y => y.id === x.id)) });
     if (req.method === 'POST' && (m = p.match(/^\/api\/v1\/plugin\/chat\/messages\/([^/]+)\/sent$/))) {
       if (s.failSent > 0) { s.failSent--; return send(500, { code: 'boom' }); }
@@ -110,6 +112,7 @@ async function setup(t, { config = {} } = {}) {
   t.after(() => srv.server.close());
   const clock = { t: T0 };
   const { ctx, h } = fakeHost(clock);
+  ctx.tools = {register(){}};
   h.agents = [
     { id: 'ag1', companyId: CO, name: '経理', role: 'general', title: '経理の担当', capabilities: '請求書と支払い', status: 'idle' },
     { id: 'ag2', companyId: CO, name: '営業', role: 'general', title: null, capabilities: null, status: 'idle' },
@@ -117,7 +120,7 @@ async function setup(t, { config = {} } = {}) {
   ];
   h.setState('bindings', { b1: { userId: 'u1', status: 'active' }, bOld: { userId: 'u2', status: 'revoked' } });
   const notify = createNotifyClient({ baseUrl: srv.url, getKey: async () => KEY });
-  const chat = createChat({ ctx, notifyFor: async () => notify, configFor: async () => config, now: () => clock.t });
+  const chat = createChat({ ctx, work: createLinkedWork({ ctx, now: () => clock.t }), notifyFor: async () => notify, configFor: async () => config, now: () => clock.t });
   return { srv, s: srv.s, clock, ctx, h, chat };
 }
 const msg = (id, extra = {}) => ({ id, bindingId: 'b1', threadId: 't1', agentId: 'ag1', text: `発言 ${id}`, ...extra });
@@ -135,7 +138,7 @@ test('manifest: 仕様の前提の権限を持ち、版は 0.18.0（直らない
   for (const c of ['issues.read', 'issues.create', 'issues.update', 'issues.wakeup', 'issue.comments.read', 'issue.comments.create', 'issue.comments.create_human_attributed', 'issue.subtree.read', 'issues.orchestration.read', 'agents.read', 'events.subscribe']) {
     assert.ok(manifest.capabilities.includes(c), c);
   }
-  assert.equal(manifest.version, '0.23.2');
+  assert.equal(manifest.version, '0.27.8');
   assert.ok(manifest.instanceConfigSchema.properties.departments);
   assert.ok(manifest.instanceConfigSchema.properties.secretaryId);
 });
@@ -1154,4 +1157,101 @@ test('今日の秘書: 見張りが持ち主の名義で書いた止まりの知
   assert.equal(s.replies[0].text, '秘書は ChatGPT の枠で止まっています。戻りは 12/10 17:10。');
   await chat.sync(CO);
   assert.equal(s.replies.length, 1);
+});
+
+test('秘書へ依頼→作業中→結果の確認待ち。既読にしてもタスクは完了しない', async t => {
+  const { s, h, chat, clock } = await setup(t);
+  s.pending.push(msg('task1',{agentId:'sec',text:'資料を作ってください'}));
+  assert.equal((await chat.poll(CO)).created,1);
+  const id=s.sent[0].issueId;
+  const state=()=>h.getState('linkedWork')[0].work.state;
+  assert.equal(state(),'queued');
+  h.issues.get(id).status='in_progress';
+  await chat.sync(CO);
+  assert.equal(state(),'working');
+  clock.t+=5000;
+  s.pending.push(msg('extra',{agentId:'sec',threadIssueId:id,text:'補足です。対象は来週の会議です'}));
+  assert.equal((await chat.poll(CO)).commented,1);
+  assert.equal(h.getState('linkedWork').length,1);
+  clock.t+=5000;
+  const reply=h.agentComment(id,'sec','下書きができました');
+  h.issues.get(id).status='done';
+  await chat.sync(CO);
+  assert.equal(state(),'review');
+  const idx=h.getState('chatIssues');
+  idx[id].readAt=new Date(Date.parse(reply.createdAt)+5000).toISOString();
+  h.setState('chatIssues',idx);
+  await chat.sync(CO);
+  assert.equal(h.issues.get(id).status,'done');
+  assert.equal(state(),'review');
+});
+
+const attachment = {id:'file1',messageId:'m1',threadId:'t1',bindingId:'b1',name:'見本.pdf',mime:'application/pdf',base64:'YWJj'};
+const attached = () => msg('m1',{files:[{id:'file1'}],text:'[chat-file:file1]'});
+test('添付の欠落、他人、別の会話、別発言、破損、上限超過時は配達せず、同じ話の次も待つ',async t=>{
+  const {s,h,chat}=await setup(t);
+  s.pending=[attached(),msg('m2')];
+  for(const patch of [null,{bindingId:'bOld'},{threadId:'t2'},{messageId:'m2'},{id:'x'},{base64:'!'},{base64:'A'.repeat(4194308)},{name:'name\nother'}]){
+    s.file=patch && {...attachment,...patch};
+    const r=await chat.poll(CO);
+    assert.equal(r.failed,1);assert.equal(r.deferred,1);
+    assert.equal(h.issues.size,0);assert.equal(s.sent.length,0);
+  }
+  s.file=attachment;
+  assert.equal((await chat.poll(CO)).created,1);
+  assert.equal(s.sent.length,2);
+});
+test('添付だけの新規発言を担当だけが取得でき、再試行でも課題を増やさず本文・stateにバイト列を残さない',async t=>{
+  const {s,h,chat}=await setup(t);
+  s.pending=[{...attached(),text:''}];s.file=attachment;s.failSent=1;
+  await chat.poll(CO);await chat.poll(CO);
+  assert.equal(h.issues.size,1);assert.equal(s.sent.length,1);
+  const [issue]=h.issues.values();
+  assert.match(issue.description,/mobile_chat_file.*m1.*file1/);
+  assert.ok(!JSON.stringify([issue,h.getState('chatMessages')]).includes(attachment.base64));
+  const params={messageId:'m1',fileId:'file1'},run={companyId:CO,agentId:'ag1',runId:'r'};
+  assert.ok((await chat.readFile(params,run)).error);
+  issue.checkoutRunId='other';assert.ok((await chat.readFile(params,run)).error);
+  issue.checkoutRunId='r';
+  assert.equal((await chat.readFile(params,run)).data.base64,attachment.base64);
+  for(const wrong of [{agentId:'ag2'},{companyId:'co2'}]) assert.ok((await chat.readFile(params,{...run,...wrong})).error);
+  assert.ok((await chat.readFile({...params,fileId:'fake'},run)).error);
+  issue.assigneeAgentId='ag2';assert.ok((await chat.readFile(params,run)).error);
+  issue.assigneeAgentId='ag1';s.file={...attachment,threadId:'t9'};assert.ok((await chat.readFile(params,run)).error);
+  s.file=attachment;h.setState('bindings',{b1:{userId:'u1',status:'revoked'}});assert.ok((await chat.readFile(params,run)).error);
+});
+test('本文だけの偽参照は権限を与えず、不正なファイル一覧は取得しない',async t=>{
+  const {s,chat}=await setup(t);
+  s.pending=[msg('m1',{text:'[chat-file:file1]'})];await chat.poll(CO);
+  assert.ok((await chat.readFile({messageId:'m1',fileId:'file1'},{agentId:'ag1',companyId:CO,runId:'r'})).error);
+  for(const files of [[{id:'..'}],Array(9).fill({id:'file1'}),[{id:'file1'},{id:'file1'}],'file1']){
+    s.pending=[msg('m2',{files})];assert.equal((await chat.poll(CO)).failed,1);
+  }
+  assert.equal(s.requests.filter(p=>p.includes('/files/')).length,0);
+});
+
+test('既存の話の添付は同じ課題へ。再送時に別の会話へ移せない',async t=>{
+  const {s,h,chat}=await setup(t);
+  s.pending=[msg('m0',{text:'【個別相談 '+ 'a'.repeat(24)+'】 印刷物\n\n納期は？'})];
+  await chat.poll(CO);
+  const [issue]=h.issues.values();
+  assert.equal(issue.description,'印刷物\n\n納期は？');
+  s.file=attachment;s.pending=[attached()];s.failSent=1;
+  await chat.poll(CO);
+  assert.equal(h.comments.get(issue.id).length,1);
+  assert.match(h.comments.get(issue.id)[0].body,/mobile_chat_file.*m1.*file1/);
+  s.pending=[{...attached(),threadId:'t9'}];
+  assert.equal((await chat.poll(CO)).failed,1);
+  s.pending=[attached()];await chat.poll(CO);
+  assert.equal(s.sent.at(-1).issueId,issue.id);
+  assert.equal(h.comments.get(issue.id).length,1);
+});
+test('タスクごとの相談で初回も続きも同じ依頼を二重登録しない',async t=>{
+ const {s,h,chat}=await setup(t);
+ s.pending.push(msg('taskchat',{agentId:'sec',text:'【個別相談 '+'a'.repeat(24)+'】 申請\n\n確認して'}));
+ assert.equal((await chat.poll(CO)).created,1);
+ const id=s.sent[0].issueId;
+ s.pending.push(msg('more',{agentId:'sec',threadIssueId:id,text:'もう一度確認して'}));
+ assert.equal((await chat.poll(CO)).commented,1);
+ assert.equal(h.getState('linkedWork')?.length??0,0);
 });

@@ -175,7 +175,8 @@ export async function patchCore(req, deps, op, got, b, { cache = new Map(), dryR
   if (diff) {
     const changed = Object.fromEntries(Object.keys(diff.newValue).map(k => [k, colPatch[k]]));
     // 見るだけの担当は状態だけ（store も状態のほかの欄を断る）
-    const n = await s.patchItem(scope, it.id, changed, { asAssignee: role === 'view' });
+    const n = await s.patchItem(scope, it.id, changed, { asAssignee: role === 'view',
+      attachAt: req.via==='bridge' && changed.parentId ? b.orphanAt : undefined });
     if (!n) return refuseAfter(req, deps, it.id);
   } else if (add.length || remove.length) {
     // ラベルだけの変更も物の updated_at を進める（止まった時に見張りが予定の履歴を埋められるように）

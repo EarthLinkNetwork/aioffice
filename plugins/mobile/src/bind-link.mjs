@@ -6,10 +6,10 @@ import qrcode from 'qrcode-generator';
 export const BIND_LINK_SCHEME = 'aioffice';
 export const CODE_RE = /^[A-Z0-9-]{4,40}$/;
 
-export function bindLinkOf(code) {
+export function bindLinkOf(code, deviceCode) {
   const c = String(code || '').trim().toUpperCase();
   if (!CODE_RE.test(c)) throw new Error('bind code の形が違う');
-  return `${BIND_LINK_SCHEME}://bind?code=${encodeURIComponent(c)}`;
+  return `${BIND_LINK_SCHEME}://bind?code=${encodeURIComponent(c)}${typeof deviceCode === 'string' && /^[a-f0-9]{64}$/.test(deviceCode) ? '&device=' + deviceCode : ''}`;
 }
 
 // 白地に黒の QR の SVG（文字列）。誤り訂正は M（画面の写りが少し悪くても読める）

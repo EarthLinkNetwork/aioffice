@@ -35,7 +35,7 @@ test('知らせ・アプリ・秘書の文の文字列に名詞の「件」が�
 });
 
 // 担当の指示書（kit・public の外）: 担当がそのまま書く決まった文と、節の名前に名詞の「件」を使わない。
-// 数え方（「3 件」「n 件」）と、前の版のアプリの印「判断の件から:」（受けるために書いてある）は除く。
+// 数え方（「3 件」「n 件」「<n> 件」）と、前の版のアプリの印「判断の件から:」（受けるために書いてある）は除く。
 // kit は公開の package の外なので、ある時だけ見る（公開の写しでは飛ばす）
 const KIT = new URL('../../kit/', import.meta.url);
 let kitFiles = [];
@@ -43,7 +43,7 @@ try { kitFiles = [...readdirSync(new URL('agents/', KIT)).filter(f => f.endsWith
 test('担当の指示書（kit）に名詞の「件」が無い', { skip: kitFiles.length === 0 }, () => {
   const bad = [];
   for (const f of kitFiles) {
-    readFileSync(new URL(f, KIT), 'utf8').split('\n').forEach((line, i) => { if (nounKen(line.replace(/[0-9０-９nN]+\s*件/g, '').replace(/「判断の件から:」/g, ''))) bad.push(`kit/${f}:${i + 1} ${line.slice(0, 60)}`); });
+    readFileSync(new URL(f, KIT), 'utf8').split('\n').forEach((line, i) => { if (nounKen(line.replace(/(?:[0-9０-９nN]+|<n>)\s*件/g, '').replace(/「判断の件から:」/g, ''))) bad.push(`kit/${f}:${i + 1} ${line.slice(0, 60)}`); });
   }
   assert.deepEqual(bad, []);
 });

@@ -55,6 +55,16 @@ test('store: 担当の人の状態だけは (書ける OR (見える AND 担当)
   assert.match(db.log[0].sql, /OR \(\(p\.owner_user_id = \$1 OR EXISTS .*\) AND i\.assignee_user_id = \$1\)\)/);
 });
 
+test('store: 物の欄を変えた履歴の時刻は、その物の updated_at と同じにする（コメントなどは書いた時刻）', async () => {
+  const db = recordingDb();
+  const row = (id, action, itemId = ID) => ({ id, opId: 'op0000000001', projectId: 'proj00000001', itemId, actorUserId: 'owner1', action });
+  await createStore(db).insertEvents([row('even00000001', 'edit'), row('even00000002', 'comment'), row('even00000003', 'project_edit', null)]);
+  const [{ sql }] = db.log;
+  assert.match(sql, /target_user_id, created_at\) VALUES/);
+  const at = sql.slice(sql.indexOf('VALUES')).split(/\), \(\$/);
+  assert.deepEqual(at.map(v => /SELECT i\.updated_at FROM \S+\.items i WHERE i\.id = \$\d+/.test(v)), [true, false, false]);
+});
+
 test('store: 名簿に無い人の scope は公開の行に当たらない（shareKey が空）', async () => {
   const db = recordingDb();
   await createStore(db).listItems(scopeOf('ghost1', roster), {});
@@ -65,4 +75,16 @@ test('store: 変える欄が無い・namespace が無いのは呼び出しの誤
   const s = createStore(recordingDb());
   assert.throws(() => s.patchItem(scope, ID, {}), /nothing to change/);
   assert.throws(() => createStore({ namespace: 'a;b' }), /namespace/);
+});
+
+test('自動補修は同じ版かつ親なしの時だけ一文で行う',async()=>{
+  const db=recordingDb();
+  const at='2026-12-25T00:00:00.000Z';
+  await createStore(db).patchItem(scope,ID,{parentId:'item00000002'},{attachAt:at});
+  const {sql,params}=db.log[0];
+  validatePluginRuntimeExecute(sql,NS);
+  checkParams(sql,params);
+  assert.match(sql,/i\.parent_id IS NULL/);
+  assert.match(sql,/i\.updated_at [<>]/);
+  assert.ok(params.includes(at));
 });

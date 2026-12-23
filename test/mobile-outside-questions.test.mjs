@@ -584,3 +584,11 @@ test('流れ: 一覧が古い時に押された操作は返さずに次の回で
   await relay.pollActions(CO);
   assert.equal(answeredEvents().length, 1);
 });
+test('外部質問の排他指定を画面と受付で保持',()=>{
+ const q={id:'q',text:'状況',multiSelect:true,options:[{id:'skip',label:'該当なし',exclusive:true},{id:'yes',label:'あり'}]};
+ const item={id:'example',title:'質問',questions:[q,{...q,id:'next'}]};
+ const meta=metaOf(SRC,item);
+ assert.deepEqual(questionsOf(item)[0].exclusiveIds,['skip']);
+ assert.deepEqual(meta.questions[0].exclusiveIds,['skip']);
+ assert.equal(answerOf(meta,{actionId:OQ.answers,values:{inputs:{'sel:q':'["skip","yes"]','sel:next':'["yes"]'}}}).ok,false);
+});

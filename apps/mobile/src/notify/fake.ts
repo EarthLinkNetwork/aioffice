@@ -1,3 +1,4 @@
+import {replyExcerpt} from '../chat/taskScope.ts';
 // 画面の確かめ用の fake。中身は架空の会社の見本（どの会社の語も入れない・test/no-company-words.test.mjs）。
 import { isUrgent, type Card } from '../card.ts';
 import { checkText } from '../chat/logic.ts';
@@ -23,6 +24,13 @@ const SAMPLE: Card[] = [
       { kind: 'outgoing', label: 'Outgoing text', fields: [{ label: '宛先', value: 'hello@example.com' }, { label: '差出人', value: '自分（me@example.org）' }], text: 'Example Cloud team 様\n\nご連絡ありがとうございます。\n\n現在は社内の GPU で足りており、外部の GPU の利用は検討していません。料金表をお送りいただければ、必要になった時に拝見します。\n\n今後ともよろしくお願いいたします。' },
     ],
     actions: [{ id: 'approve', label: 'Approve' }, { id: 'reject', label: 'Reject', needsNote: true }],
+  },
+  {
+    ...base,id:'contract-demo',createdAt:ago(30),kind:'decision',risk:'internal',title:'契約期間と金額は、どの方法で確認しますか？',
+    requestedBy:{agentId:'a-office'},from:'事務担当',summary:'契約書の最新版が届きました。前回の契約と比較する方法を選んでください。',
+    options:[{id:'compare',label:'変更点をまとめてもらう',style:'default',note:'事務担当が前回との差分を表にします。'},
+      {id:'myself',label:'原文を自分で確認する',style:'default',note:'契約書の確認箇所を案内します。'}],
+    actions:[{id:'compare',label:'変更点をまとめてもらう'},{id:'myself',label:'原文を自分で確認する'}],
   },
   {
     ...base, id: 'c2', kind: 'approval', risk: 'external-send', title: '返信の承認：技術ブログのコメントへの返事', ref: 'OPS-103',
@@ -225,13 +233,25 @@ export function createFakeClient(opts: { demo?: boolean; replyAfterMs?: number; 
     const agentName = c?.requestedBy && 'agentId' in c.requestedBy ? nameOf(c.requestedBy.agentId) : c?.from?.split(' · ').pop()?.trim() ?? '';
     if (c?.bindingId) resolved = [{ id: `r-${c.id}`, bindingId: c.bindingId, title: c.title, decision, decidedBy: 'human', decidedByName: '自分', decidedAt: new Date().toISOString(), agentName, ...(c.ref ? { ref: c.ref } : {}) }, ...resolved];
   };
+  // デモでは選んだファイルを外に出さない。再試行・宛先の検査に必要な識別子だけを保持。
+  const uploads=new Map<string,{scope:string;used:boolean}>();
+  const retries=new Map<string,string>();
+  const address=(office:string,thread:string|null,card?:string,agent?:string)=>
+    JSON.stringify([office,thread,thread?null:card,thread||card?null:agent]);
+  function attach(text:string,scope:string){
+    const refs=[...text.matchAll(/\[chat-file:([\w-]+)\]/g)].map(m=>uploads.get(m[1]));
+    if(refs.length>8||refs.some(f=>!f||f.used||f.scope!==scope))return false;
+    for(const f of refs)if(f)f.used=true;
+    return true;
+  }
+  const owners=new Map<string,string>([['demo','o1']]);
   const threads: Thread[] = [];
   const messages = new Map<string, ChatMessage[]>();
   if(opts.demo){
     const at=new Date().toISOString();
     threads.push({id:'demo',agentId:'a-sec',title:'展示会の準備',lastMessageAt:at,status:'done'});
     messages.set('demo',[
-      {id:'request',role:'me',at,text:'展示会の準備と、次の締切をまとめて。'},
+      {id:'request',role:'me',at:new Date(Date.parse(at)-1).toISOString(),text:'展示会の準備と、次の締切をまとめて。'},
       {id:'report',role:'agent',at,text:['## 展示会の準備メモ','- [x] 会場確認','- [x] 原稿作成','- [ ] 入稿','- [ ] 最終確認','会場と原稿の準備ができました。今日の締切は印刷の入稿です。部数と納品先をご確認ください。','親タスクID: itemExpo01','提案：印刷会社ごとの納期を比較する'].join('\n')}
     ])
   }
@@ -244,7 +264,7 @@ export function createFakeClient(opts: { demo?: boolean; replyAfterMs?: number; 
     messages.set(t.id, [...(messages.get(t.id) ?? []), m]);
     t.status = 'waiting'; t.lastMessageAt = m.at;
     setTimeout(() => {
-      const r: ChatMessage = { id: `m${++seq}`, role: 'agent', text: `（見本の返事）${nameOf(t.agentId)}です。「${text.split('\n')[0].slice(0, 30)}」について調べて答えます。`, at: now() };
+      const r: ChatMessage = { id: `m${++seq}`, role: 'agent', text: `（見本の返事）${nameOf(t.agentId)}です。「${replyExcerpt(text)}」について調べて答えます。`, at: now() };
       messages.set(t.id, [...(messages.get(t.id) ?? []), r]);
       t.status = 'done'; t.lastMessageAt = r.at;
     }, opts.replyAfterMs ?? 3000);
@@ -293,21 +313,38 @@ export function createFakeClient(opts: { demo?: boolean; replyAfterMs?: number; 
       return { cards: page.map(x => ({ ...x })), next: all.length > FAKE_LIMIT ? page[page.length - 1].decidedAt : null };
     },
     async chatAgents() { return DIRECTORY; },
-    async listThreads(_b, agentId) { return threads.filter(t => t.agentId === agentId).sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt)); },
+    async listThreads(_b, agentId) { return threads.filter(t => owners.get(t.id)===_b && t.agentId === agentId).sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt)); },
+    async putChatFile(office,file,{threadId,cardId,agentId}){
+      if(!office||(!threadId&&!cardId&&!agentId)||!file.key||!file.base64||file.base64.length>4*1024*1024)
+        throw new Error('invalid-demo-upload');
+      const scope=address(office,threadId,cardId,agentId);
+      const key=JSON.stringify([scope,file.key]);
+      const old=retries.get(key);
+      if(old)return old;
+      const id='demo-'+(uploads.size+1);
+      uploads.set(id,{scope,used:false});
+      retries.set(key,id);
+      return id;
+    },
     async createThread(_b, input) {
       const bad = checkText(input.text); if (bad) return { ok: false, message: bad };
+      if(!attach(input.text,address(_b,null,input.cardId,input.agentId)))return {ok:false,message:'添付の宛先を確認してください'};
       const t: Thread = { id: `t${++seq}`, agentId: input.agentId, title: input.text.slice(0, 40), status: 'waiting', lastMessageAt: now() };
-      threads.push(t); say(t, input.text);
+      owners.set(t.id,_b); threads.push(t); say(t, input.text);
+      if(input.cardId)cards=cards.map(c=>c.id===input.cardId&&c.bindingId===_b?{...c,thread:{id:t.id,agentId:t.agentId}}:c);
       return { ok: true, thread: { ...t } };
     },
-    async listMessages(_b, threadId, after) {
-      const t = threads.find(x => x.id === threadId); if (!t) throw new Error('thread-not-found');
+    async listMessages(_b, threadId, after,page) {
+      const t = threads.find(x => x.id === threadId && owners.get(x.id)===_b); if (!t) throw new Error('thread-not-found');
       const all = messages.get(threadId) ?? [];
-      return { messages: after ? all.filter(m => m.at > after) : all, status: t.status };
+      const end=page?.before?all.findIndex(m=>m.id===page.before):all.length;
+      const start=Math.max(0,end-(page?.limit??end));
+      return {messages:after?all.filter(m=>m.at>after):all.slice(start,end),status:t.status,...(start>0?{before:all[start].id}:{})};
     },
     async sendMessage(_b, threadId, text) {
       const bad = checkText(text); if (bad) return { ok: false, message: bad };
-      const t = threads.find(x => x.id === threadId); if (!t) return { ok: false, message: 'この話は見つかりません' };
+      const t = threads.find(x => x.id === threadId && owners.get(x.id)===_b); if (!t) return { ok: false, message: 'この話は見つかりません' };
+      if(!attach(text,address(_b,threadId)))return {ok:false,message:'添付の宛先を確認してください'};
       return { ok: true, sent: say(t, text) };
     },
     async overview() { return OVERVIEW(); },
@@ -400,7 +437,7 @@ export function createFakeClient(opts: { demo?: boolean; replyAfterMs?: number; 
       if (!t) return { ok: false, message: '頼みたいことを書いてください' };
       const bad = checkText(t); if (bad) return { ok: false, message: bad };
       const th: Thread = { id: `t${++seq}`, agentId: DIRECTORY.secretaryId, title: t.slice(0, 40), status: 'waiting', lastMessageAt: now() };
-      threads.push(th); say(th, item ? `「${item.title}」について: ${t}` : t);
+      owners.set(th.id,_b); threads.push(th); say(th, item ? `「${item.title}」について: ${t}` : t);
       return { ok: true, threadId: th.id, agentId: th.agentId };
     },
   };

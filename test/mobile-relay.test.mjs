@@ -59,6 +59,12 @@ function startServer() {
       return send(404, {});
     }
     if (auth !== KEY) return send(401, { error: 'unauthorized' });
+    if (req.method==='PUT' && p.includes('/resolved-cards/')) {
+      if (s.rejectPath && p.endsWith(s.rejectPath)) return send(400,{});
+      if (s.failHistory) return send(503,{});
+      (s.history??=[]).push({path:decodeURIComponent(p),...json});
+      return send(200,{ok:true});
+    }
     let m;
     if ((m = p.match(/^\/api\/v1\/plugin\/bindings\/([^/]+)\/cards\/([^/]+)$/))) {
       const [bid, cid] = [decodeURIComponent(m[1]), decodeURIComponent(m[2])];
@@ -228,7 +234,9 @@ test('許可の一覧を満たす操作は押した人の名義で 1 回だけ�
   await relay.syncCompany(CO);
   await relay.pollActions(CO);
   assert.equal(h.decideCalls.length, 1);
-  assert.deepEqual(srv.s.results.get(a.id), { ok: false, reason: 'duplicate' });
+  assert.deepEqual(srv.s.results.get(a.id), { ok: true });
+  assert.equal(srv.s.history.length,1);
+  assert.equal(srv.s.puts.length,1);
 });
 
 test('許可の一覧のどれかを満たさない操作は反映せず、理由をつけて返す', async () => {
@@ -330,6 +338,22 @@ test('会社ごとの判断: key がある人の分だけ読んで送り、押�
   assert.deepEqual(srv.s.decided, [{ id: 'd1', user: 'u1', optionId: 'go', inputValues: { memo: 'よし' }, idempotencyKey: ok.id }]);
 });
 
+test('新しい判断で鳴らした宛先にだけ、現行版の通知記録を残す', async () => {
+  const [bid] = await caseSetup();
+  const row = id => ({ id, status: 'open', title: '打合せ', options: [{ id: 'go', label: '進める' }], createdAt: new Date(clock).toISOString() });
+  srv.s.decisions.push(row('d1'));
+  await relay.syncCompany(CO);
+  srv.s.decisions.push(row('d2'));
+  await relay.syncCompany(CO);
+  await relay.syncCompany(CO);
+  const sent = await sentOf();
+  assert.equal(sent['decision:co1:d1'].pushedTo, undefined);
+  assert.deepEqual(sent['decision:co1:d2'].pushedTo, [bid]);
+  srv.s.decisions[1].title = '打合せの日程変更';
+  await relay.syncCompany(CO);
+  assert.equal((await sentOf())['decision:co1:d2'].pushedTo, undefined);
+});
+
 test('会社ごとの判断: key が切れたら card を消し、消す前に押された操作は承認し直しを返す', async () => {
   const b1 = await bind('u1');
   srv.s.userKeys.set('key-u1', 'u1');
@@ -343,6 +367,31 @@ test('会社ごとの判断: key が切れたら card を消し、消す前に�
   assert.equal(srv.s.decided.length, 0);
   await relay.syncCompany(CO);
   assert.deepEqual(srv.s.deletes, [{ bid: b1, cid: 'decision:co1:d1' }]);
+  await withDecisionKey('u1');
+  await relay.syncCompany(CO);
+  const restored=srv.s.cards.get(b1+'|'+a.cardId);
+  assert.equal(restored.push,false);
+  assert.notEqual(restored.version,a.version);
+  assert.match(restored.card.sections[0].text,/承認/);
+  assert.equal(restored.card.sections[0].label,'回答の反映に失敗しました');
+  assert.equal(srv.s.decided.length,0);
+});
+
+test('鍵失効後に同期が先行しても不受理の操作にだけ再承認後の失敗を付ける',async()=>{
+  const b=await bind('u1');
+  await withDecisionKey('u1');
+  for(const id of ['d1','d2'])srv.s.decisions.push({id,status:'open',title:'方針',body:'',options:[{id:'go',label:'進める'}],createdAt:new Date(clock).toISOString()});
+  await relay.syncCompany(CO);
+  const a=await press({bindingId:b,cardId:'decision:co1:d1',actionId:'go'});
+  await relay.decisionKeys.set(CO,'u1',{key:'key-u1',expiresAt:new Date(clock-1).toISOString()});
+  await relay.syncCompany(CO);
+  await relay.pollActions(CO);
+  assert.equal(srv.s.results.get(a.id).reason,'key-required');
+  await withDecisionKey('u1');
+  await relay.syncCompany(CO);
+  assert.equal(srv.s.cards.get(b+'|'+a.cardId).card.sections[0].label,'回答の反映に失敗しました');
+  assert.equal(srv.s.cards.get(b+'|decision:co1:d2').card.failureAt,undefined);
+  assert.equal(srv.s.decided.length,0);
 });
 
 test('結びつけは code を出した本人だけが確認できる・名乗り出る前は確認できない', async () => {
@@ -366,8 +415,8 @@ test('通知 API のキー・判断の key をログと状態の外に出さな�
   assert.ok(!JSON.stringify([...srv.s.cards.values()]).includes(KEY));
 });
 
-test('口の path は 1 か所の定数にまとめてある・判断の key で呼ぶ口は 判断の 8 つ（読む・決める・閉じる・質問に答える・選んで返す確認を受ける・断る・項目ごとの可否に答える・件を動かす）と、タスクボードを読む 3 つだけ', () => {
-  assert.deepEqual(Object.keys(DECISION_PATHS).sort(), ['accept', 'decide', 'dismiss', 'issue', 'labels', 'listIssues', 'listOpen', 'moveIssue', 'reject', 'respond', 'verdicts']);
+test('口の path は 1 か所の定数にまとめてある・判断の key で呼ぶ口は 判断の 8 つ（読む・決める・閉じる・質問に答える・選んで返す確認を受ける・断る・項目ごとの可否に答える・件を動かす）と、承認の 3 つと、タスクボードを読む 3 つだけ', () => {
+  assert.deepEqual(Object.keys(DECISION_PATHS).sort(), ['accept', 'approvalIssues', 'approveApproval', 'decide', 'dismiss', 'issue', 'labels', 'listIssues', 'listOpen', 'moveIssue', 'reject', 'rejectApproval', 'respond', 'verdicts']);
   assert.deepEqual(DECISION_PATHS.accept('is 1', 'q/1'), ['POST', '/api/issues/is%201/interactions/q%2F1/accept']);
   assert.deepEqual(DECISION_PATHS.reject('is 1', 'q/1'), ['POST', '/api/issues/is%201/interactions/q%2F1/reject']);
   // タスクボードを読む口は GET だけ
@@ -375,7 +424,7 @@ test('口の path は 1 か所の定数にまとめてある・判断の key で
   assert.equal(DECISION_PATHS.listIssues('x', { status: 'todo' })[0], 'GET');
   assert.deepEqual(DECISION_PATHS.moveIssue('is 1'), ['PATCH', '/api/issues/is%201']);
   assert.deepEqual(DECISION_PATHS.respond('is 1', 'q/1'), ['POST', '/api/issues/is%201/interactions/q%2F1/respond']);
-  assert.deepEqual(Object.keys(NOTIFY_API).sort(), ['bindingState', 'chatPending', 'chatSent', 'confirmBinding', 'createBindCode', 'createThread','deleteCard', 'pendingActions', 'pendingRuleRequests', 'postReply', 'putAgents', 'putCard', 'putIssues', 'putRuleHistory', 'putRules', 'putThreadStatus', 'reportAction', 'reportIssueMove', 'reportRuleRequest', 'revokeBinding', 'listIssueMoves', 'putBindingScreen', 'deleteBindingScreen', 'putBindingScreenDoc', 'deleteBindingScreenDoc', 'pendingScreenActions'].sort());
+  assert.deepEqual(Object.keys(NOTIFY_API).sort(), ['bindingState', 'chatFile', 'chatPending', 'chatSent', 'confirmBinding', 'createBindCode', 'createThread','deleteCard', 'pendingActions', 'pendingRuleRequests', 'postReply', 'putAgents', 'putCard', 'putResolved', 'putIssues', 'putRuleHistory', 'putRules', 'putThreadStatus', 'reportAction', 'reportIssueMove', 'reportRuleRequest', 'revokeBinding', 'listIssueMoves', 'putBindingScreen', 'deleteBindingScreen', 'putBindingScreenDoc', 'deleteBindingScreenDoc', 'pendingScreenActions'].sort());
   assert.equal(cardVersion({ b: 1, a: [2] }), cardVersion({ a: [2], b: 1 }));
 });
 
@@ -1547,6 +1596,9 @@ test('連問: 問いが 2 つの質問を 1 問 1 画面の card にし、全部
   const ok = await press({ bindingId: b1, actionId: 'oq:answers', values: answersOf({ tpl: [], voice: ['calm', 'bright'] }, { tpl: '素材は後で決める' }) });
   await relay.pollActions(CO);
   assert.deepEqual(srv.s.results.get(ok.id), { ok: true });
+  assert.equal(srv.s.history.length,1);
+  assert.equal(srv.s.history[0].decision,'落ち着いた声、明るい声');
+  assert.ok(!JSON.stringify(srv.s.history).includes('素材は後で決める'));
   assert.deepEqual(srv.s.responded, [{ issueId: 'is1', id: 'mq', user: 'u1', answers: [
     { questionId: 'tpl', optionIds: ['say'], otherText: '素材は後で決める' },
     { questionId: 'voice', optionIds: ['calm', 'bright'] },
@@ -1658,6 +1710,8 @@ test('0.10.8: 5 つの答えを送ると、認める・認めない（理由つ�
   const a = await press({ cardId, bindingId: b1, actionId: 'oq:answers', values: { inputs } });
   await relay.pollActions(CO);
   assert.deepEqual(srv.s.results.get(a.id), { ok: true });
+  assert.equal(srv.s.history[0].decision,'認める、認めない、あとで、認める');
+  assert.ok(!JSON.stringify(srv.s.history).includes('既に書いた記事とは主題が違う'));
   assert.deepEqual(srv.s.verdicted, [
     { issueId: 'is1', id: 'v1', user: 'u1', verdicts: [{ id: 'a', verdict: 'approve' }, { id: 'b', verdict: 'reject', reason: '既に書いた記事とは主題が違う' }] },
     { issueId: 'is2', id: 'v2', user: 'u1', verdicts: [{ id: 'd', verdict: 'approve' }] },
@@ -1983,4 +2037,297 @@ test('親子: 子が古い（更新が 24 時間より前）・子の担当の A
   h.interactions.push(confirmOn('i1', 'p1'), confirmOn('i2', 'p2'), confirmOn('i3', 'p3'), confirmOn('i4', 'p4'), confirmOn('i5', 'p5'));
   await relay.syncCompany(CO);
   assert.deepEqual(srv.s.puts.map(p => p.cid).sort(), ['interaction:co1:i1', 'interaction:co1:i2', 'interaction:co1:i3', 'interaction:co1:i4'], '動いている子（新しい・担当が動く）を持つ p5 だけを隠す');
+});
+
+for (const partial of [true,false]) test('反映した判断だけを完了し、記録失敗時は連動だけやり直す '+partial,async()=>{
+  const saved=[];
+  let offline=true;
+  relayWith({work:{cards:async()=>{},answer:async(...args)=>{
+    if(offline)throw Error('offline');
+    saved.push(...args[4].map(x=>x.itemId));
+  }}});
+  const bindingId=await bind('u1');
+  await withDecisionKey('u1');
+  h.issues=blogIssues();
+  h.interactions.push(verdictReq('v1','is1',['a']),verdictReq('v2','is2',['b']));
+  srv.s.onVerdicts=rec=>partial && rec.id==='v2'?403:200;
+  await relay.syncCompany(CO);
+  const [cardId]=await verdictKeys();
+  const a=await press({cardId,bindingId,actionId:'oq:answers',values:{inputs:{'sel:q0':'["approve"]','sel:q1':'["approve"]'}}});
+  await relay.pollActions(CO);
+  assert.equal(srv.s.results.get(a.id).ok,!partial);
+  offline=false;
+  await relay.pollActions(CO);
+  assert.deepEqual(saved,partial?['a']:['a','b']);
+  assert.equal(srv.s.verdicted.length,2);
+});
+
+test('通知条件と独立に本人の全未完了を同期し、担当変更と終了を反映。既存カードの再通知なし', async () => {
+  const {createLinkedWork}=await import('../plugins/mobile/src/linked-work.mjs');
+  const work=createLinkedWork({ctx,now:()=>clock});
+  work.setOwner(CO,'u1',true);
+  relayWith({work});
+  const b1=await bind('u1'), b2=await bind('u2');
+  const batch=(b=b1,u='u1')=>work.batch(CO,b,u);
+  const states=['backlog','in_progress','blocked','todo','in_review','done','cancelled'];
+  h.issues=states.map(status=>({status,id:status,title:'Task '+status,assigneeUserId:'u1'}));
+  h.issues.push({status:'todo',id:'chat',title:'Chat',assigneeUserId:'u1',conversationAgentId:'g1'});
+  h.approvals.push(approval('waiting'),approval('direct','Individual',{requestedToUserId:'u2'}));
+  await relay.syncCompany(CO);
+  const q=await batch();
+  assert.deepEqual(q.filter(x=>x.issueId).map(x=>x.issueId).sort(),states.slice(0,5).sort());
+  assert.equal(q.find(x=>x.key==='card:approval:co1:waiting')?.ownerOnly,true);
+  assert.ok(!q.some(x=>x.cardId==='approval:co1:direct'));
+  assert.deepEqual((await batch(b2,'u2')).filter(x=>!x.ownerOnly).map(x=>x.cardId),['approval:co1:direct']);
+  await work.ack(CO,b1,'u1',q,q.map(x=>x.key));
+  await relay.syncCompany(CO);
+  assert.deepEqual(await batch(),[]);
+  assert.equal(srv.s.puts.filter(p=>p.push).length,0);
+  h.issues[0].assigneeUserId='u2';
+  h.issues[1].status='done';
+  await relay.syncCompany(CO);
+  assert.deepEqual((await batch()).filter(x=>x.inactive).map(x=>x.issueId).sort(),['backlog','in_progress']);
+  assert.ok((await batch(b2,'u2')).some(x=>x.issueId==='backlog'&&!x.inactive));
+});
+
+test('一括判断は画面の5件を超えて未回答を項目別に取り込み、AI宛・Web回答済みを除外',async()=>{
+  const {createLinkedWork}=await import('../plugins/mobile/src/linked-work.mjs');
+  const work=createLinkedWork({ctx});
+  work.setOwner(CO,'u1',true);
+  relayWith({work});
+  const b=await bind('u1');
+  await withDecisionKey('u1');
+  h.issues=blogIssues();
+  h.interactions.push(verdictReq('v','is1',['a','b','c','d','e','f']),verdictReq('v2','is2',['x'],{addresseeAgentId:'g2'}));
+  await relay.syncCompany(CO);
+  const got=await work.batch(CO,b,'u1');
+  assert.equal(got.length,6);
+  assert.ok(got.every(x=>x.title && x.issueId==='is1'));
+  await work.ack(CO,b,'u1',got,got.map(x=>x.key));
+  h.interactions[0].result={version:1,outcome:'resolved',complete:false,items:[{id:'a',verdict:'approve'}]};
+  await relay.syncCompany(CO);
+  const delta=await work.batch(CO,b,'u1');
+  assert.equal(delta.filter(x=>x.inactive).length,1);
+  const remaining=delta.filter(x=>!x.inactive);
+  assert.equal(remaining.length,5);
+  assert.ok(remaining.every(x=>x.requestVersion && x.requestVersion!==got[0].requestVersion));
+});
+
+test('明示承認の宛先変更と宛先解除で元の人のタスクが残らない',async()=>{
+  const {createLinkedWork}=await import('../plugins/mobile/src/linked-work.mjs');
+  const work=createLinkedWork({ctx});
+  work.setOwner(CO,'u1',true);
+  work.setOwner(CO,'u2',false);
+  relayWith({work});
+  const a=await bind('u1'), b=await bind('u2');
+  h.approvals.push(approval('review','Check',{requestedToUserId:'u1'}));
+  await relay.syncCompany(CO);
+  assert.deepEqual(srv.s.puts.map(p=>p.bid),[a]);
+  h.approvals[0].requestedToUserId='u2';
+  await relay.syncCompany(CO);
+  assert.equal((await work.batch(CO,a,'u1'))[0].inactive,true);
+  assert.ok(!(await work.batch(CO,b,'u2'))[0].inactive);
+  h.approvals[0].requestedToUserId=null;
+  await relay.syncCompany(CO);
+  assert.equal((await work.batch(CO,b,'u2'))[0].inactive,true);
+  assert.equal((await work.batch(CO,a,'u1'))[0].ownerOnly,true);
+});
+
+async function interruptedAnswer(fail) {
+  const b = await bind('u1');
+  await withDecisionKey('u1');
+  h.interactions.push(question());
+  await relay.syncCompany(CO);
+  const a = await press({bindingId:b,actionId:'tue'});
+  const notify = createNotifyClient({baseUrl:srv.url,getKey:async()=>KEY});
+  let attempts=0;
+  const decisions=createDecisionsClient({baseUrl:srv.url,fetch:async (url,init)=>{
+    if(url.endsWith('/respond')) { const response=fail(++attempts); if(response) return response; }
+    return fetch(url,init);
+  }});
+  relay=createRelay({ctx,notifyFor:async()=>notify,decisionsFor:async()=>decisions,now:()=>clock,judgeCards:false});
+  const restart=()=>{relay=createRelay({ctx,notifyFor:async()=>notify,decisionsFor:async()=>decisions,now:()=>clock,judgeCards:false});};
+  return {a,attempts:()=>attempts,restart};
+}
+test('回答の送信前のDNS失敗は次の巡回で再照合し、受理は一度だけ',async()=>{
+  const {a}=await interruptedAnswer(n=>{if(n===1)throw Error('DNS lookup timed out after 5000ms for example.org')});
+  await relay.pollActions(CO);
+  assert.equal(srv.s.results.has(a.id),false);
+  await relay.pollActions(CO);
+  await relay.pollActions(CO);
+  assert.deepEqual(srv.s.results.get(a.id),{ok:true});
+  assert.equal(srv.s.responded.length,1);
+});
+test('回答の送信前のDNS失敗でも解決済みなら再送しない',async()=>{
+  const {attempts}=await interruptedAnswer(()=>{throw Error('DNS lookup timed out after 5000ms for example.org')});
+  await relay.pollActions(CO);
+  h.interactions[0].status='answered';
+  await relay.pollActions(CO);
+  await relay.syncCompany(CO);
+  assert.equal(attempts(),1);
+  assert.equal(srv.s.puts.length,1);
+});
+for(const dns of [false,true]) test('回答の反映失敗は同じ依頼を通知せず戻す '+(dns?'DNS上限':'受理不明'),async()=>{
+  const {a,attempts}=await interruptedAnswer(()=>{throw Error(dns?'DNS lookup timed out after 5000ms for example.org':'socket closed')});
+  for(let i=0;i<5;i++) await relay.pollActions(CO);
+  assert.equal(attempts(),dns?3:1);
+  await relay.syncCompany(CO);
+  await relay.syncCompany(CO);
+  assert.equal(srv.s.puts.length,2);
+  const row=srv.s.cards.get(a.bindingId+'|'+a.cardId);
+  assert.equal(row.push,false);
+  assert.notEqual(row.version,a.version);
+  assert.match(row.card.sections[0].text,/火曜/);
+  assert.equal(row.card.sections[0].label,dns?'回答の反映に失敗しました':'回答の反映を確認できません');
+  if(!dns)assert.match(row.card.sections[0].text,/再送しない/);
+  assert.ok(!JSON.stringify(row.card).includes('example.org'));
+});
+test('どれでもないの自由記述も接続前の名前解決失敗を再照合する',async()=>{
+  const {a}=await interruptedAnswer(n=>{if(n===1)throw Error('DNS lookup timed out after 5000ms for example.org')});
+  a.actionId='aio:none';
+  a.values={note:'会議は不要'};
+  await relay.pollActions(CO);
+  await relay.pollActions(CO);
+  assert.deepEqual(srv.s.results.get(a.id),{ok:true});
+  assert.equal(srv.s.responded.length,1);
+  assert.match(srv.s.responded[0].answers[0].otherText,/会議は不要/);
+});
+test('本人にだけ処理済みの写しを置き、履歴の通信失敗では回答を送り直さない',async()=>{
+  const {a,attempts}=await interruptedAnswer(()=>{});
+  srv.s.failHistory=true;
+  await relay.pollActions(CO);
+  assert.equal(srv.s.results.get(a.id).ok,true);
+  srv.s.failHistory=false;
+  await relay.pollActions(CO);
+  await relay.pollActions(CO);
+  assert.equal(attempts(),1);
+  assert.equal(srv.s.history?.length,1);
+  const [row]=srv.s.history;
+  assert.equal(row.path,'/api/v1/plugin/bindings/'+a.bindingId+'/resolved-cards/'+a.cardId);
+  assert.equal(row.decision,'火曜');
+  assert.equal(row.decidedBy,'human');
+  assert.equal(row.decidedAt,a.pressedAt);
+});
+test('反映に失敗した回答は処理済みには出さない',async()=>{
+  await interruptedAnswer(()=>{throw Error('interrupted')});
+  await relay.pollActions(CO);
+  assert.equal(srv.s.history,undefined);
+});
+test('履歴の先頭だけ拒否され続けても次の本人分は届く。別名義に替わった物は出さない',async()=>{
+  const b1=await bind('u1'),b2=await bind('u2');
+  const entry=(userId,bindingId,cardId)=>({bindingId,userId,cardId,body:{title:'見本',decision:'確認済み',decidedBy:'human',decidedAt:new Date(clock).toISOString()}});
+  await setState('answerHistory',[entry('u1',b1,'a'),entry('u1',b2,'cross'),entry('u2',b2,'b')]);
+  srv.s.rejectPath='/resolved-cards/a';
+  await relay.pollActions(CO);
+  await relay.pollActions(CO);
+  assert.deepEqual(srv.s.history?.map(row=>row.path),['/api/v1/plugin/bindings/'+b2+'/resolved-cards/b']);
+});
+
+test('回答直後に履歴キューの書込みだけ失敗しても同じ履歴を回復し回答は再実行しない',async()=>{
+  const {a,attempts}=await interruptedAnswer(()=>{});
+  const set=ctx.state.set;
+  let failed=false;
+  ctx.state.set=async (key,value)=>{
+    if(key.stateKey==='answerHistory' && value.length && !failed){
+      failed=true;
+      throw Error('write interrupted');
+    }
+    return set(key,value);
+  };
+  await relay.pollActions(CO);
+  await relay.pollActions(CO);
+  assert.ok(failed);
+  assert.equal(attempts(),1);
+  assert.equal(srv.s.history?.length,1);
+  assert.equal(srv.s.history[0].decidedAt,a.pressedAt);
+});
+test('履歴キューが停止しても反映済みの選択肢だけを本人の履歴に保存する',async()=>{
+  const {a,attempts}=await interruptedAnswer(()=>{});
+  const set=ctx.state.set;
+  ctx.state.set=async (key,value)=>{
+    if(key.stateKey==='answerHistory') throw Error('queue down');
+    return set(key,value);
+  };
+  await relay.pollActions(CO);
+  await relay.pollActions(CO);
+  assert.equal(attempts(),1);
+  assert.equal(srv.s.history?.length,1);
+  assert.equal(srv.s.history[0].decision,'火曜');
+  assert.equal(srv.s.history[0].decidedAt,a.pressedAt);
+});
+
+test('通知API未設定の会社には設定不足を返して、発行や保存はしない', async () => {
+  const local = createRelay({ ctx, notifyFor: async () => null, decisionsFor: async () => null, judgeCards: false });
+  assert.deepEqual(await local.bindings.start(CO, 'u1'), { ok:false, reason:'not-configured' });
+});
+
+test('端末用コードは発行者の初回表示だけ。待ち一覧には載せない', async () => {
+  const code = 'ab'.repeat(32);
+  const local = createRelay({ ctx, notifyFor: async () => ({
+    createBindCode: async () => ({ bindingId: 'new', code:'ABCD234567', deviceCode: code }),
+    bindingState: async () => ({state:'waiting'}),
+  }), decisionsFor: async () => null, judgeCards: false });
+  assert.equal((await local.bindings.start(CO,'u1')).deviceCode, code);
+  const pending = await local.bindings.pending(CO,'u1');
+  assert.equal(pending.length,1);
+  assert.ok(!JSON.stringify(pending).includes(code));
+  assert.deepEqual(await local.bindings.pending(CO,'u2'),[]);
+});
+
+test('中継で外せなければ接続を隠さず、同じ端末の解除を再試行できる', async () => {
+  const existing = await bind('u1');
+  const target = await bind('u1');
+  const failing = createRelay({ ctx, notifyFor: async () => ({
+    revokeBinding:async()=>{throw new Error('offline');},
+  }),decisionsFor:async()=>null,judgeCards:false });
+  assert.deepEqual(await failing.bindings.remove(CO,'u1',target),{ok:false,reason:'revoke-failed'});
+  assert.equal((await relay.bindings.list(CO,'u1')).length,2);
+  assert.equal((await relay.bindings.remove(CO,'u1',target)).ok,true);
+  assert.deepEqual((await relay.bindings.list(CO,'u1')).map(b=>b.bindingId),[existing]);
+});
+
+const rateLimited = (delay='90') => new Response('busy',{status:429,headers:{'Retry-After':delay}});
+test('回答429の待機を保存し、再起動後も指定時刻より早く送らず一度だけ反映',async()=>{
+  const {a,attempts,restart}=await interruptedAnswer(n=>n===1?rateLimited():null);
+  await relay.pollActions(CO);
+  assert.equal(srv.s.results.has(a.id),false);
+  assert.equal(srv.s.history?.length ?? 0,0);
+  restart();
+  clock+=89000;
+  await relay.pollActions(CO);
+  assert.equal(attempts(),1);
+  clock+=1000;
+  await relay.pollActions(CO);
+  await relay.pollActions(CO);
+  assert.deepEqual(srv.s.results.get(a.id),{ok:true});
+  assert.equal(srv.s.responded.length,1);
+  assert.equal(attempts(),2);
+  assert.equal(srv.s.history?.length,1);
+  assert.equal(srv.s.history[0].decidedAt,a.pressedAt);
+});
+test('回答429の間に解決した問いには再送しない',async()=>{
+  const {a,attempts}=await interruptedAnswer(()=>rateLimited());
+  await relay.pollActions(CO);
+  assert.equal(srv.s.results.has(a.id),false);
+  h.interactions[0].status='answered';
+  clock+=100000;
+  await relay.pollActions(CO);
+  assert.equal(attempts(),1);
+  assert.equal(srv.s.responded.length,0);
+});
+test('回答429が続いても有限回で終了し通信制限と表示する',async()=>{
+  const {a,attempts}=await interruptedAnswer(()=>rateLimited('invalid'));
+  for(let i=0;i<5;i++){await relay.pollActions(CO);clock+=600000;}
+  assert.equal(attempts(),3);
+  await relay.syncCompany(CO);
+  const row=srv.s.cards.get(a.bindingId+'|'+a.cardId);
+  assert.equal(row.push,false);
+  assert.match(row.card.sections[0].text,/通信制限/);
+});
+test('回答の権限拒否は繰り返さない',async()=>{
+  const {attempts}=await interruptedAnswer(()=>new Response('denied',{status:403}));
+  await relay.pollActions(CO);
+  clock+=100000;
+  await relay.pollActions(CO);
+  assert.equal(attempts(),1);
 });

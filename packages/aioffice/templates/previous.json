@@ -1,0 +1,50 @@
+[
+  {
+    "key": "secretary.ja",
+    "version": "0.4.2",
+    "size": 1364,
+    "hash": "cb7e2d566ab9999f325482758e73d8a5f39cc4d60ef2de8624fcab37e1a3e835"
+  },
+  {
+    "key": "research.en",
+    "version": "0.4.2",
+    "size": 2238,
+    "hash": "45c10eaae41682c20d6c25e62a6bcb4f2a6b3b391181a7ae3a787a711b10bb20"
+  },
+  {
+    "key": "case-format.ja",
+    "version": "0.4.2",
+    "size": 5929,
+    "hash": "6719c719be93122c42856c2e02802e2cf2a3c1335d3ee4ff877c9df40691a4b6"
+  },
+  {
+    "key": "design.en",
+    "version": "0.4.2",
+    "size": 2524,
+    "hash": "cd1e144a77f44b58870ab93d4af7e220190535cdbcc3c3276b897ec5f307b425"
+  },
+  {
+    "key": "research.ja",
+    "version": "0.4.2",
+    "size": 1180,
+    "hash": "5f947db2a9aae3aa4d7bb139d50a9fc15cdc87ed871f6a9452b355206334e79c"
+  },
+  {
+    "key": "secretary.en",
+    "version": "0.4.2",
+    "size": 2700,
+    "hash": "d862039c1b79ffb6ebb4e8aac82ef5292bd91830b746ce17c26959b9ac725222"
+  },
+  {
+    "key": "case-format.en",
+    "version": "0.4.2",
+    "size": 14088,
+    "hash": "bc5f15134cff3f2d929219b0a90fc7d0c8ed9fa650c65e3ba2ec9166a914bd56"
+  },
+  {
+    "key": "design.ja",
+    "version": "0.4.2",
+    "size": 1356,
+    "hash": "fa1bd92c29cd26219ff91c51f4169e0d9720f742a46fd28896b87e15c0d3f599"
+  }
+]

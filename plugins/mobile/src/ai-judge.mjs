@@ -70,7 +70,8 @@ export const paceOf = (now, perDay) => {
 // 3 = 持ち主の 3 種類（選択肢が問いに合うか・問いの文が通じるか・情報が多すぎないか）を名指しで確かめる指示にした。前に通したカードも読み直す・
 // 4 = 仕組みが付ける元の課題・経緯・今の状態の写しを「詳しく」に分けて渡し、写しの量・書き方で差し戻させない。写しを理由にした前の差し戻しを読み直す）
 // 5 = 5 問目「対象に届くか」（開いて見られる URL・相手の元の問い・選択肢の名前の意味・あとでの時刻・切れた文）を足した（12-10 の TestFlight の 5 件・前に通したカードも読み直す）
-export const JUDGE_REV = 5;
+// 6: 既回答・事実の時点・独立した論点・送付の有無を判定に加える。
+export const JUDGE_REV = 6;
 export const sigOf = (base, view) => hash({ rev: JUDGE_REV, base, premise: str(view?.premise) });
 // カードの中身の形（return の判定を、key の違う同じ中身のカードへ持ち越す時の照らし合わせ・docs/review/2026-12-05-judge-repeat-scope.md）。
 // 外の問いの出どころは、同じ作業を新しい番号で出し直す事がある（12-04 の実物: 同じ題の承認待ちが約 25 分ごとに新しい番号になり、閉じては出直した）。その時に変わるのは
@@ -160,7 +161,10 @@ const dictOf = lang => DICT[lang === 'en' ? 'en' : 'ja'];
 // 束の本文: 固定の指示 + 乱数の境界で囲んだカードの中身（題・前提・問い・選択肢・元の課題の番号）
 export function batchBody({ cards, lang = 'ja', nonce }) {
   const d = dictOf(lang);
-  const out = [...d.head, ''];
+  const review = lang === 'en'
+    ? 'If the question itself is invalid, include "rewrite":true with return, even for permission cards with a supporting fact. Return (missing) requests that ignore prior answers or sent mail, confuse an old alert with the current state, omit impact research or ask downstream questions before a required delivery is known. Return (wording) if the subject, requester, operator or recipient is unclear. Return (options) if each item cannot be decided or edited independently. A separate final send approval for agreed text is valid. Never infer authorization.'
+    : '問い自体が不適切な場合は、許可依頼で事実を添えた場合も必ず return に "rewrite":true を付ける。既回答や送信済みを無視した聞き直し、古い通知と現在の状態の混同、影響調査の丸投げ、写真等の送付状況が未確認のまま先の段を聞く依頼は missing で return。問い単体の主語、依頼元・担当・宛先の区別が曖昧なら wording。独立した判断を項目ごとに選択・修正できなければ options。合意済みの文面を外に送るための最終承認とは区別する。回答から送信許可を推測しない。';
+  const out = [...d.head, review, ''];
   if (cards.some(c => c.oq?.aiMayAnswer?.length)) out.push(d.mayAnswer, '');
   out.push(d.fence(nonce), '', d.reply, '', '```json', JSON_SAMPLE, '```', '', d.cards, '');
   const note = len => d.cut(len, nonce);
@@ -171,7 +175,7 @@ export function batchBody({ cards, lang = 'ja', nonce }) {
     out.push(`${d.form}: ${d.forms[v.form] || v.form}${c.ident ? ` / ${d.issue}: ${one(c.ident, 60)}` : ''}${v.deadline ? ` / ${d.deadline}: ${one(v.deadline, 40)}` : ''}`);
     if (c.mine) out.push(d.mine);
     const split = typeof v.authoredPremise === 'string' && !!str(v.details).trim();
-    out.push(`${d.title_}: ${oneFor(v.title, BODY_MAX.title, note)}`, `${d.premise}:`, cutFor(split ? v.authoredPremise : v.premise, BODY_MAX.premise, note) || d.none, `${d.ask}:`, cutFor(v.ask, BODY_MAX.ask, note) || d.none);
+    out.push(`${d.title_}: ${oneFor(v.title, BODY_MAX.title, note)}`, `${d.premise}:`, cutFor(typeof v.authoredPremise === 'string' ? v.authoredPremise : v.premise, BODY_MAX.premise, note) || d.none, `${d.ask}:`, cutFor(v.ask, BODY_MAX.ask, note) || d.none);
     if (Array.isArray(v.questions)) {
       v.questions.forEach((q, i) => {
         out.push(`${d.ask} ${i + 1}: ${oneFor(q.ask, BODY_MAX.qask, note)}`);
@@ -247,7 +251,7 @@ export function normalizeVerdict(raw, card = {}) {
   // 許しを聞く形への事実つきの return: 差し戻さず、事実を前提に足して出す（許しは持ち主が出す）。
   // ただし持ち主の 3 種類（選択肢・問いの文・情報の量）を名指しした return は、事実を足しても直らないので差し戻す（codex P2）
   const named = kindOf(raw) !== 'missing';
-  if (fact && card.permission && !named) { premise = [premise, factLine(fact, evidence)].filter(Boolean).join('\n'); return { verdict: 'add', premise }; }
+  if (fact && card.permission && !named && raw?.rewrite !== true) { premise = [premise, factLine(fact, evidence)].filter(Boolean).join('\n'); return { verdict: 'add', premise }; }
   const why = reason || '判定の担当が、この中身だけでは答えられないと読みました（理由の文は書かれていません）';
   return { verdict: 'return', kind: kindOf(raw), detail: fact ? `${why} ${factLine(fact, evidence)}。${FACT_NOTE}` : why };
 }
@@ -418,7 +422,11 @@ export async function openAi({ state: prev, now, cfg, io, baseOf }) {
     // ---- 束を作る: 開いた束が無く、載せるカードがあり、一番古い待ちが batchWaitMs たったか batchMax 枚たまった時（1 日 perDay まで・10 枚未満は paceOf の内だけ） ----
     const waiting = [...rows.entries()].filter(([, r]) => r.p.tries < AI.triesMax).sort((a, b) => (a[1].p.bg ? 1 : 0) - (b[1].p.bg ? 1 : 0) || a[1].p.since - b[1].p.since);
     // 10 枚（AI.batchMax）たまっていない時は、その時刻までに使ってよい数（paceOf）の内だけ（会社の batchMax を下げた時の「たまったら待たない」も均した数の内だけ）。均す間に 30 分たったカードは今までどおり「AI の確かめ前」の印つきで出る
-    if (cfg.active && !batch && waiting.length && day.batches < L.perDay && (waiting.length >= AI.batchMax || (day.batches < paceOf(now, L.perDay) && (waiting.length >= L.batchMax || now - Math.min(...waiting.map(([, r]) => r.p.since)) >= L.batchWaitMs)))) {
+    // 持ち主の返事を受けて出し直したカード（ownerWaiting・relay.mjs の ownerJustReplied）がある時は、たまるのも均した数も待たない（1 日の上限 perDay は守る・0.23.5）。
+    // そのカードを束の先頭に置く（枚数・文字数の上限で落とさない）
+    const isOwnerWaiting = r => !!r.it.ownerWaiting && !r.p.bg;
+    waiting.sort((a, b) => Number(isOwnerWaiting(b[1])) - Number(isOwnerWaiting(a[1])));
+    if (cfg.active && !batch && waiting.length && day.batches < L.perDay && (waiting.length >= AI.batchMax || isOwnerWaiting(waiting[0][1]) || (day.batches < paceOf(now, L.perDay) && (waiting.length >= L.batchMax || now - Math.min(...waiting.map(([, r]) => r.p.since)) >= L.batchWaitMs)))) {
       // 1 束の文字数の上限（長い判断書が並んでも 1 run で読み切れる大きさに）。1 枚目は必ず載せる
       const take = [];
       let size = 0;

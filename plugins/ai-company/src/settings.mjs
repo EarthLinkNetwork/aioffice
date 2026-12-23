@@ -4,7 +4,7 @@
 
 const str = (v, n = 200) => (typeof v === 'string' ? v.trim().slice(0, n) : typeof v === 'number' ? String(v) : '');
 export const TONES = ['ok', 'warn', 'bad', 'muted'];
-const FRAMES_MAX = 20, ROWS_MAX = 10;
+const FRAMES_MAX = 20, ROWS_MAX = 10, CHARTS_MAX = 2, SERIES_MAX = 2, POINTS_MAX = 120;
 
 // 同じ origin の path だけを受ける（// と \ は別の host に解けるので断る）。{companyId} は画面が今の会社の id に置き換える
 export function samePath(v) {
@@ -14,10 +14,23 @@ export function samePath(v) {
 
 const pillOf = p => { const text = str(p?.text, 60); return text ? { text, tone: TONES.includes(p?.tone) ? p.tone : 'muted' } : null; };
 
+// 推移のグラフ。日の名前（labels）と同じ並びの値（points）。数でない値は「無い」（null）にして 0 にしない。値が 1 つも無い線・グラフは出さない
+const finite = v => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+export function chartOf(raw) {
+  const title = str(raw?.title, 80), labels = (Array.isArray(raw?.labels) ? raw.labels : []).slice(-POINTS_MAX).map(l => str(l, 20));
+  const cut = Array.isArray(raw?.labels) ? raw.labels.length - labels.length : 0;
+  const series = (Array.isArray(raw?.series) ? raw.series : []).slice(0, SERIES_MAX)
+    .map(s => ({ name: str(s?.name, 40), points: labels.map((_, i) => finite(s?.points?.[i + cut])) })).filter(s => s.name && s.points.some(v => v !== null));
+  if (!title || !labels.length || !series.length) return null;
+  const base = finite(raw?.base?.value);
+  return { title, labels, series, unit: str(raw?.unit, 10), good: ['up', 'down'].includes(raw?.good) ? raw.good : null, base: base === null ? null : { label: str(raw.base.label, 40) || '基準', value: base } };
+}
+
 // 枠の中身。設定に直に置いた物と、url の口が返した物の両方をこの形にそろえる
 export function frameBody(raw) {
   const rows = (Array.isArray(raw?.rows) ? raw.rows : []).slice(0, ROWS_MAX).map(r => ({ text: str(r?.text), pill: pillOf(r?.pill) })).filter(r => r.text);
-  return { big: str(raw?.big, 40) || null, pill: pillOf(raw?.pill), rows, note: str(raw?.note, 300) || null, at: str(raw?.at, 40) || null, href: samePath(raw?.href) };
+  const charts = (Array.isArray(raw?.charts) ? raw.charts : []).slice(0, CHARTS_MAX).map(chartOf).filter(Boolean);
+  return { big: str(raw?.big, 40) || null, pill: pillOf(raw?.pill), charts, rows, note: str(raw?.note, 300) || null, at: str(raw?.at, 40) || null, href: samePath(raw?.href) };
 }
 
 // 差し込む枠の記述子。中身は、設定に直に置く（big・pill・rows）か、同じ origin の口（url・例 /api/plugins/<別の plugin>/api/v1/frame?companyId={companyId}）から読む
@@ -57,6 +70,17 @@ export const SETTINGS_SCHEMA = {
           id: { type: 'string' }, title: { type: 'string' }, src: { type: 'string', title: 'Name of the source shown at the top right' }, size: { type: 'string', enum: ['normal', 'wide'] },
           order: { type: 'number', title: 'Position. Built-in frames: decide 10, activity 20, office 40, secretary 50, attention 60, mytasks 70, deptwork 90' },
           url: { type: 'string' }, big: { type: 'string' }, pill: PILL, note: { type: 'string' }, at: { type: 'string', title: 'When the content was measured' }, href: { type: 'string', title: 'Path on this origin to open for details' },
+          charts: {
+            type: 'array', maxItems: CHARTS_MAX, title: 'Trend lines (one y axis, up to 2 lines each). points follow labels; null is a day without a value',
+            items: {
+              type: 'object', required: ['title', 'labels', 'series'],
+              properties: {
+                title: { type: 'string' }, unit: { type: 'string' }, good: { type: 'string', enum: ['up', 'down'], title: 'Which direction is better' }, labels: { type: 'array', maxItems: POINTS_MAX, items: { type: 'string' } },
+                series: { type: 'array', maxItems: SERIES_MAX, items: { type: 'object', required: ['name', 'points'], properties: { name: { type: 'string' }, points: { type: 'array', maxItems: POINTS_MAX, items: { type: ['number', 'null'] } } } } },
+                base: { type: 'object', title: 'Horizontal reference line', properties: { label: { type: 'string' }, value: { type: 'number' } } },
+              },
+            },
+          },
           rows: { type: 'array', maxItems: ROWS_MAX, items: { type: 'object', properties: { text: { type: 'string' }, pill: PILL } } },
         },
       },

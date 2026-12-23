@@ -7,11 +7,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 import { createApi, registerBridge, BRIDGE_ROUTE_KEYS } from '../plugins/tasks/src/dispatch.mjs';
 import { registerHumanRoutes } from '../plugins/tasks/src/routes-human.mjs';
 import { TALK_ROUTES } from '../plugins/tasks/src/manifest.mjs';
 import { createBridge, bridgeRequestOf, actionCallOf, fitProjectDoc, projectCounts, BRIDGE_REQUEST_TYPE, APP_ACTIONS, projectDocId } from '../plugins/tasks/src/bridge.mjs';
-import { newOpener } from '../plugins/bridge-seal.mjs';
+import { watchFor } from '../plugins/tasks/src/lib/watch.mjs';
+import { newOpener, seal } from '../plugins/bridge-seal.mjs';
 import { parseMain, parseProject, todaySections, treeRows } from '../apps/mobile/src/tasks/logic.ts';
 import { fakeStore } from './tasks-fake-store.mjs';
 
@@ -57,7 +60,7 @@ function setup(seed = SEED) {
   const deps = { store: fake.store, ctx, now: () => NOW, hash: s => createHash('sha256').update(s).digest('hex'), cfgOf: async () => cfg, warn: () => {} };
   const stub = router => { for (const k of ['notes', 'note-decide', 'consult']) router.human(k, async () => ({ status: 200, body: { ok: true } })); for (const r of TALK_ROUTES) router.talk(r.routeKey, async () => ({ status: 200, body: { ok: true } })); router.system('tick', async () => ({ status: 200, body: { ok: true } })); };
   const api = createApi(deps, [registerHumanRoutes, stub, registerBridge]);
-  const bridge = createBridge({ runAs: api.runAs, now: () => NOW });
+  const bridge = createBridge({ runAs: api.runAs, store: fake.store, now: () => NOW });
   const opener = newOpener();
   let n = 0;
   const ev = (userId, op, over = {}) => ({ eventType: BRIDGE_REQUEST_TYPE, actorType: 'plugin', actorId: 'aioffice.mobile', companyId: 'c1', payload: { v: 1, requestId: `req-${(n++).toString().padStart(6, '0')}`, bindingId: 'bind-1', userId, key: opener.pub, op }, ...over });
@@ -65,6 +68,138 @@ function setup(seed = SEED) {
   const open = outs => outs.map(o => ({ kind: o.kind, value: opener.open(o.sealed, o.requestId), raw: o }));
   return { fake, api, bridge, ev, open, opener };
 }
+
+const moment = n => new Date(NOW + n * 60000).toISOString();
+const personal = t => [...t.due, ...t.doing, ...t.mine];
+const job = { title: 'Personal request', key: 'issue:job', issueId: 'job', state: 'todo', updatedAt: moment(0) };
+const child = { ...job, key: 'card:confirm', issueId: undefined, cardId: 'confirm', parentKey: job.key, threadId: 'topic', state: 'queued' };
+
+function connect(seed) {
+  const { fake, bridge, ev, open } = setup(seed);
+  async function sync(rows, { who = 'owner1', companyId = 'c1', wrong = false, plain = false } = {}) {
+    const event = ev(who, { kind: 'read' }, { companyId });
+    if (plain) event.payload.op.work = rows;
+    else if (rows) {
+      const { main } = await bridge.read(who, companyId);
+      assert.ok(main.workPub);
+      event.payload.op.workSeal = seal(main.workPub, wrong ? 'other-request' : event.payload.requestId, rows);
+    }
+    const raw = await bridge.handle(event);
+    assert.ok(!JSON.stringify(raw).includes('Personal request'));
+    const docs = open(raw);
+    const main = docs.find(r => r.kind === 'main').value.body;
+    const items = docs.filter(r => r.kind === 'doc').flatMap(r => r.value.body.items);
+    return { ...main, items };
+  }
+  return { fake, bridge, sync };
+}
+
+test('本人の依頼だけを封から読み、会社・人・仕事ごとに1件、親子とAIの順番と確認を保つ', async () => {
+  const { sync, fake } = connect();
+  assert.ok(!(await sync([job], { plain: true })).items.some(i => i.work));
+  const wrong = await sync([job], { wrong: true });
+  assert.equal(wrong.workFailed, true);
+  assert.ok(wrong.workPub && !wrong.items.some(i => i.work));
+  const first = await sync([job, child]);
+  assert.deepEqual(first.workAck, [job.key, child.key]);
+  const parent = first.items.find(i => i.work?.key === job.key);
+  assert.equal(parent.projectId, first.me.inboxProjectId);
+  assert.equal(first.today.ai.length, 1);
+  const ai = first.today.ai[0];
+  assert.equal(ai.parentId, parent.id);
+  assert.equal(ai.work.state, 'queued');
+  assert.equal(ai.work.threadId, 'topic');
+  assert.deepEqual(personal(first.today).filter(i => i.work).map(i => i.id), [parent.id]);
+  await sync([{ ...child, state: 'working', updatedAt: moment(1) }]);
+  const replay = await sync([job, child]);
+  assert.equal(replay.items.filter(i => i.work).length, 2);
+  assert.equal(replay.today.ai[0].work.state, 'working');
+  const ready = await sync([{ ...child, state: 'review', updatedAt: moment(2) }]);
+  assert.equal(ready.today.ai.length, 0);
+  assert.ok(personal(ready.today).some(i => i.id === ai.id && i.work?.state === 'review'));
+  const done = await sync([{ ...child, state: 'done', updatedAt: moment(3) }]);
+  assert.equal(done.items.find(i => i.id === ai.id).status, 'done');
+  assert.equal(done.items.find(i => i.id === parent.id).status, 'todo');
+  const other = await sync([job], { who: 'mate1' });
+  assert.equal(other.items.filter(i => i.work).length, 1);
+  assert.ok(!other.items.some(i => i.id === ai.id || i.id === parent.id));
+  assert.ok(!(await sync(null, { companyId: 'c2' })).items.some(i => i.id === parent.id));
+  await sync([job], { companyId: 'c2' });
+  assert.equal(fake.D.items.filter(i => i.title === job.title).length, 4);
+});
+
+test('登録の途中で失敗した写しは未完了に出さず、再送と並行した更新でも1件に保つ', async () => {
+  const { sync, fake } = connect();
+  const save = fake.store.setTickState;
+  fake.store.setTickState = (...a) => a[2].pending ? save(...a) : Promise.reject(new Error('write failed'));
+  const broken = await sync([job]);
+  assert.equal(broken.workFailed, true);
+  assert.deepEqual(broken.workAck, []);
+  assert.ok(!personal(broken.today).some(i => i.title === job.title));
+  fake.store.setTickState = save;
+  await Promise.all([sync([{ ...job, updatedAt: moment(1), state: 'failed' }]), sync([job])]);
+  const replay = await sync();
+  assert.equal(fake.D.items.filter(i => i.title === job.title).length, 1);
+  assert.deepEqual(personal(replay.today).filter(i => i.title === job.title).map(i => i.work.state), ['failed']);
+});
+
+test('本人の完了を戻さない。登録できなかった行だけ再送できる', async () => {
+  const { sync, bridge } = connect();
+  const first = await sync([{ ...job, state: 'working' }, { ...child, parentKey: 'issue:unknown' }]);
+  assert.equal(first.workFailed, true);
+  assert.deepEqual(first.workAck, [job.key]);
+  const itemId = first.today.ai[0].id;
+  const done = await bridge.act('owner1', 'c1', { id: 'action-done-1', clientActionId: 'done-1', actionId: 'patch', params: { itemId }, input: { status: 'done' } });
+  assert.equal(done.ok, true);
+  const next = await sync([{ ...job, state: 'review', updatedAt: moment(1) }]);
+  assert.equal(next.items.find(i => i.id === itemId).status, 'done');
+  assert.ok(!personal(next.today).some(i => i.id === itemId));
+});
+
+test('既存のAI依頼を再利用し、結果は確認待ちへ。元のタスクは未完了のまま', async () => {
+  const seed = structuredClone(SEED);
+  seed.handoffs.push({ id: 'handoff-1', itemId: 'itemXXXX01', state: 'open', byUserId: 'owner1', issueId: 'job', companyId: 'c1' });
+  const { sync, fake } = connect(seed);
+  const first = await sync();
+  assert.deepEqual(first.today.ai.map(i => i.id), ['itemXXXX01']);
+  const next = await sync([{ ...job, state: 'done' }]);
+  assert.equal(next.today.ai.length, 0);
+  assert.ok(personal(next.today).some(i => i.id === 'itemXXXX01' && i.work.state === 'review' && i.status === 'todo'));
+  assert.equal(fake.D.items.length, seed.items.length);
+});
+
+test('引き渡しは依頼した会社だけに出す。本人の完了後は結果確認も催促しない', async () => {
+  const seed = structuredClone(SEED);
+  seed.handoffs.push({ id: 'handoff-2', itemId: 'itemBBBB01', state: 'open', byUserId: 'owner1', issueId: 'job', companyId: 'c1' });
+  const { sync, fake } = connect(seed);
+  const another = await sync(null, { companyId: 'c2' });
+  const shared = await sync(null, { who: 'mate1' });
+  assert.deepEqual(another.today.ai, []);
+  assert.deepEqual(shared.today.ai, []);
+  assert.ok(!shared.items.some(i => i.work?.issueId));
+  fake.D.handoffs[0].state = 'finished';
+  const ready = await sync();
+  assert.ok(personal(ready.today).some(i => i.id === 'itemBBBB01' && i.work.state === 'review'));
+  fake.D.items.find(i => i.id === 'itemBBBB01').status = 'done';
+  const watch = watchFor({ userId: 'owner1', items: fake.D.items, ownProjectIds: new Set(['projShared1']), handoffs: fake.D.handoffs, now: NOW });
+  assert.deepEqual(watch.handoffDone, []);
+});
+
+test('昨日の続きは本人の期限超過と開始予定だけ。AI待ちと完了は催促と今日から除く', async () => {
+  const seed = structuredClone(SEED);
+  const add = (id, patch) => seed.items.push(t(id, 'inboxOwner1', id, patch));
+  add('yesterday', { startDate: '2026-12-17' });
+  add('late-item', { dueDate: '2026-12-16' });
+  add('old-done', { dueDate: '2026-12-17', status: 'done' });
+  add('ai-waiting', { assigneeUserId: 'owner1', dueDate: '2026-12-17' });
+  seed.handoffs.push({ id: 'handoff-1', itemId: 'ai-waiting', state: 'claimed', byUserId: 'owner1', companyId: 'c1' });
+  const { sync } = connect(seed);
+  const { today } = await sync();
+  assert.deepEqual(today.carry.map(i => i.id).sort(), ['late-item', 'yesterday']);
+  const watch = watchFor({ userId: 'owner1', items: seed.items, ownProjectIds: new Set(['inboxOwner1']), handoffs: seed.handoffs, now: NOW });
+  assert.deepEqual(watch.overdue.map(i => i.id), ['late-item']);
+  assert.deepEqual(watch.yesterday.map(i => i.id), ['yesterday']);
+});
 
 test('(1) mobile の plugin が出した出来事だけを頼みとして受ける', () => {
   const { ev } = setup();
@@ -278,4 +413,75 @@ test('iPhone の今日には自分の物だけ。共有詳細では他の担当�
   assert.equal(get('itemBBBB01').progress.percent, 50);
   assert.equal(get('itemAAAA01').progress.percent, 100);
   assert.deepEqual((await read('stranger1')).ids, []);
+});
+
+test('自分が依頼した共有の結果は担当未設定でも本人の確認待ち',async()=>{
+  const { todayGroups }=await import('../plugins/tasks/src/lib/filter.mjs');
+  const { workView }=await import('../plugins/tasks/src/work.mjs');
+  const task=mine=>workView([],'c1').decorate({id:String(mine),kind:'task',status:'todo',projectId:'shared',handoff:{mine,state:'finished',companyId:'c1',issueId:'issue-1'}});
+  const today=todayGroups([task(true),task(false)],{now:NOW,userId:'owner1'});
+  assert.deepEqual(today.mine.map(i=>i.id),['true']);
+});
+
+test('名簿の持ち主だけが未指定の確認を受け取り、担当外の写しは非表示にして再担当で1件へ戻す', async()=>{
+  const {sync}=connect();
+  const card={...job,ownerOnly:true,key:'card:waiting',state:'review',cardId:'waiting'};
+  for(const opts of [{who:'mate1'},{companyId:'shared'}]){
+    const other=await sync([card],opts);
+    assert.deepEqual(other.workAck,[card.key]);
+    assert.ok(!other.items.some(i=>i.work));
+  }
+  const first=await sync([card,job]);
+  assert.equal(first.items.filter(i=>i.work).length,2);
+  const inactive=await sync([{...job,inactive:true,updatedAt:moment(1)}]);
+  assert.deepEqual(inactive.items.filter(i=>i.work).map(i=>i.work.key),[card.key]);
+  const next=await sync([{...job,title:'Reassigned',updatedAt:moment(2)}]);
+  assert.equal(next.items.filter(i=>i.work).length,2);
+  assert.equal(next.items.find(i=>i.work?.key===job.key).title,'Reassigned');
+  assert.equal(next.items.find(i=>i.work?.key===job.key).id,first.items.find(i=>i.work?.key===job.key).id);
+});
+
+test('別端末の取消が先着しても古い担当を復元せず、新たな担当だけを作る',async()=>{
+  const {sync}=connect();
+  const first=await sync([{...job,inactive:true,updatedAt:moment(2)}]);
+  assert.deepEqual(first.workAck,[job.key]);
+  const old=await sync([job]);
+  assert.ok(!old.items.some(i=>i.work));
+  const next=await sync([{...job,updatedAt:moment(3)}]);
+  assert.equal(next.items.filter(i=>i.work).length,1);
+});
+
+test('同期済みの孤立したカードを、同じIDのまま正しい案件に結び直す',async()=>{
+  const {sync}=connect();
+  const card={...child,parentKey:undefined,state:'review'};
+  const one=await sync([card]);
+  const updated={...card,parentKey:job.key,updatedAt:moment(2)};
+  for(const round of [[job,updated],[updated]]){
+    const doc=await sync(round);
+    const p=doc.items.find(x=>x.work?.key===job.key);
+    const children=doc.items.filter(x=>x.work?.key===card.key);
+    assert.equal(children.length,1);
+    assert.equal(children[0].id,one.items.find(x=>x.work?.key===card.key).id);
+    assert.equal(children[0].parentId,p.id);
+  }
+});
+
+test('変換を lib へ移しても、文書の物・完了の問いの形は前と同じ。画面からも読める（node の部品を引き込まない）', async () => {
+  const seed = { ...SEED, items: [...SEED.items.filter(i => i.id !== 'itemBBBB03'), t('itemCCCC01', 'projShared1', 'With an agent', { assigneeUserId: 'mate2', dueDate: '2026-12-20', dueTime: '10:30', note: 'n', location: 'Room' })],
+    handoffs: [{ id: 'handC00001', itemId: 'itemCCCC01', companyId: 'c1', agentId: 'ag1', issueId: 'job-c', byUserId: 'owner1', via: 'screen', state: 'open', seenAt: null }] };
+  const { bridge } = setup(seed);
+  const { main, parts } = await bridge.read('owner1', 'c1');
+  const { occ, detail, ...item } = parts.find(p => p.docId === projectDocId('projShared1')).body.items.find(i => i.id === 'itemCCCC01');
+  assert.equal(occ, undefined);
+  assert.equal(detail.note, 'n');
+  const yes = { status: true, edit: true, comment: true, archive: true, labels: true, assign: true, add: true };
+  assert.deepEqual(item, {
+    id: 'itemCCCC01', projectId: 'projShared1', parentId: null, kind: 'task', title: 'With an agent', note: 'n', status: 'todo', priority: 'medium',
+    startDate: null, dueDate: '2026-12-20', dueTime: '10:30', startsAt: null, endsAt: null, allDay: false, location: 'Room',
+    assigneeUserId: 'mate2', assigneeName: 'Viewer', recur: null, labelIds: [], sortKey: 0, completedAt: null, updatedAt: '2026-12-01T00:00:00.000Z', archived: false,
+    handoff: { state: 'open', agentName: null }, work: { key: 'issue:job-c', issueId: 'job-c', state: 'working' }, reminder: null,
+    progress: { done: 0, total: 0, percent: null, leafDone: 0, leafTotal: 0, leafPercent: null, bar: false, parentDoneOpen: 0, askComplete: false }, role: 'owner', assignee: false, can: yes,
+  });
+  assert.deepEqual(main.today.askComplete, [{ itemId: 'itemBBBB01', projectId: 'projShared1', title: 'Shared B', done: 1, total: 1 }]);
+  await build({ entryPoints: [fileURLToPath(new URL('../plugins/tasks/src/lib/app-item.mjs', import.meta.url))], bundle: true, platform: 'browser', format: 'esm', write: false, logLevel: 'silent' });
 });

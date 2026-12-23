@@ -26,7 +26,7 @@ const route = (routeKey, method, path) => ({ routeKey, method, path, auth: 'boar
 export default {
   id: 'aioffice.secretary',
   apiVersion: 1,
-  version: '0.4.0',
+  version: '0.5.0',
   displayName: 'AI Office secretary rounds',
   description: 'Once an hour (or at the interval set in roundIntervalMinutes) the secretary looks over what happened in the office, looks into what matters with its tools, and proposes what to check or do. It only proposes; the owner replies with a comment and the next round follows that.',
   author: 'AI Office',

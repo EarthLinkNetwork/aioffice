@@ -1,4 +1,5 @@
 // ② 履歴（「履歴 ›」から）: その担当との話の一覧（新しい順）。「＋ 新しい話」で新しい課題を作る（最初の発言で作る）。
+import {regularThreads} from '../chat/taskScope';
 import { useEffect, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView } from 'react-native';
 import type { NotifyClient, Thread } from '../notify/client';
@@ -13,7 +14,7 @@ export function Threads({ client, bindingId, agentId, onOpen, onToast }: {
   const [threads, setThreads] = useState<Thread[] | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const load = async () => {
-    try { setThreads(await client.listThreads(bindingId, agentId)); } catch { onToast('話の一覧を読めませんでした。引いてもう一度'); }
+    try { setThreads(regularThreads(await client.listThreads(bindingId, agentId))); } catch { onToast('話の一覧を読めませんでした。引いてもう一度'); }
   };
   useEffect(() => { load(); }, [bindingId, agentId]);
   return (

@@ -14,3 +14,10 @@ export function parseBindLink(url: string | null | undefined): string | null {
   }
   return null;
 }
+
+// URL 中の送り先を採用しない。端末接続用には中継が発行した一回限りの長い値が要る。
+export const devicePattern = /^[a-f0-9]{64}$/;
+export function parseDeviceLink(url?: string | null): string | null {
+  const match = /^aioffice:\/\/bind\?code=[A-Z0-9-]{4,40}&device=([0-9a-f]{64})$/.exec(url ?? '');
+  return match?.[1] ?? null;
+}

@@ -1,12 +1,16 @@
 // 画面に共通の部品（mock の .appbar・.sec・.btn・.pill・.sheet・.toast）
-import { useEffect, useRef, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, type ReactNode } from 'react';
 import { Animated, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions, type TextStyle, type ViewStyle } from 'react-native';
 import { font, tone, useColors } from './theme';
 import type { CardTag } from './card';
 
-export function T({ style, children, weight = 'ui', numberOfLines, selectable }: { style?: TextStyle | TextStyle[]; children: ReactNode; weight?: keyof typeof font; numberOfLines?: number; selectable?: boolean }) {
+export const FontsReady = createContext(false);
+
+export function T({ style, children, weight = 'ui', numberOfLines, selectable, onPress, href }: { style?: TextStyle | TextStyle[]; children: ReactNode; weight?: keyof typeof font; numberOfLines?: number; selectable?: boolean; onPress?: () => void; href?: string }) {
   const c = useColors();
-  return <Text selectable={selectable} numberOfLines={numberOfLines} style={[{ color: c.ink, fontFamily: font[weight], fontSize: 14, lineHeight: 21 }, style as TextStyle]}>{children}</Text>;
+  const web = href && Platform.OS === 'web' ? { href, hrefAttrs: { target: '_blank', rel: 'noopener noreferrer' } } : { onPress }; // web は本物のリンク（Enter で開く）
+  const ready = useContext(FontsReady);
+  return <Text {...web} accessibilityRole={onPress ? 'link' : undefined} selectable={selectable} numberOfLines={numberOfLines} style={[{ color: c.ink, fontFamily: ready ? font[weight] : undefined, fontWeight: !ready && (weight === 'bold' || weight === 'heavy') ? '700' : undefined, fontSize: 14, lineHeight: 21 }, style as TextStyle]}>{children}</Text>;
 }
 
 // 上の帯（mock の .bar）: 戻る・題・右の小さい文字（「履歴 ›」「会社の名前 ▾」「⚙️」など）
@@ -75,19 +79,44 @@ export function Btn({ label, onPress, variant, disabled, style, small }: { label
   );
 }
 
-// 下のタブ（mock の .tabs）。毎日使う 4 つ（並びと名前は src/chat/labels.ts）
+// タブ用の線画。端末の絵文字フォントや文字サイズで形が変わらないようにする。
+function TabIcon({id,color,selected}:{id:string;color:string;selected:boolean}) {
+  const line=selected?2:1.5;
+  const stroke={borderColor:color,borderWidth:line};
+  const rect=(left:number,top:number,width:number,height:number,radius=1)=>
+    <View style={{position:'absolute',left,top,width,height,borderRadius:radius,...stroke}}/>;
+  const bar=(left:number,top:number,width:number,angle=0)=>
+    <View style={{position:'absolute',left,top,width,height:line,backgroundColor:color,borderRadius:1,transform:[{rotate:angle+'deg'}]}}/>;
+  return <View accessible={false} style={{width:24,height:25}}>
+    {id==='inbox'?<>
+      {bar(5,4,14)}{bar(0,9,10,-75)}{bar(14,9,10,75)}
+      {bar(3,13,6)}{bar(15,13,6)}{bar(8,14,4,45)}{bar(12,14,4,-45)}
+      <View style={{position:'absolute',left:3,top:13,width:18,height:7,...stroke,borderTopWidth:0,borderBottomLeftRadius:2,borderBottomRightRadius:2}}/>
+    </>:id==='secretary'?<>
+      {rect(3,3,18,17,9)}{bar(2,18,6,-65)}{bar(3,19,6,-15)}
+    </>:id==='tasks'?<>
+      {rect(4,5,16,16,2)}{bar(4,9,16)}{bar(6,4,5,90)}{bar(13,4,5,90)}
+      {bar(8,15,4,45)}{bar(10,14,7,-42)}
+    </>:id==='daily'?<>
+      {rect(5,4,16,17,2)}{bar(-3,13,12,90)}{bar(9,8,8)}{bar(9,12,8)}{bar(9,16,5)}
+    </>:<>
+      {rect(4,3,11,18)}{rect(14,8,7,13)}
+      {bar(7,7,5)}{bar(7,11,5)}{bar(7,15,5)}{bar(16,11,3)}{bar(16,15,3)}
+    </>}
+  </View>;
+}
 export function TabBar({ tabs, current, onPress }: { tabs: { id: string; icon: string; label: string; badge?: number }[]; current: string; onPress: (id: string) => void }) {
   const c = useColors();
   const { fontScale } = useWindowDimensions();
   return (
-    <View key={fontScale} style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: c.line, backgroundColor: c.card }} accessibilityRole="tablist">
+    <View key={fontScale} style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: c.line, backgroundColor: c.screen }} accessibilityRole="tablist">
       {tabs.map(t => {
         const on = t.id === current;
         return (
-          <Pressable key={t.id} onPress={() => onPress(t.id)} accessibilityRole="tab" accessibilityState={{ selected: on }} style={{ flex: 1, alignItems: 'center', paddingTop: 7, paddingBottom: 2 }}>
-            <T style={{ fontSize: 19, lineHeight: 22 }}>{t.icon}</T>
+          <Pressable key={t.id} accessibilityLabel={t.badge ? t.label + " " + t.badge + "件" : t.label} onPress={() => onPress(t.id)} accessibilityRole="tab" accessibilityState={{ selected: on }} style={{ flex: 1, alignItems: 'center', minHeight: 56, paddingTop: 10, paddingBottom: 4 }}>
+            <TabIcon id={t.id} color={on?c.accent:c.sub} selected={on}/>
             <T weight={on ? 'bold' : 'ui'} style={{ fontSize: 11, color: on ? c.accent : c.sub }}>{t.label}</T>
-            {t.badge ? <View style={{ position: 'absolute', top: 3, left: '50%', marginLeft: 6, backgroundColor: c.urgent, borderRadius: 999, paddingHorizontal: 5 }}><T weight="bold" style={{ fontSize: 10, lineHeight: 16, color: '#fff' }}>{t.badge}</T></View> : null}
+            {t.badge ? <View style={{ position: 'absolute', top: 3, left: '50%', marginLeft: 8, backgroundColor: c.accent, borderRadius: 4, width:8, height:8 }} /> : null}
           </Pressable>
         );
       })}
@@ -97,10 +126,10 @@ export function TabBar({ tabs, current, onPress }: { tabs: { id: string; icon: s
 
 // 選択肢（mock の .opt: 左寄せ・名前と小さい説明・選ぶと枠が accent）
 // emphasis: 推奨の選択肢（太い accent の枠・薄い accent の地・太字で目立たせる）
-export function Opt({ label, note, selected, onPress, disabled, emphasis }: { label: string; note?: string; selected: boolean; onPress: () => void; disabled?: boolean; emphasis?: boolean }) {
+export function Opt({ label, note, selected, onPress, disabled, emphasis, multi }: { label: string; note?: string; selected: boolean; onPress: () => void; disabled?: boolean; multi?: boolean; emphasis?: boolean }) {
   const c = useColors();
   return (
-    <Pressable onPress={onPress} disabled={disabled} accessibilityRole="radio" accessibilityState={{ checked: selected, disabled }}
+    <Pressable onPress={onPress} disabled={disabled} accessibilityRole={multi?"checkbox":"radio"} accessibilityState={{ checked: selected, disabled }}
       style={({ pressed }) => ({ borderWidth: selected || emphasis ? 2 : 1, borderColor: selected || emphasis ? c.accent : c.line, backgroundColor: emphasis ? c.accent + '1a' : c.card, borderRadius: 12, paddingHorizontal: 12, paddingVertical: emphasis ? 12 : 9, gap: 1, opacity: disabled ? 0.45 : pressed ? 0.6 : 1 })}>
       <T weight={emphasis ? 'bold' : undefined}>{label}</T>
       {note ? <T style={{ color: c.sub, fontSize: 11.5 }}>{note}</T> : null}
@@ -108,10 +137,10 @@ export function Opt({ label, note, selected, onPress, disabled, emphasis }: { la
   );
 }
 
-export function Sheet({ visible, onClose, children }: { visible: boolean; onClose: () => void; children: ReactNode }) {
+export function Sheet({ visible, onClose, onDismiss, children }: { onDismiss?:()=>void; visible: boolean; onClose: () => void; children: ReactNode }) {
   const c = useColors();
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose} onDismiss={onDismiss}>
       {/* 小窓の中の文字の欄（却下の理由など）がキーボードに隠れないよう、キーボードの分だけ小窓を押し上げる（2026-11-16 実機で理由が書けなかった） */}
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
         <Pressable accessible={false} style={{ flex: 1, backgroundColor: '#0007', justifyContent: 'flex-end' }} onPress={onClose}>

@@ -20,11 +20,18 @@ export function sampleTasks(now: number) {
     t('itemExpo03', 'projExpo01', '印刷物を作る', { parentId: 'itemExpo01', status: 'doing', dueDate: addDays(today, 7), priority: 'high', progress: prog(1, 2), labelIds: ['labExpo001', 'labPrint01'], sortKey: 1,
       detail: { note: 'チラシ 500 部とパネル 2 枚。', comments: [{ by: '相手', at: '2026-12-12T07:20:00.000Z', body: '原稿を置きました。', via: 'screen' }], history: [{ by: 'わたし', at: '2026-12-15T00:02:00.000Z', action: 'status', via: 'screen', oldValue: { status: 'todo' }, newValue: { status: 'doing' } }], files: [{ name: 'チラシ_初稿.pdf', size: 2500000, kind: 'file' }] } }),
     t('itemExpo04', 'projExpo01', 'チラシの原稿', { parentId: 'itemExpo03', status: 'done', completedAt: '2026-12-12T00:00:00.000Z', assigneeName: '相手', assigneeUserId: 'mate', assignee: false }),
-    t('itemExpo05', 'projExpo01', '印刷の入稿', { parentId: 'itemExpo03', dueDate: today, sortKey: 1, labelIds: ['labPrint01'] }),
+    t('itemExpo05', 'projExpo01', '印刷の入稿', { work:{key:'demo-print',state:'working',threadId:'demo'}, parentId: 'itemExpo03', dueDate: today, sortKey: 1, labelIds: ['labPrint01'] }),
     t('itemExpo06', 'projExpo01', '印刷会社と打ち合わせ', { parentId: 'itemExpo03', kind: 'event', status: undefined, priority: undefined, cancelled: false, startsAt: jstIso(addDays(today, 1), '14:00'), endsAt: jstIso(addDays(today, 1), '15:00'), location: '印刷会社', sortKey: 2 }),
+    t('itemExpo10', 'projExpo01', '返信の下書きを確認する', {parentId:'itemExpo01',dueDate:today,dueTime:'16:00',work:{key:'demo-reply',state:'review',cardId:'c1',threadId:'demo'}}),
     t('itemExpo07', 'projExpo01', '当日の段取り表', { parentId: 'itemExpo01', status: 'waiting', dueDate: addDays(today, 9), sortKey: 2 }),
     t('itemExpo08', 'projExpo01', 'のぼりを作る', { parentId: 'itemExpo01', status: 'cancelled', sortKey: 3 }),
     t('itemExpo09', 'projExpo01', '出展料の支払い', { status: 'done', completedAt: '2026-12-10T00:00:00.000Z', sortKey: 1 }),
+    t('itemFlow01','projBox001','業務委託契約の更新',{dueDate:today,work:{key:'demo-flow',state:'todo',plan:{mode:'flow',steps:[
+      {title:'閲覧方法を選ぶ',done:true},{title:'契約内容を確認する',issueId:'demo-review',checks:['契約期間','契約金額','支払条件']},
+      {title:'契約への合意を承認する'},{title:'先方への送付記録を確認する'},{title:'先方の更新完了を確認する'},{title:'本人へ完了を知らせる'}
+    ]}}}),
+    t('itemFlow02','projBox001','契約書の条件を確認してください',{parentId:'itemFlow01',dueDate:today,work:{key:'demo-check',state:'review',issueId:'demo-review',cardId:'contract-demo'},
+      detail:{note:'契約期間と金額、支払日を前回の条件と照らし合わせます。',comments:[],history:[],files:[{kind:'file',name:'個別契約書（見本）.pdf',size:12345}]}}),
     t('itemSale01', 'projSale01', 'A 社へ提案書を送る', { status: 'doing', dueDate: addDays(today, -1), priority: 'high' }),
     t('itemSale02', 'projSale01', 'A 社との打ち合わせ', { kind: 'event', status: undefined, priority: undefined, cancelled: false, startsAt: jstIso(today, '10:00'), endsAt: jstIso(today, '11:00'), location: 'A 社 会議室', sortKey: 1 }),
     t('itemSale03', 'projSale01', '週の定例', { kind: 'event', status: undefined, priority: undefined, cancelled: false, startsAt: jstIso(addDays(today, -7), '09:00'), endsAt: jstIso(addDays(today, -7), '09:30'), recur: { freq: 'weekly', every: 1 }, sortKey: 2,
@@ -61,7 +68,7 @@ export function sampleMain(now: number, items: TItem[], results: { clientActionI
         .map(i => { const o = i.occ?.find(x => x.date === today); return o ? { ...i, startsAt: o.startsAt, endsAt: o.endsAt, occurrence: o.date } : i; }),
       due: live.filter(i => open(i) && i.dueDate && i.dueDate <= today),
       doing: live.filter(i => open(i) && i.status === 'doing' && i.assignee && !(i.dueDate && i.dueDate <= today)),
-      mine: [], askComplete: [],
+      ai: live.filter(i=>open(i)&&i.work?.state==='working'), mine: [], askComplete: [],
     },
     projects: [
       proj('projExpo01', '春の展示会', '#2c6bed', { audience: [{ userId: 'me', name: 'わたし', role: 'owner' }, { userId: 'mate', name: '相手', role: 'edit' }] }),

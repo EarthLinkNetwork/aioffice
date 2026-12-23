@@ -7,8 +7,11 @@
 // 文書の形（アプリの src/tasks/doc.ts が読む）: 主の文書（今日・プロジェクトの並び・完了率・しまった物）とプロジェクトごとの文書。
 // 完了率は plugin の 1 つの関数（lib/tree.mjs）で数えた物を書き、端末は数え直さない（仕様 11）。
 import { createHash } from 'node:crypto';
-import { seal, isSealKey } from '../../bridge-seal.mjs';
-import { isMine } from './lib/filter.mjs';
+import { seal, isSealKey, newOpener } from '../../bridge-seal.mjs';
+import { todayGroups, aiWaiting } from './lib/filter.mjs';
+import { appItem, progressOut, askCompleteOf } from './lib/app-item.mjs';
+import { isStale, laterByOther } from './lib/history.mjs';
+import { workView, syncWork } from './work.mjs';
 import { isUserId } from './lib/guard.mjs';
 import { eventOccurrences } from './lib/recur.mjs';
 import { jstDate, addDays, isDate, isTime } from './lib/dates.mjs';
@@ -56,27 +59,6 @@ export function bridgeRequestOf(e) {
 }
 
 // ---- 文書の形 ----
-const progressOut = p => (p ? { done: p.done, total: p.total, percent: p.percent, leafDone: p.leafDone, leafTotal: p.leafTotal, leafPercent: p.leafPercent, bar: !!p.bar, parentDoneOpen: p.parentDoneOpen || 0, askComplete: !!p.askComplete } : null);
-// 押せるか（仕様 24 の表を口が数えた my.can を、アプリのボタンの分だけに縮める。守りは口の側）
-const canOut = my => {
-  const c = my?.can || {};
-  return { status: !!c.item_status, edit: !!c.item_edit, comment: !!c.comment_add, archive: !!c.item_archive, labels: !!c.label_toggle, assign: !!c.assign_user, add: !!c.item_add };
-};
-export function appItem(o) {
-  const h = o.handoff;
-  return {
-    id: o.id, projectId: o.projectId, parentId: o.parentId ?? null, kind: o.kind, title: str(o.title, 500), note: str(o.noteExcerpt, 200),
-    ...(o.kind === 'event' ? { cancelled: !!o.cancelled } : { status: o.status, priority: o.priority }),
-    startDate: o.startDate ?? null, dueDate: o.dueDate ?? null, dueTime: o.dueTime ?? null,
-    startsAt: o.startsAt ?? null, endsAt: o.endsAt ?? null, allDay: !!o.allDay, location: str(o.location, 200),
-    assigneeUserId: o.assigneeUserId ?? null, assigneeName: o.assigneeName ?? null,
-    recur: o.recur ?? null, labelIds: Array.isArray(o.labelIds) ? o.labelIds : [], sortKey: o.sortKey ?? 0,
-    completedAt: o.completedAt ?? null, updatedAt: o.updatedAt ?? null, archived: !!o.archivedAt,
-    handoff: h ? { state: h.state, agentName: h.agentName ?? null } : null,
-    reminder: o.reminder ? { remindAt: o.reminder.remindAt ?? null, minutesBefore: o.reminder.minutesBefore ?? null } : null,
-    progress: progressOut(o.progress), role: o.my?.role ?? 'view', assignee: !!o.my?.assignee, can: canOut(o.my),
-  };
-}
 // 繰り返しの予定の回（見ている範囲の回を決まりから数える。仕様 3 の 3 つ目）。端末は前後の月だけを並べる
 export function occurrencesOf(items, today) {
   const split = new Map();
@@ -135,7 +117,7 @@ export function projectCounts(items, { today, userId }) {
     tasks: tasks.length, events: live.filter(i => i.kind === 'event').length,
     dueToday: open.filter(i => i.dueDate === today).length, late: open.filter(i => i.dueDate && i.dueDate < today).length,
     cancelled: tasks.filter(i => i.status === 'cancelled').length, handoff: tasks.filter(i => i.handoff && (i.handoff.state === 'open' || i.handoff.state === 'claimed')).length,
-    mine: open.filter(i => i.assigneeUserId === userId).length,
+    mine: open.filter(i => i.assigneeUserId === userId && !aiWaiting(i)).length,
   };
 }
 
@@ -150,6 +132,7 @@ export function mainDocOf({ me, projects, today, archived, at }) {
       date: today.today,
       events: cut(today.events).map(e => ({ ...appItem(e.item), startsAt: e.startsAt, endsAt: e.endsAt, occurrence: e.occurrence ?? null })),
       due: cut(today.due).map(appItem), doing: cut(today.doing).map(appItem), mine: cut(today.mine).map(appItem),
+      ai: cut(today.ai).map(appItem), carry: cut(today.carry).map(appItem),
       askComplete: cut(today.askComplete),
     },
     projects,
@@ -200,7 +183,19 @@ export function resultOf(res) {
 
 // ---- 頼みを処理する ----
 // runAs(userId, companyId, routeKey, { params, query, body }): dispatch.mjs の runAs。now: () => ms。hash: 文字 → hex
-export function createBridge({ runAs, now = Date.now, hash = s => createHash('sha256').update(String(s)).digest('hex') }) {
+export function createBridge({ runAs, store, now = Date.now, hash = s => createHash('sha256').update(String(s)).digest('hex') }) {
+  let opener;
+  const writing = new Map();
+  // 同じ人・同じ会社へ端末が二つから届いても古い状態で戻さない。
+  async function merge(args) {
+    const key = JSON.stringify([args.companyId, args.me.userId]);
+    const prev = writing.get(key);
+    const current = Promise.resolve(prev).catch(() => {}).then(async () =>
+      syncWork({ ...args, store, hash, links: await store.workLinks(args.me.userId) }));
+    writing.set(key, current);
+    try { return await current; }
+    finally { if (writing.get(key) === current) writing.delete(key); }
+  }
   async function pagesOf(call, projectId) {
     const out = [];
     let cursor = '0';
@@ -237,11 +232,20 @@ export function createBridge({ runAs, now = Date.now, hash = s => createHash('sh
     return map;
   }
 
-  async function read(userId, companyId) {
+  async function read(userId, companyId, request) {
     const call = (k, o) => runAs(userId, companyId, k, o);
-    const me = await call('me');
+    opener ??= newOpener();
+    const hasSeal = request?.op.workSeal !== undefined;
+    const batch = hasSeal ? opener.open(request.op.workSeal, request.requestId) : null;
+    const me = await call('me', { query: { matchWork: Array.isArray(batch) } });
     if (me.status !== 200) return { error: resultOf(me) };
-    const [pr, td, ar] = await Promise.all([call('projects'), call('today'), call('archived')]);
+    let receipt = {};
+    if (hasSeal) receipt = Array.isArray(batch) && store
+      ? await merge({ rows: batch, me: me.body, companyId, call }).catch(() => ({ workFailed: true }))
+      : { workFailed: true };
+    const [pr, ar, links] = await Promise.all([call('projects'), call('archived'), store ? store.workLinks(userId) : []]);
+    const view = workView(links, companyId, me.body.workOwner);
+    const all = [];
     if (pr.status !== 200) return { error: resultOf(pr) };
     const at = new Date(now()).toISOString();
     const today = jstDate(now());
@@ -250,16 +254,14 @@ export function createBridge({ runAs, now = Date.now, hash = s => createHash('sh
     const askComplete = [];
     const own = new Set((pr.body.projects || []).filter(p => p.role === 'owner').map(p => p.id));
     for (const p of pr.body.projects || []) {
-      const outs = await pagesOf(call, p.id);
+      const outs = view.apply(await pagesOf(call, p.id));
+      all.push(...outs);
       const lr = await call('labels', { query: { projectId: p.id } });
       const labelsBody = lr.status === 200 ? lr.body : { labels: [], mine: [], owners: {} };
       const details = await detailsOf(call, userId, outs);
       const occ = occurrencesOf(outs, today);
       const items = outs.map(o => ({ ...appItem(o), ...(occ.has(o.id) ? { occ: occ.get(o.id) } : {}), ...(details.has(o.id) ? { detail: details.get(o.id) } : {}) }));
-      for (const i of items) {
-        if (!i.progress?.askComplete || !i.can.status || i.archived || !isMine(i, userId, own)) continue;
-        askComplete.push({ itemId: i.id, projectId: p.id, title: i.title, done: i.progress.done, total: i.progress.total });
-      }
+      askComplete.push(...askCompleteOf(items, { userId, ownProjectIds: own }));
       // 付け外しの候補: 持ち主の集まりのうち、自分の物（持ち主）か、見える物に付いている物（編集の相手）。仕様 4
       const toggle = p.role === 'owner' ? labelsBody.mine || [] : (labelsBody.owners || {})[p.ownerUserId] || [];
       const labelShape = l => ({ id: l.id, name: str(l.name, 100), color: str(l.color, 20), ownerName: l.ownerName ?? null });
@@ -279,9 +281,10 @@ export function createBridge({ runAs, now = Date.now, hash = s => createHash('sh
     }
     const main = mainDocOf({
       me: me.body, projects: rows, at,
-      today: { ...(td.status === 200 ? td.body : { today, events: [], due: [], doing: [], mine: [] }), askComplete },
-      archived: ar.status === 200 ? ar.body : { items: [] },
+      today: { ...todayGroups(all, { now: now(), userId, ownProjectIds: own }), askComplete },
+      archived: { items: (ar.status === 200 ? ar.body.items || [] : []).filter(view.visible) },
     });
+    Object.assign(main, { workPub: opener.pub, workOwner: me.body.workOwner === true }, receipt);
     return { parts, main };
   }
 
@@ -290,11 +293,10 @@ export function createBridge({ runAs, now = Date.now, hash = s => createHash('sh
     if (typeof rowVersion !== 'string' || !rowVersion) return null;
     const one = await call('item', { params: { itemId } });
     if (one.status !== 200) return null; // 見えない・無い物は書く口が同じ答えで断る
-    const cur = String(one.body.item?.updatedAt ?? '');
-    if (!cur || cur <= rowVersion) return null;
+    if (!isStale(one.body.item?.updatedAt, rowVersion)) return null;
     const hi = await call('history', { params: { itemId } });
-    const later = (hi.status === 200 ? hi.body.events || [] : []).filter(e => String(e.createdAt ?? '') > rowVersion && e.actorUserId !== userId);
-    return later.length ? { ok: false, reason: `changed_by_other:${str(later[0].actorName ?? '', 60)}` } : null;
+    const later = laterByOther(hi.status === 200 ? hi.body.events : [], { userId, rowVersion });
+    return later ? { ok: false, reason: `changed_by_other:${str(later.actorName ?? '', 60)}` } : null;
   }
 
   async function act(userId, companyId, row) {
@@ -318,7 +320,7 @@ export function createBridge({ runAs, now = Date.now, hash = s => createHash('sh
       const result = await act(r.userId, r.companyId, row);
       return [out('action', { actionRowId: str(row.id, 200), clientActionId: str(row.clientActionId, 200), result })];
     }
-    const got = await read(r.userId, r.companyId);
+    const got = await read(r.userId, r.companyId, r);
     if (got.error) return [out('error', got.error)];
     return [...got.parts.map(p => out('doc', p)), out('main', { body: got.main, docIds: got.parts.map(p => p.docId) })];
   }

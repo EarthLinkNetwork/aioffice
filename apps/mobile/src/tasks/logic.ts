@@ -15,7 +15,10 @@ export type Detail = {
   history: { by: string | null; at: string | null; action: string; via: string; oldValue: unknown; newValue: unknown }[];
   files: { name: string; size: number; kind: 'file' | 'url' }[];
 };
+const workStates = ['queued', 'working', 'review', 'done', 'failed', 'todo'] as const;
+type Work = { plan?: WorkPlan; key: string; state: typeof workStates[number]; issueId?: string; cardId?: string; requestVersion?:string; threadId?: string };
 export type TItem = {
+  work?: Work;
   id: string; projectId: string; parentId: string | null; kind: 'task' | 'event'; title: string; note: string;
   status?: Status; priority?: Priority; cancelled?: boolean;
   startDate: string | null; dueDate: string | null; dueTime: string | null; startsAt: string | null; endsAt: string | null; allDay: boolean; location: string;
@@ -35,8 +38,9 @@ export type TProject = {
 };
 export type ActionResult = { clientActionId: string | null; ok: boolean; reason: string | null; at: string };
 export type MainDoc = {
+  workFailed?: boolean;
   me: { userId: string; name: string | null; inboxProjectId: string | null };
-  today: { date: string; events: TItem[]; due: TItem[]; doing: TItem[]; mine: TItem[]; askComplete: { itemId: string; projectId: string; title: string; done: number; total: number }[] };
+  today: { carry?: TItem[]; ai?: TItem[]; date: string; events: TItem[]; due: TItem[]; doing: TItem[]; mine: TItem[]; askComplete: { itemId: string; projectId: string; title: string; done: number; total: number }[] };
   projects: TProject[];
   archived: { items: { id: string; projectId: string; kind: string; title: string; canRestore: boolean }[] };
   results: ActionResult[];
@@ -61,6 +65,11 @@ function itemOf(x: any): TItem | null {
     assigneeUserId: sn(x.assigneeUserId), assigneeName: sn(x.assigneeName), recur: isObj(x.recur) ? { freq: s(x.recur.freq), every: Number(x.recur.every) || 1 } : null,
     labelIds: arr(x.labelIds, v => (typeof v === 'string' ? v : null)), sortKey: Number(x.sortKey) || 0,
     completedAt: sn(x.completedAt), updatedAt: sn(x.updatedAt), archived: !!x.archived,
+    ...(isObj(x.work) && sn(x.work.key) && workStates.includes(x.work.state) ? { work: {
+      key: x.work.key, ...(x.work.plan ? {plan:parsePlan(x.work.plan)}:{}), state: x.work.state, issueId: sn(x.work.issueId) ?? undefined,
+      cardId: sn(x.work.cardId) ?? undefined, threadId: sn(x.work.threadId) ?? undefined,
+      ...(sn(x.work.requestVersion)?{requestVersion:x.work.requestVersion}:{}),
+    } } : {}),
     handoff: isObj(x.handoff) ? { state: s(x.handoff.state), agentName: sn(x.handoff.agentName) } : null,
     reminder: isObj(x.reminder) ? { remindAt: sn(x.reminder.remindAt), minutesBefore: typeof x.reminder.minutesBefore === 'number' ? x.reminder.minutesBefore : null } : null,
     progress: isObj(x.progress) ? x.progress as Progress : null,
@@ -82,9 +91,10 @@ export function parseMain(body: unknown): MainDoc | null {
   const t = isObj(body.today) ? body.today : {};
   const counts = (c: any): Counts => ({ tasks: Number(c?.tasks) || 0, events: Number(c?.events) || 0, dueToday: Number(c?.dueToday) || 0, late: Number(c?.late) || 0, cancelled: Number(c?.cancelled) || 0, handoff: Number(c?.handoff) || 0, mine: Number(c?.mine) || 0 });
   return {
+    workFailed: body.workFailed === true,
     me: { userId: body.me.userId, name: sn(body.me.name), inboxProjectId: sn(body.me.inboxProjectId) },
     today: {
-      date: s(t.date), events: arr(t.events, itemOf), due: arr(t.due, itemOf), doing: arr(t.doing, itemOf), mine: arr(t.mine, itemOf),
+      carry: arr(t.carry, itemOf), ai: arr(t.ai, itemOf), date: s(t.date), events: arr(t.events, itemOf), due: arr(t.due, itemOf), doing: arr(t.doing, itemOf), mine: arr(t.mine, itemOf),
       askComplete: arr(t.askComplete, a => (isObj(a) && typeof a.itemId === 'string' ? { itemId: a.itemId, projectId: s(a.projectId), title: s(a.title), done: Number(a.done) || 0, total: Number(a.total) || 0 } : null)),
     },
     projects: arr(body.projects, p => (isObj(p) && typeof p.id === 'string' && typeof p.docId === 'string' ? {
@@ -346,3 +356,145 @@ export function historyLine(h: Detail['history'][number]): string {
 }
 export const timeLabel = (iso: string | null): string => (iso ? `${dateLabel(jstDateOf(iso)).replace(/（.）/, '')} ${jstTime(iso)}` : '');
 export const newClientActionId = (): string => `ta-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+export function isWithAI(x: TItem) {
+  return x.work ? x.work.state === 'queued' || x.work.state === 'working'
+    : x.handoff?.state === 'open' || x.handoff?.state === 'claimed';
+}
+
+// 旧形式では同じ依頼が複数の欄に出る。親の進捗値はサーバーの値を使い、子と親を重ねて数えない。
+function plannedParent(x:TItem, byId:Map<string,TItem>){
+  const seen=new Set([x.id]);
+  let parent=x.parentId;
+  while(parent && !seen.has(parent)){
+    seen.add(parent);
+    const p=byId.get(parent);
+    if(!p||p.projectId!==x.projectId) return;
+    if(p.work?.plan) return p;
+    parent=p.parentId;
+  }
+}
+
+export function personalWork(m: MainDoc) {
+  const t = m.today;
+  const unique = new Map<string,TItem>();
+  for (const x of [...t.due, ...t.doing, ...t.mine, ...(t.carry ?? []), ...(t.ai ?? [])]) {
+    if (x.kind !== 'task' || x.archived || x.status === 'done' || x.status === 'cancelled') continue;
+    // today.ai は元のプロジェクトの所有者にかかわらず、依頼した本人宛て。
+    const delegated = (t.ai?.includes(x) && isWithAI(x)) ||
+      (!x.assigneeUserId && x.handoff && (x.work?.state==='review' || x.work?.state==='failed'));
+    if (!delegated && (x.assigneeUserId ? x.assigneeUserId !== m.me.userId : x.role !== 'owner')) continue;
+    unique.set(x.id,withPersonalPlan(x,unique.get(x.id)));
+  }
+  const all = [...unique.values()];
+  const ai = all.filter(isWithAI);
+  const parents = new Set(all.filter(x=>!isWithAI(x)).map(x=>x.parentId));
+  const mine = all.filter(x=>!isWithAI(x) && (!parents.has(x.id) || x.work?.state === 'review' || x.work?.state === 'failed'));
+  const groups = new Map<string,{parent?:TItem; items:TItem[]}>();
+  for (const x of mine) {
+    const p = x.parentId ? unique.get(x.parentId) : undefined;
+    const parent = plannedParent(x,unique) ?? (p?.projectId === x.projectId ? p : undefined);
+    const key = parent?.id ?? x.id;
+    const group = groups.get(key) ?? {parent,items:[] as TItem[]};
+    group.items.push(x);
+    groups.set(key,group);
+  }
+  const carried = new Set(t.carry?.map(x=>x.id));
+  const late = mine.filter(x => (x.dueDate && x.dueDate < t.date) || carried.has(x.id));
+  const review = mine.filter(x=>x.work?.state === 'review' || x.work?.state === 'failed');
+  return {all, ai, mine, groups:[...groups.values()], late, review};
+}
+export function linkedCardTask(m:MainDoc|null, id:string, project:TItem[]=[]) {
+  if (!m || !id) return null;
+  const all=caseItems(m,project);
+  const matches=all.filter(x=>x.work?.cardId===id);
+  if (matches.length!==1) return null;
+  const x=matches[0];
+  return plannedParent(x,new Map(all.map(i=>[i.id,i]))) ?? x;
+}
+
+export type PlanStep = {title:string; issueId?:string; done?:boolean; checks?:string[]};
+export type WorkPlan = {mode:'flow'|'checklist'; steps:PlanStep[]};
+function parsePlan(v:unknown):WorkPlan|undefined {
+  if (!isObj(v) || !['flow','checklist'].includes(v.mode) || !Array.isArray(v.steps) || !v.steps.length || v.steps.length>20) return;
+  const steps:PlanStep[]=[];
+  for (const r of v.steps) {
+    if (!isObj(r) || !sn(r.title) || r.title.length>80) return;
+    steps.push({title:r.title,done:r.done===true,issueId:sn(r.issueId)??undefined,
+      checks:arr(r.checks,sn).slice(0,12)});
+  }
+  return {mode:v.mode,steps};
+}
+
+// 正本の工程だけで順番を決める。先に届いた次工程のカードやローカルの印では解錠しない。
+export function planView(root:TItem, items:TItem[]) {
+  const plan=root.work?.plan;
+  if (!plan) return null;
+  const sequential=plan.mode==='flow';
+  const current=plan.steps.findIndex(s=>!s.done);
+  const byId=new Map(items.map(t=>[t.id,t]));
+  byId.set(root.id,root);
+  const children=items.filter(t=>plannedParent(t,byId)?.id===root.id &&
+    !t.archived && t.status!=='done' && t.status!=='cancelled' && !isWithAI(t));
+  const rows=plan.steps.map((s,i)=>{
+    const locked=sequential && current!==-1 && i>current;
+    const matches=children.filter(t=>s.issueId && t.work?.issueId===s.issueId);
+    // 旧形式の同じ工程には中間の親とその確認依頼が並ぶ。回答先の一意性は確認依頼だけで決める。
+    const cards=matches.filter(t=>t.work?.cardId);
+    const choices=locked || s.done ? [] : cards.length?cards:matches;
+    const target=choices.length===1?choices[0]:undefined;
+    return {...s,locked,target,choices};
+  });
+  const remaining=children.filter(t=>!plan.steps.some(s=>s.issueId && s.issueId===t.work?.issueId));
+  const reviews=rows.flatMap(r=>r.choices.filter(x=>x.work?.cardId));
+  const decision=reviews.length===1&&rows.some(r=>r.target===reviews[0])?reviews[0]:undefined;
+  return {rows,children,sequential,current,remaining,decision,done:rows.filter(s=>s.done).length};
+}
+
+// プロジェクト横断でも本人の範囲を保つ。共有予定は今日と同じく閲覧可能な分を含める。
+export function personalItems(items:TItem[], m:MainDoc) {
+  const assigned = new Map(personalWork(m).all.map(x=>[x.id,x]));
+  return items.filter(x=>!x.archived && x.status!=='done' && x.status!=='cancelled' &&
+    (x.kind==='event' || (x.assigneeUserId ? x.assigneeUserId===m.me.userId : x.role==='owner' || assigned.has(x.id))))
+    .map(x=>withPersonalPlan(x,assigned.get(x.id)));
+}
+
+// 工程は本人の主文書だけに配信される。権限・担当・メモは引き続き詳細の行を使う。
+export function withPersonalPlan(x:TItem, summary?:TItem):TItem {
+  if (!x.work || x.work.plan || !summary?.work?.plan || x.id!==summary.id ||
+      x.projectId!==summary.projectId || x.work.key!==summary.work.key ||
+      x.work.issueId!==summary.work.issueId) return x;
+  return {...x,work:{...x.work,plan:summary.work.plan}};
+}
+
+// 今日の要約に未収録の親子を補う。担当変更・完了の判定は詳細の行で上書きする。
+export function caseItems(m: MainDoc, project: TItem[]) {
+  const known = new Map(personalWork(m).all.map(t=>[t.id,t]));
+  for (const t of project) known.set(t.id,t);
+  return personalItems([...known.values()],m);
+}
+
+export function lockedStep(item:TItem, items:TItem[]) {
+  if(!item.parentId || !item.work?.issueId) return false;
+  const plan=plannedParent(item,new Map(items.map(i=>[i.id,i])))?.work?.plan;
+  if(plan?.mode!=='flow') return false;
+  const at=plan.steps.findIndex(s=>s.issueId===item.work?.issueId);
+  const first=plan.steps.findIndex(s=>!s.done);
+  return at>=0 && first>=0 && at>first;
+}
+
+// 会社の確認依頼では、親階層を読み切るまで後続の判断を開かない。
+export function parentPending(item:TItem, items:TItem[]) {
+  if(!item.parentId || !item.work?.issueId) return false;
+  const byId=new Map(items.map(i=>[i.id,i]));
+  const seen=new Set([item.id]);
+  let id:string|null=item.parentId;
+  while(id){
+    const p=byId.get(id);
+    if(!p || p.projectId!==item.projectId || seen.has(id)) return true;
+    if(p.work?.plan) return false;
+    seen.add(id);
+    id=p.parentId;
+  }
+  return false;
+}

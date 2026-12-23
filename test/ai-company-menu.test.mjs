@@ -38,6 +38,6 @@ test('設定の URL は同じ origin の path だけ。枠の中身は決まっ�
   assert.equal(samePath('/news/office/?co=a'), '/news/office/?co=a');
   for (const x of ['//evil.example', '/\\evil.example', 'https://evil.example', 'javascript:alert(1)', '/a b', '', null]) assert.equal(samePath(x), null, String(x));
   const f = frameOf({ id: 'cost', title: '費用', size: 'huge', big: 12, pill: { text: '52%', tone: 'pink' }, rows: [{ text: 'A' }, { nope: 1 }], url: 'https://evil.example', extra: 'x' });
-  assert.deepEqual(f, { id: 'x:cost', title: '費用', src: 'plugin', size: 'normal', order: 100, custom: true, url: null, body: { big: '12', pill: { text: '52%', tone: 'muted' }, rows: [{ text: 'A', pill: null }], note: null, at: null, href: null } });
+  assert.deepEqual(f, { id: 'x:cost', title: '費用', src: 'plugin', size: 'normal', order: 100, custom: true, url: null, body: { big: '12', pill: { text: '52%', tone: 'muted' }, charts: [], rows: [{ text: 'A', pill: null }], note: null, at: null, href: null } });
   assert.equal(frameOf({ id: 'x' }), null);
 });

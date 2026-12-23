@@ -49,8 +49,9 @@ test('G1: アプリの連問の画面は、問いの説明・選択肢の説明�
   assert.match(body, /q\.help/);
   assert.match(body, /o\.description/);
   assert.match(body, /q\.freeLabel/);
-  assert.match(body, /<TalkButton/);
-  assert.match(src, /<Questions card=\{card\} onAct=\{onAct\} onBack=\{onBack\} talk=\{talk\} \/>/);
+  assert.ok(src.includes('<Questions key={revision} card={card} onAct={onAct} onBack={onBack}/>'));
+  assert.ok(src.includes("['chat','会話履歴']") && src.includes("<CardTalk talk={talk} cardId={card.id} visible={pane==='chat'}"));
+  assert.doesNotMatch(body, /<TalkButton/);
 });
 
 test('G3: お知らせの行の番号は、行の頭に番号が無い時だけ付ける（古い plugin が付けた番号と重ねない）', () => {

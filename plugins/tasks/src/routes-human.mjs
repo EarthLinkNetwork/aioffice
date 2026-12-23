@@ -9,10 +9,12 @@ import { checkItemInput, checkNameColor, checkFile, checkChunk, isHttpUrl, isId,
 import { indexItems, progressOfItem, progressOfProject, checkPlacement, duplicatePlan, sortKeyAtEnd, sortKeyBetween, heightOf, ancestorsOf } from './lib/tree.mjs';
 import { normalizeFilter, applyFilter, sortItems, facets, todayGroups, SORTS } from './lib/filter.mjs';
 import { calendarEntries } from './lib/calendar.mjs';
-import { lastOpOf, diffOf } from './lib/history.mjs';
+import { lastOpOf, diffOf, isStale, laterByOther } from './lib/history.mjs';
 import { eventOccurrences } from './lib/recur.mjs';
 import { jstDate, isDate, daysBetween } from './lib/dates.mjs';
 import { checkChunkBody, checkFileMeta } from './files.mjs';
+import { workView, isWorkOwner } from './work.mjs';
+import { appItem, askCompleteOf } from './lib/app-item.mjs';
 // 書く操作の中身は core.mjs（秘書の口も同じ関数を通る）
 import {
   HANDOFF_ORIGIN, RETAKE_MS, viaOf, makeOp, writeEvents, refuseAfter, audienceFor, ownerLabelIds, checkLabelIds, patchCore, moveCore,
@@ -77,6 +79,13 @@ async function itemCtx(req, deps, rows, index = null) {
   const agentNames = [...hmap.values()].some(h => h.companyId === req.input.companyId) ? await agentNamesOf(req, deps) : new Map();
   return { index: index || indexItems(rows), viewer: req.scope.userId, roster: req.roster, companyId: req.input.companyId, hmap, agentNames };
 }
+// AI の仕事との結び付き。人は本体の認証で決まった scope、会社は本体が確かめた companyId だけを使う。
+// 別の会社の写し・持ち主限定・担当が外れた写しを除き、残りに work を付ける。仲立ちの口は bridge.mjs が自分で掛けるので、ここでは素通し
+async function workOf(req, deps) {
+  if (req.via === 'bridge') return { visible: () => true, apply: list => list };
+  const { companyId } = req.input;
+  return workView(await deps.store.workLinks(req.scope.userId), companyId, isWorkOwner(req, companyId, req.scope.userId));
+}
 const canMap = who => Object.fromEntries(ACTIONS.map(a => [a, can(a, who).ok === true]));
 export function itemOut(row, c, full = false) {
   const role = row.role;
@@ -90,7 +99,7 @@ export function itemOut(row, c, full = false) {
     assigneeUserId: row.assigneeUserId, assigneeName: row.assigneeUserId ? c.roster.nameOf(row.assigneeUserId) ?? null : null,
     recur: row.recur, recurOriginId: row.recurOriginId, recurDate: row.recurDate, labelIds: row.labelIds || [], sortKey: row.sortKey,
     archivedAt: row.archivedAt, completedAt: row.completedAt, createdBy: row.createdBy, createdVia: row.createdVia, createdAt: row.createdAt, updatedAt: row.updatedAt,
-    handoff: h ? { id: h.id, state: h.state, agentId: h.agentId, agentName: c.agentNames.get(h.agentId) ?? null, companyId: h.companyId, issueId: h.issueId, issueLinkable: h.companyId === c.companyId && !!h.issueId } : null,
+    handoff: h ? { id: h.id, mine: h.byUserId === c.viewer && h.companyId === c.companyId, state: h.state, agentId: h.agentId, agentName: c.agentNames.get(h.agentId) ?? null, companyId: h.companyId, issueId: h.issueId, issueLinkable: h.companyId === c.companyId && !!h.issueId } : null,
     aiHint: row.aiHint ?? '',
     progress: c.index ? progressOfItem(c.index, row.id) : null,
     my: { role, assignee, can: canMap({ role, assignee }) },
@@ -199,6 +208,8 @@ export function registerHumanRoutes(router, deps) {
     const inbox = await ensureInbox(req, deps);
     return ok({
       userId: scope.userId, name: roster.nameOf(scope.userId), inboxProjectId: inbox?.id ?? null,
+      ...(req.via === 'bridge' ? { workOwner: isWorkOwner(req, req.input.companyId, scope.userId) } : {}),
+      ...(req.via === 'bridge' && req.input.query.matchWork ? { sent: await s.sentHandoffs(scope, req.input.companyId) } : {}),
       roster: roster.list().map(p => ({ userId: p.userId, name: p.name })),
       secretaryAgentId: typeof cfg?.secretaryAgentId === 'string' ? cfg.secretaryAgentId : null,
       lastOp: lastOpOf(await s.lastOps(scope), { userId: scope.userId }),
@@ -305,16 +316,16 @@ export function registerHumanRoutes(router, deps) {
   R('today', async req => {
     const { projects, rows } = await allRows(req, deps);
     const c = await itemCtx(req, deps, rows);
-    const outs = rows.map(r => itemOut(r, c));
-    const own = new Set(projects.filter(p => p.role === 'owner').map(p => p.id));
-    return ok(todayGroups(outs, { now: deps.now(), userId: req.scope.userId, ownProjectIds: own }));
+    const outs = (await workOf(req, deps)).apply(rows.map(r => itemOut(r, c)));
+    const who = { userId: req.scope.userId, ownProjectIds: new Set(projects.filter(p => p.role === 'owner').map(p => p.id)) };
+    return ok({ ...todayGroups(outs, { now: deps.now(), ...who }), askComplete: askCompleteOf(outs.map(appItem), who) });
   });
 
   R('items', async req => {
     const f = parseFilter(req); if (!f.ok) return fail(f);
     const r = await rangeRows(req, deps, { withNote: !!f.value.q }); if (r.err) return fail(r.err);
     const c = await itemCtx(req, deps, r.rows);
-    const outs = r.rows.map(x => itemOut(x, c));
+    const outs = (await workOf(req, deps)).apply(r.rows.map(x => itemOut(x, c)));
     const archived = qv(req, 'archived') === '1';
     const sort = SORTS.includes(qv(req, 'sort')) ? qv(req, 'sort') : 'manual';
     const dir = qv(req, 'dir') === 'desc' ? 'desc' : 'asc';
@@ -335,16 +346,17 @@ export function registerHumanRoutes(router, deps) {
   R('item', async req => {
     const id = pv(req, 'itemId'); if (!isId(id)) return NOT_FOUND;
     const got = await s.getItem(req.scope, id); if (!got) return NOT_FOUND;
+    const work = await workOf(req, deps); if (!work.visible(got.item)) return NOT_FOUND;
     const index = indexItems(await s.projectTree(req.scope, got.item.projectId));
     const kids = index.childrenOf(id);
     const c = await itemCtx(req, deps, [got.item, ...kids], index);
-    const item = itemOut(got.item, c, true);
+    const [item] = work.apply([itemOut(got.item, c, true)]);
     const labels = (await s.labelsOfOwners(req.scope)).filter(l => item.labelIds.includes(l.id)).map(l => ({ id: l.id, ownerUserId: l.ownerUserId, ownerName: nameOf(req, l.ownerUserId), name: l.name, color: l.color }));
     const files = (await s.files(req.scope, id)).map(f => ({ id: f.id, kind: f.kind, name: f.name, url: f.url, mime: f.mime, size: f.size, chunks: f.chunks, addedBy: f.addedBy, addedByName: nameOf(req, f.addedBy), createdAt: f.createdAt, canRemove: can('file_remove', { role: got.role, mine: f.addedBy === req.scope.userId }).ok === true }));
     const reminders = (await s.reminders(req.scope, [id])).map(r => ({ id: r.id, remindAt: r.remindAt, minutesBefore: r.minutesBefore }));
     return ok({
-      item, ancestors: ancestorsOf(index, id).reverse().map(a => ({ id: a.id, title: a.title })),
-      children: kids.map(k => itemOut(k, c)), labels, files, reminders, handoff: item.handoff,
+      item, ancestors: ancestorsOf(index, id).filter(work.visible).reverse().map(a => ({ id: a.id, title: a.title })),
+      children: work.apply(kids.map(k => itemOut(k, c))), labels, files, reminders, handoff: item.handoff,
       notesCount: (await s.notes(req.scope, id)).length,
     });
   });
@@ -384,7 +396,8 @@ export function registerHumanRoutes(router, deps) {
     if (chk.value.assigneeUserId) E.push({ projectId, itemId: id, action: 'assign', oldValue: { assigneeUserId: null }, newValue: { assigneeUserId: chk.value.assigneeUserId }, targetUserId: chk.value.assigneeUserId });
     await op.plan(E);
     // 手で足したタスクは、次の見張りのまとめで秘書が提案を書く（仕様 54）
-    await s.insertItems(req.scope, projectId, [{ ...chk.value, id, kind, parentId, sortKey, suggestState: kind === 'task' ? 'waiting' : 'none' }], { via: viaOf(req) });
+    const linked = req.via === 'bridge' && b.linkedWork === true;
+    await s.insertItems(req.scope, projectId, [{ ...chk.value, id, kind, parentId, sortKey, suggestState: kind === 'task' && !linked ? 'waiting' : 'none' }], { via: viaOf(req) });
     if (labels.length) await s.addLabels(req.scope, labels.map(l => [id, l]));
     await writeEvents(req, deps, op, E);
     const out = await outOne(req, deps, id); if (!out) return NOT_FOUND;
@@ -404,6 +417,10 @@ export function registerHumanRoutes(router, deps) {
   R('item-patch', req => runOp(req, deps, 'item-patch', async op => {
     const id = pv(req, 'itemId'); if (!isId(id)) return NOT_FOUND;
     const got = await s.getItem(req.scope, id); if (!got) return NOT_FOUND;
+    // 画面が見ていた版より後に、ほかの人が変えていたら断る（上書きしない）。版を送らない呼び方は今までどおり
+    const { rowVersion } = bodyOf(req);
+    const later = isStale(got.item.updatedAt, rowVersion) ? laterByOther(await s.history(req.scope, id, { limit: 100 }), { userId: req.scope.userId, rowVersion }) : null;
+    if (later) return fail({ status: 409, code: 'changed_by_other', reason: 'changed_first', itemId: id, byUserId: later.actorUserId });
     const d = await patchCore(req, deps, op, got, bodyOf(req));
     if (!d.ok) return fail(d);
     const out = await outOne(req, deps, id); if (!out) return NOT_FOUND;
@@ -543,7 +560,7 @@ export function registerHumanRoutes(router, deps) {
     const f = parseFilter(req); if (!f.ok) return fail(f);
     const r = await rangeRows(req, deps, { withNote: !!f.value.q }); if (r.err) return fail(r.err);
     const c = await itemCtx(req, deps, r.rows);
-    const outs = select(r.rows.map(x => itemOut(x, c)), r.rows, f.value, { today: jstDate(deps.now()), weekStart: 1, archived: false });
+    const outs = select((await workOf(req, deps)).apply(r.rows.map(x => itemOut(x, c))), r.rows, f.value, { today: jstDate(deps.now()), weekStart: 1, archived: false });
     const cal = calendarEntries(outs, { from, to });
     return ok({ days: cal.days, undated: cal.undated.slice(0, 200) });
   });
@@ -551,12 +568,13 @@ export function registerHumanRoutes(router, deps) {
   R('archived', async req => {
     const projects = await s.listProjects(req.scope);
     // 親と一緒にしまった下の物は、親の行だけを出す（戻すと下の木も一緒に戻る。仕様 2 の 6）
-    const archivedRows = (await s.listItems(req.scope, {})).filter(x => x.archivedAt);
+    const work = await workOf(req, deps);
+    const archivedRows = (await s.listItems(req.scope, {})).filter(x => x.archivedAt && work.visible(x));
     const archivedIds = new Set(archivedRows.map(x => x.id));
     const rows = archivedRows.filter(x => !x.parentId || !archivedIds.has(x.parentId));
     const c = await itemCtx(req, deps, rows, indexItems(rows));
     const off = cursorOf(req);
-    const page = fitPage(rows.slice(off, off + EXPORT_PAGE).map(x => itemOut(x, c)));
+    const page = fitPage(work.apply(rows.slice(off, off + EXPORT_PAGE).map(x => itemOut(x, c))));
     const shares = await s.projectShares(req.scope, projects.filter(p => p.archivedAt).map(p => p.id));
     return ok({ projects: projects.filter(p => p.archivedAt).map(p => projectOut(p, shares, req.roster, null)), items: page, nextCursor: off + page.length < rows.length ? String(off + page.length) : null });
   });
@@ -736,7 +754,7 @@ export function registerHumanRoutes(router, deps) {
     const r = await rangeRows(req, deps, { withNote: true }); if (r.err) return fail(r.err);
     const c = await itemCtx(req, deps, r.rows);
     const byId = new Map(r.rows.map(x => [x.id, x]));
-    const outs = r.rows.map(x => itemOut(x, c, true));
+    const outs = (await workOf(req, deps)).apply(r.rows.map(x => itemOut(x, c, true)));
     const sorted = sortItems(select(outs, r.rows, f.value, { today: jstDate(deps.now()), weekStart: 1, archived: false }), SORTS.includes(qv(req, 'sort')) ? qv(req, 'sort') : 'manual', qv(req, 'dir') === 'desc' ? 'desc' : 'asc');
     const off = cursorOf(req);
     const page = fitPage(sorted.slice(off, off + EXPORT_PAGE).map(o => ({ ...o, note: byId.get(o.id)?.note ?? '' })));

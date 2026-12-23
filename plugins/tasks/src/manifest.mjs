@@ -84,7 +84,7 @@ export const SYSTEM_ROUTES = [
 export default {
   id: 'aioffice.tasks',
   apiVersion: 1,
-  version: '0.3.4',
+  version: '0.6.2',
   displayName: 'AI Office plans and tasks',
   description: 'Plans and tasks for people: projects, tasks with children and grandchildren, events, progress from where you look, a list, a Kanban board and a calendar. Shared per project. You can use it by talking to the secretary, who also checks in about what is due.',
   author: 'AI Office',

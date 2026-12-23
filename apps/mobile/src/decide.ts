@@ -1,4 +1,4 @@
-// 判断の件で選択肢を押した時の次の段。1 回押したら送る（2026-11-13 の決定「選択肢を押したら送る」）。
+// 選択と確定を分離し、確定時に追加の確認や理由が必要か判定する。
 // 理由が要る操作（断るなど）は理由の欄を出し、外への送信・お金・取り消せない件は確かめの画面を挟む。
 import { commonActions, isCommonAction, isGuarded, type Card, type CardAction, type CardInput, type CardOption, type CardSection } from './card.ts';
 
@@ -52,12 +52,12 @@ export function choiceLayout(card: Card): ChoiceLayout {
 }
 // 文で答える欄の見出し
 export const TEXT_ANSWER_TITLE = '文で答えてください';
-const MIC = '（キーボードのマイクで話して書ける）';
+
 // 入力欄の見出し: 必須なら「（必須）」。plugin が placeholder を付けた欄は、見出しが条件まで書いてある（「<選択肢>を選ぶ時だけ: …」）のでそのまま。
 // 付いていない古い形の欄だけ「（書かなくてよい）」を足す
-export const inputTitle = (i: CardInput): string => (i.required ? `${i.label}（必須）` : i.placeholder ? i.label : `${i.label}（書かなくてよい）`);
+export const inputTitle = (i: CardInput): string => (i.required ? `${i.label}（必須）` : i.placeholder || i.label.endsWith('（任意）') ? i.label : `${i.label}（書かなくてよい）`);
 // 入力欄の placeholder: 欄ごとの「何を書くか」。無い古い形の欄だけ、これまでの「担当への一言」
-export const inputPlaceholder = (i: CardInput): string => `${i.placeholder?.trim() || '担当への一言'}${MIC}`;
+export const inputPlaceholder = (i: CardInput): string => `${i.placeholder?.trim() || '担当への一言'}`;
 // 押すボタンより上に出す節（前提）: 問い・詳細・選択肢の説明（kind: body）。送る本文（outgoing）・元の文（original）・項目（field）など
 // 長くなりうる節はボタンの下に出す（ボタンを画面の外へ押し下げない）。注意（caution）は別に一番上に出す
 export const isPremiseSection = (s: CardSection): boolean => s.kind === 'body';
@@ -67,3 +67,7 @@ export const noteOptional = (card: Card, optionId: string): boolean => {
   const act = card.actions.find(a => a.id === optionId);
   return !!act?.noteOptional && !act.needsNote;
 };
+
+export function selectedChoice(options: CardOption[], picked: CardOption | null) {
+  return options.find(o=>o.id===picked?.id && o.label===picked.label && o.note===picked.note);
+}

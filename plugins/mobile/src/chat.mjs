@@ -1,3 +1,4 @@
+import {fileReader,prepareFiles,fileTool} from './chat-files.mjs';
 // アプリの話（チャット）を本体の課題と通知 API の間で受け渡す。仕様: docs/review/2026-11-14-app-chat-spec.md（保証 1〜8・12・15・16）
 // - poll（15 秒おき）: 通知 API の未送の発言を取り、新しい話は担当つき todo の課題（本文 = 最初の発言）に、続きは結びつけの持ち主の名前の comment にする
 //   （閉じた課題は先に todo へ戻す）。書く前に state に「発言の id → 課題の id・comment の id」を書き、やり直しでも 1 つしか作らない
@@ -12,6 +13,7 @@
 //   閉じる（done）のは、既読（readAt・通知 API の既読の口が入ってから）が返事より後になった時か、最後のやり取りから 7 日たった時。
 //   持ち主の次の発言は前の返事を読んだ印として扱い、担当の次の番にする（in_review の課題には開き直しをせず comment だけで起こす）
 // 状態は plugin の状態（会社ごと・namespace mobile）に置く。発言の全文と鍵はログ・例外の文言に出さない。
+import { replyGuard } from './push-identity.mjs';
 import { createHash } from 'node:crypto';
 
 export const CHAT_ORIGIN_KIND = 'plugin:aioffice.mobile:chat';
@@ -63,7 +65,7 @@ const hasThread = (e, bindingId, threadId) => threadsOf(e).some(x => x.bindingId
 const goneErr = err => (err?.status === 410 && err?.code === 'binding-not-active') || (err?.status === 404 && err?.code === 'thread-not-found');
 const briefMark = issueId => `brief:${issueId}`;
 
-export function createChat({ ctx, notifyFor, configFor = async () => ({}), now = Date.now }) {
+export function createChat({ work, ctx, notifyFor, configFor = async () => ({}), now = Date.now }) {
   const st = {
     get: async (companyId, key, dflt) => (await ctx.state.get({ scopeKind: 'company', scopeId: companyId, namespace: NS, stateKey: key })) ?? dflt,
     set: (companyId, key, v) => ctx.state.set({ scopeKind: 'company', scopeId: companyId, namespace: NS, stateKey: key }, v),
@@ -74,42 +76,48 @@ export function createChat({ ctx, notifyFor, configFor = async () => ({}), now =
   const serial = (companyId, fn) => { const p = (locks.get(companyId) || Promise.resolve()).then(fn, fn); locks.set(companyId, p.catch(() => {})); return p; };
 
   // ---- poll: アプリの発言を本体に書く ----
-  async function deliver(companyId, m) {
+  async function deliver(companyId, m, notify) {
     if (!m || typeof m.id !== 'string' || !m.id || typeof m.threadId !== 'string' || !m.threadId) return { skip: 'shape' };
-    const text = String(m.text ?? '');
+    let text = String(m.text ?? '').replace(/^【個別相談 [a-f0-9]{24}】 /,'');
+    if (m.files?.length) text = text.trim() || '添付';
     if (!text.trim()) return { skip: 'empty' };
     // 発言はこの会社の active な結びつけの物だけ（同じ鍵をほかの会社と使う時は、その会社が扱う）
     const b = (await st.get(companyId, 'bindings', {}))[m.bindingId];
     if (!b || b.status !== 'active' || !b.userId) return { skip: 'binding' };
     const msgs = await st.get(companyId, 'chatMessages', {});
     const rec = msgs[m.id];
+    const meta = await prepareFiles(notify,m,b,rec);
+    if (meta.fileIds) {
+      if (!ctx.tools?.register) throw new Error('attachment-tool-unavailable');
+      text += '\n\n' + meta.fileIds.map(id => fileTool.name+' messageId='+m.id+' fileId='+id).join('\n');
+    }
     if (rec?.issueId && (rec.kind === 'created' || rec.commentId)) return { issueId: rec.issueId, commentId: rec.commentId || null, kind: rec.kind };
     const idx = await st.get(companyId, 'chatIssues', {});
     const byThread = Object.keys(idx).find(id => hasThread(idx[id], m.bindingId, m.threadId)) || null;
     // 新しい話として記録した発言のやり直しは、索引に話が入っていても新しい話の道に戻す（originId で課題を見つける・comment にしない）
-    if (rec?.kind === 'created') return newThread(companyId, m, text, rec, msgs, idx, { b, byThread });
+    if (rec?.kind === 'created') return newThread(companyId, m, text, rec, msgs, idx, { b, byThread }, meta);
     const target = rec?.issueId || m.threadIssueId || byThread;
     if (target) {
       const e = idx[target];
       // 話の課題は、その結びつけ・その話の物だけ（ほかの結びつけの課題に書かせない）
       if (!e || !hasThread(e, m.bindingId, m.threadId)) return { skip: 'thread' };
-      return continueThread(companyId, m, text, b, target, rec, msgs, idx);
+      return continueThread(companyId, m, text, b, target, rec, msgs, idx, meta);
     }
-    return newThread(companyId, m, text, rec, msgs, idx, { b, byThread });
+    return newThread(companyId, m, text, rec, msgs, idx, { b, byThread }, meta);
   }
 
-  async function newThread(companyId, m, text, rec, msgs, idx, { b, byThread }) {
+  async function newThread(companyId, m, text, rec, msgs, idx, { b, byThread }, meta) {
     const agent = await ctx.agents.get(String(m.agentId || ''), companyId).catch(() => null);
     if (!agent || agent.status === 'terminated') return { skip: 'agent' };
     // 書く前に記録する（課題を作った後に落ちても、やり直しで originId から見つける）
-    if (!rec) { msgs[m.id] = { kind: 'created', threadId: m.threadId, bindingId: m.bindingId, at: iso(now()) }; await st.set(companyId, 'chatMessages', msgs); }
+    if (!rec) { msgs[m.id] = { ...meta, kind: 'created', threadId: m.threadId, bindingId: m.bindingId, at: iso(now()) }; await st.set(companyId, 'chatMessages', msgs); }
     let issue = null;
     if (rec) issue = (await ctx.issues.list({ companyId, originKind: CHAT_ORIGIN_KIND, originId: m.id, limit: 5 })).find(i => i.originId === m.id) || null;
     if (rec && !issue && byThread) {
       // やり直しで、この発言の課題は無いが話には既に別の課題がある（前の回にこの発言が落ちた間に、同じ話の後の発言が課題を作った）。
       // 2 つ目の課題は作らず、その課題への続きの発言にする（1 つの話に課題 1 件・担当を 2 回起こさない）
       delete msgs[m.id];
-      return continueThread(companyId, m, text, b, byThread, null, msgs, idx);
+      return continueThread(companyId, m, text, b, byThread, null, msgs, idx, meta);
     }
     if (!issue) {
       // 割り当てで担当が 1 回起きる。最初の発言は comment にしない（2 回動かないように）
@@ -117,7 +125,7 @@ export function createChat({ ctx, notifyFor, configFor = async () => ({}), now =
       issue = await ctx.issues.create({ companyId, title: titleOf(text) || '…', description: text, status: 'todo', assigneeAgentId: agent.id, originKind: CHAT_ORIGIN_KIND, originId: m.id, actor: { actorUserId: b.userId } });
     }
     // 索引を先に書く（記録に課題の id が入った後は、やり直しが索引を見ずに戻るため）
-    idx[issue.id] = { threadId: m.threadId, bindingId: m.bindingId, agentId: agent.id, lastMessageId: m.id, lastMessageAt: Number.isFinite(ms(issue.createdAt)) ? iso(ms(issue.createdAt)) : iso(now()), replied: [], failedRuns: [], woke: null, statusKey: null };
+    idx[issue.id] = { taskTalk: /^【個別相談 [a-f0-9]{24}】 /.test(m.text), threadId: m.threadId, bindingId: m.bindingId, agentId: agent.id, lastMessageId: m.id, lastMessageAt: Number.isFinite(ms(issue.createdAt)) ? iso(ms(issue.createdAt)) : iso(now()), replied: [], failedRuns: [], woke: null, statusKey: null };
     await st.set(companyId, 'chatIssues', idx);
     msgs[m.id] = { ...msgs[m.id], issueId: issue.id };
     await st.set(companyId, 'chatMessages', msgs);
@@ -130,14 +138,14 @@ export function createChat({ ctx, notifyFor, configFor = async () => ({}), now =
     return { issueId: issue.id, commentId: null, kind: 'created' };
   }
 
-  async function continueThread(companyId, m, text, b, issueId, rec, msgs, idx) {
+  async function continueThread(companyId, m, text, b, issueId, rec, msgs, idx, meta) {
     // 今日の秘書の課題に書けるのは本人（e.briefUser）の結びつけだけ。本人が分からない索引（0.10.6 の古い分）には誰も書かせない（fail closed）。
     // 続きの発言の道（deliver）と、やり直しで新しい話の道から続きに回る道（newThread）の両方がここを通る
     const be = idx[issueId];
     if (be?.brief && !(typeof be.briefUser === 'string' && be.briefUser && b.userId === be.briefUser)) return { skip: 'brief-owner' };
     const issue = await ctx.issues.get(issueId, companyId);
     if (!issue) return { skip: 'issue' };
-    if (!rec) { msgs[m.id] = { kind: 'comment', threadId: m.threadId, bindingId: m.bindingId, issueId, at: iso(now()) }; await st.set(companyId, 'chatMessages', msgs); }
+    if (!rec) { msgs[m.id] = { ...meta, kind: 'comment', threadId: m.threadId, bindingId: m.bindingId, issueId, at: iso(now()) }; await st.set(companyId, 'chatMessages', msgs); }
     let comment = null;
     if (rec) {
       // やり直し: 前の回に書けていた comment を探す（同じ人・同じ本文・記録の後）。
@@ -180,7 +188,17 @@ export function createChat({ ctx, notifyFor, configFor = async () => ({}), now =
     for (const m of list) {
       const threadKey = JSON.stringify([m?.bindingId ?? null, m?.threadId ?? null]);
       if (held.has(threadKey)) { out.deferred++; continue; }
-      const r = await serial(companyId, () => deliver(companyId, m)).catch(e => { warn('mobile: chat message could not be written', { error: errText(e) }); return { error: true }; });
+      const r = await serial(companyId, async () => {
+        const result = await deliver(companyId, m, notify);
+        if (work && result.issueId && !result.skip) {
+          const b = (await st.get(companyId, 'bindings', {}))[m.bindingId];
+          const entry = (await st.get(companyId, 'chatIssues', {}))[result.issueId];
+          if (b?.status === 'active' && entry && !entry.taskTalk && hasThread(entry, m.bindingId, m.threadId)) {
+            await work.request(companyId, b.userId, m, result.issueId, entry.brief);
+          }
+        }
+        return result;
+      }).catch(e => { warn('mobile: chat message could not be written', { error: errText(e) }); return { error: true }; });
       // 形の崩れた発言・空の発言はその発言だけの事なので、話の後の発言は止めない（止めると話がずっと進まない）
       if (r.skip && r.skip !== 'shape' && r.skip !== 'empty') held.add(threadKey);
       if (r.error) held.add(threadKey);
@@ -202,7 +220,7 @@ export function createChat({ ctx, notifyFor, configFor = async () => ({}), now =
   }
 
   // ---- 返事: 担当の comment を通知 API に渡す ----
-  async function deliverReplies(companyId, notify, issueId, { issue = null, comments = null } = {}) {
+  async function deliverReplies(companyId, notify, issueId, { issue = null, comments = null, only = null } = {}) {
     const idx = await st.get(companyId, 'chatIssues', {});
     const e = idx[issueId];
     if (!e) return 0;
@@ -219,9 +237,11 @@ export function createChat({ ctx, notifyFor, configFor = async () => ({}), now =
     try {
       for (const x of targets) {
         if (!active.has(x.bindingId)) continue;
+        if (only && x.bindingId !== only.bindingId) continue;
         const replied = new Set(x.replied || []);
         try {
           for (const c of comments) {
+            if (only && c.id !== only.commentId) continue;
             const stop = isStopNotice(c, issueId, e);
             if ((!stop && !isReply(c, issueId, issue.assigneeAgentId)) || replied.has(c.id)) continue;
             await notify.postReply(x.bindingId, x.threadId, stop ? { commentId: c.id, text: clip(stopText(c)), role: 'system' } : { commentId: c.id, text: clip(c.body), role: 'agent' });
@@ -319,6 +339,13 @@ export function createChat({ ctx, notifyFor, configFor = async () => ({}), now =
     }
     // 8: 話の状態と回した先
     // 返事の後に開けておく課題（in_review）も「済み」で送る（アプリが返事の後も「考えています…」を出し続けない）
+    if (work && ownerSpoke) {
+      // 読んだだけの done は本人の完了ではない。日次の話は依頼の後に届いた返事だけを見る。
+      const stopped = failed || ['blocked', 'cancelled'].includes(issue.status);
+      const running = last?.status === 'running' || issue.status === 'in_progress';
+      const phase = stopped ? 'failed' : answered && (!running || e.brief) ? 'review' : running ? 'working' : null;
+      if (phase) await work.progress(companyId, issueId, e.lastMessageId, phase);
+    }
     const status = failed ? 'failed' : CLOSED.has(issue.status) || (!e.brief && issue.status === HELD_STATUS && answered) ? 'done' : 'waiting';
     let handedTo = null;
     if (status === 'waiting') {
@@ -535,5 +562,6 @@ export function createChat({ ctx, notifyFor, configFor = async () => ({}), now =
     return out;
   }
 
-  return { poll, sync, onCommentCreated, onIssueCreated };
+  const ensureReply = replyGuard({ serial, st, activeBindings, deliverReplies, warn });
+  return { readFile:fileReader({st,ctx,notifyFor,hasThread}), poll, sync, onCommentCreated, onIssueCreated, ensureReply };
 }

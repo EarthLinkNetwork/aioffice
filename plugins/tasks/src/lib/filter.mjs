@@ -118,9 +118,11 @@ export function facets(items, { labels = [], nameOf = id => id } = {}) {
 }
 
 // 「自分の物」か: 担当が自分、または担当の無い物で自分が持ち主のプロジェクトにある（持ち主が自分で進める物）
-export const isMine = (item, userId, ownProjectIds) => item.assigneeUserId === userId || (!item.assigneeUserId && !item.handoff && !!ownProjectIds?.has?.(item.projectId));
+export const aiWaiting = i => ['queued', 'working'].includes(i.work?.state) || (!i.work && ['open', 'claimed'].includes(i.handoff?.state));
+export const isMine = (item, userId, ownProjectIds) => item.assigneeUserId === userId || (!item.assigneeUserId && (!item.handoff || item.work) && !!ownProjectIds?.has?.(item.projectId));
+export const promisedYesterday = (i, today) => i.startDate === addDays(today, -1) && (!i.dueDate || i.dueDate >= today);
 
-// 「今日」の 1 枚。組は 4 つで、1 件は最初に当たった組にだけ入る:
+// 「今日」の 1 枚。AI 待ちは ai に分け、本人分は最初に当たった組だけに入れる。carry は秘書用の抜粋。
 //   events 今日の予定 / due 期日が今日まで（遅れを含む）の開いているタスク / doing 進行中（自分の物） / mine 自分の物（そのほか・開いている）
 // ctx: { now, userId, ownProjectIds（自分が持ち主のプロジェクトの id の Set） }
 export function todayGroups(items, { now, userId, ownProjectIds = new Set() }) {
@@ -132,18 +134,22 @@ export function todayGroups(items, { now, userId, ownProjectIds = new Set() }) {
   for (const i of live) if (i.kind === 'event') for (const o of eventOccurrences(i, today, today, split.get(i.id))) events.push({ item: i, startsAt: o.startsAt, endsAt: o.endsAt, occurrence: o.recurring ? o.date : null });
   events.sort((a, b) => Number(!!b.item.allDay) - Number(!!a.item.allDay) || a.startsAt.localeCompare(b.startsAt));
   // 期日による振り分けの前に、担当と持ち主を全タスクで同じように判定する。
-  const open = live.filter(i => i.kind === 'task' && OPEN_STATUSES.includes(i.status) && isMine(i, userId, ownProjectIds));
+  const tasks = live.filter(i => i.kind === 'task' && OPEN_STATUSES.includes(i.status));
+  const ai = tasks.filter(i => aiWaiting(i) && (i.handoff?.mine || (!i.handoff && isMine(i, userId, ownProjectIds))));
+  const open = tasks.filter(i => !aiWaiting(i) && (isMine(i, userId, ownProjectIds) ||
+    (!i.assigneeUserId && i.handoff?.mine && ['failed', 'review'].includes(i.work?.state))));
   const due = sortItems(open.filter(i => i.dueDate && i.dueDate <= today), 'due');
   const taken = new Set(due.map(i => i.id));
   const doing = sortItems(open.filter(i => !taken.has(i.id) && i.status === 'doing'), 'due');
   for (const i of doing) taken.add(i.id);
   const mine = sortItems(open.filter(i => !taken.has(i.id)), 'due');
-  return { today, events, due, doing, mine, count: events.length + due.length + doing.length + mine.length };
+  const carry = [...due, ...doing, ...mine].filter(i => (i.dueDate && i.dueDate < today) || promisedYesterday(i, today));
+  return { today, events, due, doing, mine, ai, carry, count: events.length + due.length + doing.length + mine.length };
 }
 
 // 画面の URL に入れる物（見え方・範囲・カレンダーの月か週と基準の日・並べ替え・絞り込み・開いている物）。再読み込みと「戻る」で保たれる
-// 範囲 scope: today / all / archived / p:<プロジェクトの id>
-const scopeOk = s => s === 'today' || s === 'all' || s === 'archived' || (typeof s === 'string' && s.startsWith('p:') && isId(s.slice(2)));
+// 範囲 scope: today / mine（自分の物） / all / archived / p:<プロジェクトの id>
+const scopeOk = s => s === 'today' || s === 'mine' || s === 'all' || s === 'archived' || (typeof s === 'string' && s.startsWith('p:') && isId(s.slice(2)));
 export function encodeView(state) {
   const q = new URLSearchParams();
   if (VIEWS.includes(state?.view) && state.view !== 'list') q.set('view', state.view);

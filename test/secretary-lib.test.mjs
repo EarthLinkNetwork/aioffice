@@ -42,6 +42,7 @@ test('こだまの 4 本の道を外す（設計レビュー B3）', () => {
   assert.equal(isHumanComment({ authorType: 'agent', authorAgentId: SEC, body: 'x' }), false);
   assert.equal(isHumanComment(human('x', { deletedAt: 'now' })), false);
   assert.equal(isHumanComment(human('  ')), false);
+  assert.equal(isHumanComment(human('[自動] アプリで却下されました（承認の id: a1）。')), false, '押した人の名義で仕組みが書いた文は、人の言葉ではない');
 });
 
 test('出来事の行: こだまは null・字数に上限', () => {

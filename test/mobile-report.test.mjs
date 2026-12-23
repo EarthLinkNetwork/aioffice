@@ -2,6 +2,7 @@
 // 範囲 docs/review/2026-11-28-alert-report-inbox-scope.md の「保証すること」の試験。
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { createChat } from '../plugins/mobile/src/chat.mjs';
 import { createRelay, cardKeyOf, kindOfCardKey, companyOfCardKey, parseReport, reportPush, reportItems, digestItem, reportKeyHash, REPORT_CHECKS_MAX } from '../plugins/mobile/src/relay.mjs';
 
 const CO = 'co1';
@@ -67,6 +68,63 @@ const rkey = key => cardKeyOf('report', CO, reportKeyHash(key));
 const K1 = 'slack:C0TEST/repo-a/ci-fail';
 const reportPuts = () => notify.puts.filter(p => kindOfCardKey(p.cid) === 'report');
 const pushes = cid => notify.puts.filter(p => p.cid === cid && p.push).length;
+
+// 通知 API は返事を保存した時と push 付きのカードだけを鳴らす。実際の会話・受信箱の同期を組み合わせる。
+function withChat({ fail = false, foreign = false } = {}) {
+  const replies = [];
+  const deps = { ctx, notifyFor: async () => notify.client, now: () => clock };
+  notify.client.postReply = async (bid, thread, data) => {
+    if (fail) throw new Error('offline');
+    replies.push([bid, data.commentId]);
+  };
+  const chat = createChat(deps);
+  relay = createRelay({ ...deps, ensureReply: chat.ensureReply, decisionsFor: async () => ({ listOpen: async () => [] }), judgeCards: false });
+  if (!foreign) put('chatIssues', { i1: { brief: true, briefUser: 'u1', threads: [{ bindingId: 'b1', threadId: 't', replied: [] }] } });
+  h.issues.push({ id: 'i1', title: '打合せ', assigneeAgentId: 'g1', status: 'blocked', updatedAt: new Date(clock).toISOString() });
+  return { chat, replies };
+}
+
+for (const order of ['秘書が先', '受信箱が先', '並行']) test(order + 'でも同じ発言は1回、両方に残し、別の宛先では受信箱を鳴らす', async () => {
+  const { chat, replies } = withChat();
+  put('bindings', { b1: { userId: 'u1', status: 'active' }, b2: { userId: 'u1', status: 'active' } });
+  const event = comment('i1', body({ state: '止まったまま' }));
+  await relay.onReportComment(event);
+  if (order === '秘書が先') await chat.onCommentCreated(event);
+  if (order === '並行') await Promise.all([relay.syncCompany(CO), chat.onCommentCreated(event)]);
+  await relay.syncCompany(CO);
+  await chat.onCommentCreated(event);
+  await relay.syncCompany(CO);
+  assert.deepEqual(replies, [['b1', 'c1']]);
+  assert.deepEqual(reportPuts().map(c => [c.bid, c.push]), [['b1', false], ['b2', true]]);
+});
+
+test('同じ発言の件カードには判断操作を残す。後の新しい返事は別に鳴らす', async () => {
+  const { chat, replies } = withChat();
+  put('decisionKeys', { u1: { key: 'test' } });
+  await relay.syncCompany(CO);
+  h.issues[0].status = 'in_review';
+  const event = comment('i1', '## 概要\n明日の打合せです。\n\n## 決めてほしい事\n何時にしますか。\n\n## 私なら\nお昼です。\n\n## なぜなら\n全員空いています。');
+  await relay.syncCompany(CO);
+  await chat.onCommentCreated(event);
+  const cards = notify.puts.filter(c => kindOfCardKey(c.cid) === 'case');
+  assert.equal(cards.length, 1);
+  assert.ok(notify.cards.get('b1|' + cards[0].cid).actions.length);
+  assert.equal(cards[0].push, false);
+  await chat.onCommentCreated(comment('i1', '締切が明日に変わりました。'));
+  assert.deepEqual(replies, [['b1', 'c1'], ['b1', 'c2']]);
+});
+
+for (const opts of [{ foreign: true }, { fail: true }, { different: true }]) test('別会社・送信失敗・別発言は消音しない ' + JSON.stringify(opts), async () => {
+  const { chat, replies } = withChat(opts);
+  if (opts.foreign) await ctx.state.set({ scopeKind: 'company', scopeId: 'other', namespace: NS, stateKey: 'chatIssues' }, { i1: { bindingId: 'b1', threadId: 't', replied: ['c1'] } });
+  if (opts.different) await chat.onCommentCreated(comment('i1', '別の予定'));
+  const event = comment('i1', body({ state: '止まったまま' }));
+  if (opts.different) h.comments.i1[0].authorAgentId = 'other';
+  await relay.onReportComment(event);
+  await relay.syncCompany(CO);
+  assert.deepEqual(reportPuts().map(c => c.push), [true]);
+  assert.equal(replies.length, opts.different ? 1 : 0);
+});
 
 test('頭の違うコメントでは読まない', async () => {
   const r = await relay.onReportComment(comment('i1', 'ふつうのコメント\n## 通知の報告'));

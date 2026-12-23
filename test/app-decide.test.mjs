@@ -60,10 +60,10 @@ test('判断の画面: 前提（節）はボタンより上・「押すと決ま
   const src = rfs(new URL('../apps/mobile/src/screens/Detail.tsx', import.meta.url), 'utf8');
   const choice = src.slice(src.indexOf('function Choice('), src.indexOf('function Questions('));
   const pre = choice.indexOf('secs.filter(isPremiseSection)');
-  assert.ok(pre > 0 && pre < choice.indexOf('<Sec title="押すと決まります"'), '前提の節は「押すと決まります」より上');
+  assert.ok(pre > 0 && pre < choice.indexOf('回答を選択'), '前提を選択欄より上に表示');
   assert.ok(pre < choice.indexOf('<Sec title={TEXT_ANSWER_TITLE}'), '前提の節は文で答える欄より上');
-  assert.ok(choice.indexOf('<Sec title={TEXT_ANSWER_TITLE}') < choice.indexOf('<Sec title="押すと決まります"'), '文で答える欄は前に出す');
-  assert.match(choice, /\{opts\.length \? \(\s*<Sec title="押すと決まります"/, '選択肢が 0 個なら出さない');
+  assert.ok(choice.indexOf('<Sec title={TEXT_ANSWER_TITLE}') < choice.indexOf('回答を選択'), '文で答える欄は前に出す');
+  assert.match(choice, /\{opts\.length \? \(\s*<View[^>]*>\s*<T[^>]*>回答を選択/, '選択肢が 0 個なら出さない');
   assert.doesNotMatch(choice, /placeholder="担当への一言/, 'placeholder を欄の意味にかかわらず固定しない');
   assert.doesNotMatch(choice, /'（書かなくてよい）'/);
   assert.match(choice, /title=\{inputTitle\(i\)\}/); assert.match(choice, /placeholder=\{inputPlaceholder\(i\)\}/);
@@ -83,7 +83,7 @@ test('判断の画面: 長い節はボタンの下・シートを開かずに送
   const src = rfs(new URL('../apps/mobile/src/screens/Detail.tsx', import.meta.url), 'utf8');
   const choice = src.slice(src.indexOf('function Choice('), src.indexOf('function Questions('));
   const after = choice.indexOf('secs.filter(isAfterSection)');
-  assert.ok(after > choice.indexOf('<Sec title="押すと決まります"') && after > choice.indexOf('<Sec title={TEXT_ANSWER_TITLE}'), '長い節はボタンより下');
+  assert.ok(after>0 && after < choice.indexOf('回答を選択') && choice.includes('isGuarded(card)?secs.filter(isAfterSection)'), '要確認の長い節は判断の前に省略せず表示');
   assert.ok(after < choice.indexOf('</ScrollView>'), '長い節は画面の中');
   const ta = choice.slice(choice.indexOf('<Sec title={TEXT_ANSWER_TITLE}'), choice.indexOf('</Sec>', choice.indexOf('<Sec title={TEXT_ANSWER_TITLE}')));
   assert.match(ta, /\{err && !sheet \?/, '文で答える欄の中に失敗の文');

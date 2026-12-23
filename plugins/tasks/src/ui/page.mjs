@@ -1,5 +1,6 @@
 // 「予定とタスク」の画面（/:会社の prefix/plans）と左メニューの入口。
-// 中身は人で決まり、開いた会社では変わらない（読み書きは全部この plugin の人の口。会社は口の companyId だけ）。
+// 自分で足したタスクはどの会社で開いても同じ。AI の担当の仕事の写しは、その会社を開いた時だけ出る（読み書きは全部この plugin の人の口。会社は口の companyId だけ）。
+// 今日の組・仕事の工程・自分の物の決まりは day-model（スマホアプリと同じ計算）。
 // 主な入口は「秘書に話す」の欄（タスクボードの部品をそのまま使う）。手での追加は一覧の下の 1 行だけ。絞り込みはたたんで置く。
 // 見え方・範囲・絞り込み・開いている物は URL に入れ、再読み込みと戻るで保つ。30 秒ごとに読み直す（板を開いている間は休む）
 import { createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -20,17 +21,23 @@ import { ListView, KanbanView, CalendarView, TodayView, ArchivedView } from './v
 import { ItemDrawer, SharePanel, ConfirmPanel, AskSharePanel, HandoffPanel, MovePanel, NewProjectPanel, RenamePanel, ExportPanel, PermPanel, LabelsPanel } from './panels.mjs';
 import {
   REFRESH_MS, fill, readView, viewSearch, projectIdOf, scopeKind, scopeForView, settleScope, railGroups, writable, moveTargets, listModel, kanbanModel, kanbanDrop, reorderPatch,
-  calendarFrame, calendarDrop, undatedDrop, todayCount, errorKey, needsConfirm, cannotSee, inProgress, bulkSummary, selectedRoots, undoKey, newOpId, quickAdd,
+  calendarFrame, calendarDrop, undatedDrop, errorKey, needsConfirm, cannotSee, inProgress, bulkSummary, selectedRoots, undoKey, newOpId, quickAdd,
   setFilterValue, filterValue, filterCount, isFiltering, shiftCalendar, jstDate, STATUSES,
 } from './view-lib.mjs';
+import { mainOf, dayModel, caseBook, personalIds } from './day-model.mjs';
 
 const consultStore = makeAskStore();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const here = () => (typeof window !== 'undefined' ? window.location : { pathname: '', search: '' });
 const hasKey = k => Object.hasOwn(DICT.en, k);
 
-export function TasksPage() {
-  const { companyId, companyPrefix } = useHostContext();
+// host: 包む画面（AI カンパニー）が渡す飛び先 { openInbox(鍵), hasInbox(鍵), openThread(課題の id), dailyTitle }。単独の画面では無い
+// 会社ごとに作り直す（前の会社の AI の仕事と工程を残さない）
+export function TasksPage({ host = null } = {}) {
+  const ctx = useHostContext();
+  return h(Page, { key: ctx.companyId, ctx, host });
+}
+function Page({ ctx: { companyId, companyPrefix }, host }) {
   const api = useMemo(() => createTasksApi(companyId), [companyId]);
   const office = useMemo(() => createApi(), []);
   const [lang, setLang] = useState(() => browserLang(typeof navigator === 'undefined' ? null : navigator));
@@ -54,6 +61,8 @@ export function TasksPage() {
   const [agents, setAgents] = useState(null);
   const [agentsErr, setAgentsErr] = useState(false);
   const [todayData, setTodayData] = useState(null);
+  // 仕事の工程: loading（まだ読んでいない）・ok・pending（口がまだ確かめられない）・failed。読み直せない間は、前に読めた並びを残す
+  const [plans, setPlans] = useState({ state: 'loading', list: [] });
   const [scopeData, setScopeData] = useState(null);
   const [detail, setDetail] = useState(null);
   const [extra, setExtra] = useState(null);
@@ -94,10 +103,12 @@ export function TasksPage() {
     else data = { kind: 'items', ...(await api.items(scopeQuery(v))) };
     if (my === seq.current) setScopeData(data);
   }, [api, scopeQuery]);
+  const loadPlans = useCallback(() => api.workPlans().then(r => setPlans(p => ({ state: r.ready ? 'ok' : 'pending', list: r.ready ? r.plans : p.list })), () => setPlans(p => ({ state: 'failed', list: p.list }))), [api]);
   const loadAll = useCallback(async () => {
+    loadPlans(); // 別の plugin の口なので、返事を待たずにほかを出す
     try { const ps = await loadBase(); const s = settleScope(vsRef.current.scope, ps); if (s !== vsRef.current.scope) setVs(v => ({ ...v, scope: s }), false); await loadScope(); setLoadErr(null); }
     catch (err) { setLoadErr(err?.status === 403 ? errorKey(err, hasKey) : 'tasks_err_load'); }
-  }, [loadBase, loadScope, setVs]);
+  }, [loadBase, loadScope, loadPlans, setVs]);
 
   useEffect(() => { loadAll(); api.filters().then(r => setFilters(r?.filters || []), () => {}); api.agents().then(a => setAgents(Array.isArray(a) ? a : a?.items || []), () => { setAgents([]); setAgentsErr(true); }); }, [api]);
   useEffect(() => { setScopeData(null); setSel(new Set()); loadScope().catch(() => setLoadErr('tasks_err_load')); }, [vs.scope, vs.view, vs.cal, calDate, JSON.stringify(vs.view === 'calendar' ? vs.filter : null)]);
@@ -121,12 +132,14 @@ export function TasksPage() {
   const fail = useCallback(err => setError(errorKey(err, hasKey)), []);
 
   // 書く操作。1 回の操作に 1 つの opId。見える人が増える時は確かめてから同じ opId で送り直す
+  const versions = useRef(new Map()); // 自分の変更の答えに付いた版（読み直しが届く前の続きの変更に使う）
   const write = useCallback(async (send, opts = {}) => {
     const opId = newOpId(globalThis.crypto);
     const go = async (extraBody = {}) => {
       for (let i = 0; i < 4; i++) {
         try {
           const r = await send({ opId, ...extraBody });
+          if (r?.item?.id && r.item.updatedAt) versions.current.set(r.item.id, r.item.updatedAt);
           setError(null);
           if (opts.bulk) { const s = bulkSummary(r); showToast([fill(t('tasks_bulk_done'), { n: s.changed }), ...s.refused.map(x => fill(t('tasks_bulk_refused'), { n: x.n, why: t(hasKey(`tasks_err_${x.reason}`) ? `tasks_err_${x.reason}` : 'tasks_err_failed') }))].join(' ')); setSel(new Set()); }
           else if (r?.nextItem) showToast(fill(t('tasks_next_made'), { date: r.nextItem.dueDate || '' }));
@@ -142,7 +155,10 @@ export function TasksPage() {
             setPanel({ kind: 'confirm', info: err.body, project: opts.project || null, onYes: () => go({ ...extraBody, confirm: true }) }); return null;
           }
           if (cannotSee(err) && opts.item) { setPanel({ kind: 'ask-share', info: err.body, item: opts.item }); return null; }
-          setError(errorKey(err, hasKey)); return null;
+          setError(errorKey(err, hasKey));
+          // ほかの人が先に変えていた: 中身の板の上にも断りを出し、いまの中身を読み直す
+          if (err?.body?.reason === 'changed_first') { showToast(t('tasks_err_changed_first')); await loadAll(); await reloadDetail(); }
+          return null;
         }
       }
       return null;
@@ -162,12 +178,39 @@ export function TasksPage() {
   const scopeItems = scopeData?.kind === 'items' ? scopeData.items || [] : scopeData?.kind === 'calendar' ? [...new Map([...Object.values(scopeData.days || {}).flat().map(e => [e.item.id, e.item]), ...(scopeData.undated || []).map(i => [i.id, i])]).values()] : [];
   const itemsById = useMemo(() => {
     const m = new Map(scopeItems.map(i => [i.id, i]));
-    for (const g of ['due', 'doing', 'mine']) for (const i of todayData?.[g] || []) m.set(i.id, i);
+    for (const g of ['due', 'doing', 'mine', 'ai']) for (const i of todayData?.[g] || []) m.set(i.id, i);
     for (const e of todayData?.events || []) m.set(e.item.id, e.item);
     if (detail?.item) m.set(detail.item.id, detail.item);
     for (const c of detail?.children || []) m.set(c.id, c);
     return m;
   }, [scopeData, todayData, detail]);
+
+  // ── スマホアプリと同じ計算（今日の組・仕事の工程・自分の物）
+  const main = useMemo(() => mainOf(todayData, me, plans.list), [todayData, me, plans.list]);
+  // 今日が読めなかった時も、読めている物と工程だけで「前の工程待ち」を決める（確かめ中のまま止めない）
+  const todayFailed = !!todayData?.failed;
+  const book = useMemo(() => caseBook(todayFailed ? mainOf({ today }, me, plans.list) : main, [...itemsById.values()], plans.list, detail), [todayFailed, main, me, itemsById, plans.list, detail]);
+  const day = useMemo(() => (main ? dayModel(main, itemsById, { filter: vs.filter }) : null), [main, itemsById, vs.filter]);
+  const dayAll = useMemo(() => (main ? dayModel(main, itemsById) : null), [main, itemsById]);
+  // 範囲「自分の物」: すべてを読み、本人の未完了だけに絞る（今日が読めない間は決められないので null）
+  const shown = useMemo(() => {
+    if (kind !== 'mine' || !scopeData) return scopeData;
+    if (!main) return null;
+    const own = personalIds(main, scopeItems, plans.list);
+    return scopeData.kind === 'calendar'
+      ? { ...scopeData, days: Object.fromEntries(Object.entries(scopeData.days || {}).map(([d, list]) => [d, list.filter(e => own.has(e.item.id))])), undated: (scopeData.undated || []).filter(i => own.has(i.id)) }
+      : { ...scopeData, items: scopeItems.filter(i => own.has(i.id)) };
+  }, [kind, scopeData, main, plans.list]);
+  // 開けない物の訳（辞書の key）。工程を読み終えるまでは、会社の依頼の子を開かせない（後の工程かもしれない）
+  const shut = item => {
+    if (book.locked.has(item.id)) return 'tasks_case_wait';
+    return (plans.state === 'loading' || (!main && !todayFailed)) && item.parentId && item.work?.issueId ? 'tasks_case_checking' : null;
+  };
+  const hasWork = [...itemsById.values()].some(i => i.work);
+  const todayNote = !todayFailed || !hasWork ? null
+    : h('p', { className: 'aiot-err', role: 'status', 'data-today-part': '1' }, t('tasks_today_part'), ' ', h(Button, { kind: 'linkish', onClick: loadAll }, t('retry')));
+  const planNote = !['failed', 'pending'].includes(plans.state) || !hasWork ? null
+    : h('p', { className: plans.state === 'failed' ? 'aiot-err' : 'aiot-info', role: 'status', 'data-plans': plans.state }, t(plans.state === 'failed' ? 'tasks_plans_failed' : 'tasks_plans_pending'), ' ', h(Button, { kind: 'linkish', onClick: loadPlans }, t('retry')));
 
   const gate = useMemo(() => {
     if (!me || agents === null) return askGate({ loading: true });
@@ -180,7 +223,11 @@ export function TasksPage() {
   const goScope = s => setVs(v => ({ ...v, scope: s, item: null }));
   const act = {
     write,
-    patch: (item, p, o = {}) => write(b => api.itemPatch(item.id, { ...b, ...p }), { ...o, item, project: projectsById.get(item.projectId) }),
+    // 見ていた版を一緒に送り、ほかの人が先に変えていたら口に断らせる（黙って上書きしない）
+    patch: (item, p, o = {}) => {
+      const rowVersion = [item.updatedAt, versions.current.get(item.id)].filter(Boolean).sort().pop();
+      return write(b => api.itemPatch(item.id, { ...b, ...(rowVersion ? { rowVersion } : {}), ...p }), { ...o, item, project: projectsById.get(item.projectId) });
+    },
     projectPatch: (project, p) => write(b => api.projectPatch(project.id, { ...b, ...p })),
     quickAdd: (title, opt2) => { const body = quickAdd(title, vs.scope, opt2);return body ? write(b => api.itemCreate({ ...b, ...body })) : null; },
     handoff: (item, agentId = null) => setPanel({ kind: 'handoff', item, agentId }),
@@ -219,6 +266,8 @@ export function TasksPage() {
     selectMany: (ids, on) => setSel(s => { const n = new Set(s); for (const id of ids) { if (on) n.add(id); else n.delete(id); } return n; }),
     setFoldDone, toast: showToast, fail, reloadDetail, reloadProjects: loadAll, panel: setPanel,
     addsToInbox: !pid,
+    companyId, host, main, book, shut, planNote, todayNote, comments: id => office.comments(id),
+    inboxHref: key => `/${encodeURIComponent(companyPrefix || '')}/ai-company#inbox/${encodeURIComponent(key)}`,
   };
 
   // ── 左の並び
@@ -227,7 +276,8 @@ export function TasksPage() {
     h('div', { className: 'aiot-pj-n' }, h('b', null, h(Dot, { color: p.color }), p.name), h('span', null, p.progress?.bar ? `${p.progress.percent ?? 0}%` : '—')),
     h(Bar, { pct: p.progress?.bar ? p.progress.percent : 0 }), h('div', null, h(SharePill, { t, project: p, userId: me?.userId })));
   const rail = h('aside', { className: 'aiot-rail', 'data-rail-list': '1' },
-    h('button', { type: 'button', className: 'aiot-pj', 'aria-current': vs.scope === 'today' ? 'true' : 'false', 'data-rail': 'today', onClick: () => goScope('today') }, h('div', { className: 'aiot-pj-n' }, h('b', null, t('tasks_rail_today')), h('span', null, fill(t('tasks_n_items'), { n: todayCount(todayData) })))),
+    h('button', { type: 'button', className: 'aiot-pj', 'aria-current': vs.scope === 'today' ? 'true' : 'false', 'data-rail': 'today', onClick: () => goScope('today') }, h('div', { className: 'aiot-pj-n' }, h('b', null, t('tasks_rail_today')), h('span', null, fill(t('tasks_n_items'), { n: dayAll ? dayAll.events.length + dayAll.count : 0 })))),
+    h('button', { type: 'button', className: 'aiot-pj', 'aria-current': vs.scope === 'mine' ? 'true' : 'false', 'data-rail': 'mine', onClick: () => goScope('mine') }, h('div', { className: 'aiot-pj-n' }, h('b', null, t('tasks_rail_own')))),
     h('button', { type: 'button', className: 'aiot-pj', 'aria-current': vs.scope === 'all' ? 'true' : 'false', 'data-rail': 'all', onClick: () => goScope('all') }, h('div', { className: 'aiot-pj-n' }, h('b', null, t('tasks_rail_all')), h('span', null, groups.mine.length + groups.shared.length + groups.inbox.length))),
     h('div', { className: 'aiot-grp' }, t('tasks_rail_mine')), ...(groups.mine.length ? groups.mine.map(pjBtn) : [h('div', { key: 'mine-none', className: 'aiot-muted', style: { padding: '0 8px' } }, t('tasks_rail_mine_none'))]),
     h('button', { type: 'button', className: 'aiot-pj', 'data-new-project': '1', onClick: () => setPanel({ kind: 'new-project' }) }, h('div', { className: 'aiot-pj-n' }, h('span', null, t('tasks_rail_new')))),
@@ -238,7 +288,7 @@ export function TasksPage() {
 
   // ── 右の上: 見え方・検索・たたんだ絞り込み・「秘書に話す」
   const view = vs.view;
-  const facetItems = scopeItems;
+  const facetItems = kind === 'today' ? [...itemsById.values()] : scopeItems;
   const fc = facetsOf(facetItems, { labels: labels.labels || [], nameOf: id => nameOf(id) || id });
   const setF = (key, value, push = true) => setVs(v => ({ ...v, filter: setFilterValue(v.filter, key, value) }), push);
   const opt = (v, l) => h('option', { key: v || '_', value: v }, l);
@@ -265,7 +315,9 @@ export function TasksPage() {
           h(Button, { small: true, onClick: () => setSaveName(null) }, t('tasks_cancel'))),
       isFiltering(vs.filter) ? h(Button, { small: true, kind: 'linkish', onClick: () => setVs(v => ({ ...v, filter: {} })) }, t('tasks_f_clear')) : null,
       h(Button, { small: true, pressed: foldDone, onClick: () => setFoldDone(f => !f) }, t(foldDone ? 'tasks_fold_off' : 'tasks_fold_on')),
-      h('span', { style: { marginLeft: 'auto' }, className: 'aiot-seg' }, h(Button, { small: true, kind: 'linkish', onClick: () => setPanel({ kind: 'labels' }), 'data-labels-manage': '1' }, t('tasks_labels_manage')), h(Button, { small: true, kind: 'linkish', onClick: () => setPanel({ kind: 'export', exportKind: 'csv' }), 'data-export': 'csv' }, t('tasks_export_csv')), h(Button, { small: true, kind: 'linkish', onClick: () => setPanel({ kind: 'export', exportKind: 'print' }), 'data-export': 'print' }, t('tasks_export_print')))) : null,
+      h('span', { style: { marginLeft: 'auto' }, className: 'aiot-seg' }, h(Button, { small: true, kind: 'linkish', onClick: () => setPanel({ kind: 'labels' }), 'data-labels-manage': '1' }, t('tasks_labels_manage')),
+        // 書き出しの口は「自分の物」に絞れないので、その範囲では出さない（ほかの人の物まで書き出さない）
+        ...(kind === 'mine' ? [] : ['csv', 'print'].map(k => h(Button, { key: k, small: true, kind: 'linkish', onClick: () => setPanel({ kind: 'export', exportKind: k }), 'data-export': k }, t(`tasks_export_${k}`)))))) : null,
     h('div', { 'data-tasks-ask': '1' }, h(AskBox, { api: office, t, companyId, gate, placeholderKey: 'tasks_ask_ph', onReload: loadAll, onOpen: id => showToast(t('tasks_ask_sent'), issueHref(id)) })));
 
   // ── プロジェクトの頭
@@ -313,14 +365,15 @@ export function TasksPage() {
   // 断られた・読めなかった時は、上の断りの文だけにする（読み込み中と見分けがつくように）
   if (loadErr && (!projects || !me)) body = null;
   else if (!projects || !me) body = h('p', { className: 'aiot-muted' }, t('loading'));
-  else if (kind === 'today') body = h(TodayView, { x, data: todayData, onRetry: loadAll });
+  else if (kind === 'today') body = h(TodayView, { x, day, failed: !!todayData?.failed, filtering: isFiltering(vs.filter), onRetry: loadAll });
   else if (kind === 'archived') body = h(ArchivedView, { x, data: scopeData?.kind === 'archived' ? scopeData : null });
-  else if (!scopeData || (view === 'calendar') !== (scopeData.kind === 'calendar')) body = h('p', { className: 'aiot-muted' }, t('loading'));
-  else if (view === 'kanban') body = h(KanbanView, { x, cols: kanbanModel(scopeData.items, { filter: vs.filter, today, sort: vs.sort, dir: vs.dir }) });
-  else if (view === 'calendar') body = h(CalendarView, { x, mode: vs.cal, date: calDate, data: scopeData, onMode: m => setVs(v => ({ ...v, cal: m })), onShift: n => setVs(v => ({ ...v, date: shiftCalendar(v.cal, v.date || today, n) })), onToday: () => setVs(v => ({ ...v, date: null })) });
+  else if (kind === 'mine' && todayData?.failed) body = h('p', { className: 'aiot-err', role: 'alert', 'data-today-err': '1' }, t('tasks_today_err'), ' ', h(Button, { kind: 'linkish', onClick: loadAll }, t('retry')));
+  else if (!shown || (view === 'calendar') !== (shown.kind === 'calendar')) body = h('p', { className: 'aiot-muted' }, t('loading'));
+  else if (view === 'kanban') body = h(KanbanView, { x, cols: kanbanModel(shown.items, { filter: vs.filter, today, sort: vs.sort, dir: vs.dir }) });
+  else if (view === 'calendar') body = h(CalendarView, { x, mode: vs.cal, date: calDate, data: shown, onMode: m => setVs(v => ({ ...v, cal: m })), onShift: n => setVs(v => ({ ...v, date: shiftCalendar(v.cal, v.date || today, n) })), onToday: () => setVs(v => ({ ...v, date: null })) });
   else {
     const ids = project ? [project.id] : [...groups.mine, ...groups.shared, ...groups.inbox].map(p => p.id);
-    const model = listModel(scopeData.items, { projectIds: ids, collapsed, filter: vs.filter, today, foldDone, sort: vs.sort, dir: vs.dir });
+    const model = listModel(shown.items, { projectIds: ids, collapsed, filter: vs.filter, today, foldDone, sort: vs.sort, dir: vs.dir });
     const canAdd = project ? canOn({}, 'item_add', project.role) : true;
     body = h(ListView, { x, groups: model, multi: !project, canAdd, filtering: isFiltering(vs.filter) });
   }
@@ -346,7 +399,7 @@ export function TasksPage() {
     loadErr ? h('p', { className: 'aiot-err', role: 'alert', 'data-load-err': '1' }, t(loadErr), ' ', h(Button, { kind: 'linkish', onClick: loadAll }, t('retry'))) : null,
     error ? h('p', { className: 'aiot-err', role: 'alert', 'data-err': error }, t(hasKey(error) ? error : 'tasks_err_failed'), ' ', h(Button, { kind: 'linkish', onClick: () => setError(null) }, t('tasks_close'))) : null,
     h('div', { className: 'aiot-body' }, rail,
-      h('div', { style: { minWidth: 0 } }, tool, undoBand, head, bulkBand, body)),
+      h('div', { style: { minWidth: 0 } }, tool, undoBand, head, bulkBand, kind === 'archived' ? null : planNote, kind === 'all' || kind === 'project' ? todayNote : null, body)),
     drawer, over,
     toast ? h('div', { className: 'aiot-toast', role: 'status', 'data-toast': '1' }, toast.text, toast.href ? h('a', { href: toast.href }, t('tasks_open_talk')) : null) : null);
 }

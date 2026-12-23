@@ -12,7 +12,8 @@ import { ok, fail, NOT_FOUND } from './lib/reply.mjs';
 import { isOpId, idFromHash, inboxSeed } from './lib/keys.mjs';
 import { isId, LIMITS, OPEN_STATUSES, isCancelled, stateFields } from './lib/shape.mjs';
 import { indexItems, progressOfItem, progressOfProject, sortKeyAtEnd } from './lib/tree.mjs';
-import { normalizeFilter, applyFilter, dayOf, todayGroups, fold } from './lib/filter.mjs';
+import { normalizeFilter, applyFilter, dayOf, todayGroups, fold, aiWaiting } from './lib/filter.mjs';
+import { workView } from './work.mjs';
 import { readDue } from './lib/deadline.mjs';
 import { jstDate, addDays, toMs, DAY } from './lib/dates.mjs';
 import { parseFixedNotices } from './lib/notices.mjs';
@@ -79,18 +80,29 @@ const asReq = t => ({ scope: t.scope, roster: t.roster, input: { companyId: t.co
 // store の一覧は、しまったプロジェクト・ひな形とその下の物も返す。ひな形はいつも外す。
 // しまったプロジェクトとその下の物は、物 1 つずつのしまった物と同じ扱いで、archived の時（戻す・書いた後の答え）だけ使う
 // （0.2.0 の実物の確かめ: 外していなかったので、しまったプロジェクトの物が見張りの「提案待ち」に並んだ）
-export async function loadView(deps, scope, roster, { archived = false } = {}) {
+export async function loadView(deps, scope, roster, { archived = false, companyId } = {}) {
   const { store } = deps;
   const usable = ((await store.listProjects(scope, { archived: false, templates: false })) || []).filter(p => !p.isTemplate);
   const projects = archived ? usable : usable.filter(p => !p.archivedAt);
   const shares = projects.length ? ((await store.projectShares(scope, projects.map(p => p.id))) || []) : [];
   const inView = new Set(projects.map(p => p.id));
   const all = ((await store.listItems(scope, {})) || []).filter(i => inView.has(i.projectId));
-  const items = archived ? all : all.filter(i => !i.archivedAt);
+  const linked = workView(await store.workLinks(scope.userId), companyId, roster.companyOwner(companyId) === scope.userId);
+  const visible = all.filter(i => (archived || !i.archivedAt) && linked.visible(i));
+  const handoffs = [];
+  for (let start = 0; start < visible.length; start += LIMITS.projectItemsChecked) {
+    const ids = visible.slice(start, start + LIMITS.projectItemsChecked).map(i => i.id);
+    handoffs.push(...await store.handoffs(scope, ids));
+  }
+  const active = new Map(handoffs.filter(h => h.state === 'claimed' || h.state === 'open').map(h => [h.itemId, h]));
+  const items = visible.map(i => {
+    const h = active.get(i.id);
+    return linked.decorate(h ? { ...i, handoff: { ...h, mine: h.byUserId === scope.userId && h.companyId === companyId } } : i);
+  });
   const byProject = new Map(projects.map(p => [p.id, p]));
   const index = indexItems(items);
   return {
-    projects, shares, items, index, byProject,
+    projects, shares, items, index, byProject, handoffs: handoffs.filter(h => h.companyId === companyId),
     roleOf: projectId => { const p = byProject.get(projectId); return p ? scope.role(p, shares) : null; },
     audience: projectId => { const p = byProject.get(projectId); return p ? audienceOf(p, shares, roster) : []; },
   };
@@ -192,9 +204,10 @@ function resolveWritableProject(q, view) {
   if (r.kind === 'one' && !strongHit(q, r.project.name)) return { kind: 'many', candidates: [r.project] };
   return r;
 }
-// 見えるプロジェクトを名前か id で決める
-function resolveVisibleProject(q, view) {
-  const pool = view.projects.filter(p => !p.archivedAt);
+// 見えるプロジェクトを名前か id で決める。lens を渡すと、会話を読める全員に見える物だけから探す
+// （見えない物の名前に、無い名前と違う答えを返すと、在ることと件数が会話に漏れる）
+function resolveVisibleProject(q, view, lens = null) {
+  const pool = view.projects.filter(p => !p.archivedAt && (!lens || lens.projectOk(p.id)));
   if (isId(q) && pool.some(p => p.id === q)) return { kind: 'one', project: pool.find(p => p.id === q) };
   return resolveProject(str(q), pool);
 }
@@ -233,7 +246,7 @@ async function noticesOf(deps, t) {
 async function context(req, deps) {
   const s = await talkScope(req, deps); if (s.deny) return s.deny;
   const { t } = s;
-  const view = await loadView(deps, t.scope, t.roster);
+  const view = await loadView(deps, t.scope, t.roster, { companyId: t.companyId });
   const now = deps.now();
   const own = new Set(view.projects.filter(p => p.ownerUserId === t.userId).map(p => p.id));
   const tg = todayGroups(view.items, { now, userId: t.userId, ownProjectIds: own });
@@ -255,11 +268,12 @@ async function query(req, deps) {
   const s = await talkScope(req, deps); if (s.deny) return s.deny;
   const { t } = s; const b = body(req.input);
   // しまった物を探す時だけ、しまった物（しまったプロジェクトの下の物も）を読む
-  const view = await loadView(deps, t.scope, t.roster, { archived: str(b.kind) === 'find' && b.archived === true });
+  const view = await loadView(deps, t.scope, t.roster, { companyId: t.companyId, archived: str(b.kind) === 'find' && b.archived === true });
   const now = deps.now(); const today = jstDate(now);
   const live = view.items.filter(i => !i.archivedAt && !isCancelled(i));
   const own = new Set(view.projects.filter(p => p.ownerUserId === t.userId).map(p => p.id));
   const say = x => reply(deps, t, ok(x));
+  const lens = lensOf(t, view.audience);
   const kind = str(b.kind);
   if (kind === 'find') {
     const hits = findItems(str(b.q), view.items, { limit: TALK_LIST_MAX, includeArchived: b.archived === true }).map(h => h.item);
@@ -274,15 +288,28 @@ async function query(req, deps) {
     const from = str(b.from) || today; const to = str(b.to) || addDays(from, 6);
     return say(answerItems(t, view, live.filter(i => { const d = dayOf(i); return d && d >= from && d <= to; }), { from, to }));
   }
-  if (kind === 'overdue') return say(answerItems(t, view, live.filter(i => i.kind === 'task' && OPEN_STATUSES.includes(i.status) && i.dueDate && i.dueDate < today)));
+  if (kind === 'overdue') return say(answerItems(t, view, live.filter(i => !aiWaiting(i) && i.kind === 'task' && OPEN_STATUSES.includes(i.status) && i.dueDate && i.dueDate < today)));
+  if (kind === 'open') {
+    // 未完了の件数。子のタスクも 1 件ずつ数える（画面のタスクの一覧と同じ数）。progress の openChildren はすぐ下の子だけなので、件数の答えに使わない
+    let list = live.filter(i => i.kind === 'task' && OPEN_STATUSES.includes(i.status) && !view.byProject.get(i.projectId)?.isTemplate);
+    if (b.project != null) {
+      const r = resolveVisibleProject(b.project, view, lens);
+      if (r.kind === 'many') return say({ candidates: r.candidates.map(p => projRef(p)) });
+      if (r.kind !== 'one') return NOT_FOUND;
+      list = list.filter(i => i.projectId === r.project.id);
+    }
+    const seen = list.filter(i => lens.projectOk(i.projectId));
+    const byProject = view.projects.map(p => projRef(p, { open: seen.filter(i => i.projectId === p.id).length })).filter(p => p.open);
+    return say({ ...answerItems(t, view, list), openTotal: seen.length, byProject });
+  }
   if (kind === 'stalled') {
     const before = now - STALE_DAYS * DAY;
-    return say(answerItems(t, view, live.filter(i => i.kind === 'task' && i.status === 'doing' && (toMs(i.updatedAt) ?? Infinity) < before)));
+    return say(answerItems(t, view, live.filter(i => !aiWaiting(i) && i.kind === 'task' && i.status === 'doing' && (toMs(i.updatedAt) ?? Infinity) < before)));
   }
   if (kind === 'progress') {
     // プロジェクトかタスクの完了率（主は すぐ下の子の数字）。プロジェクトの名前と完了率も、出口がプロジェクトで判定する
     if (b.project != null) {
-      const r = resolveVisibleProject(b.project, view);
+      const r = resolveVisibleProject(b.project, view, lens);
       if (r.kind === 'many') return say({ candidates: r.candidates.map(p => projRef(p)) });
       if (r.kind !== 'one') return NOT_FOUND;
       const pid = r.project.id;
@@ -297,7 +324,7 @@ async function query(req, deps) {
     const a = answerItems(t, view, [it, ...view.index.childrenOf(it.id)]);
     return say({ ...a, progress: a.items.some(x => x.id === it.id) ? { projectId: it.projectId, ...progressOfItem(view.index, it.id) } : null });
   }
-  return bad('kind', 'kind must be find, today, range, progress, overdue or stalled');
+  return bad('kind', 'kind must be find, today, range, open, progress, overdue or stalled');
 }
 
 // ── talk-add（登録・まとめて登録）。中身は人の木の登録と同じ insertTreeCore
@@ -325,7 +352,7 @@ function talkNodes(nodes, t, now) {
 }
 async function addTalk(deps, t, b) {
   if (!isOpId(b.opId)) return bad('opId', 'an opId is needed');
-  const view = await loadView(deps, t.scope, t.roster);
+  const view = await loadView(deps, t.scope, t.roster, { companyId: t.companyId });
   // 置き場: 言われたプロジェクト（書ける物だけ）・無ければ受け皿
   let project = null;
   if (b.project != null && str(b.project).trim()) {
@@ -345,7 +372,7 @@ async function addTalk(deps, t, b) {
   return runOp(deps, t, b.opId, 'talk-add', async op => {
     const r = await insertTreeCore(asReq(t), deps, op, project, b.parentId ?? null, n.nodes, { suggest: false });
     if (!r.ok) return fail(r);
-    const after = await loadView(deps, t.scope, t.roster);
+    const after = await loadView(deps, t.scope, t.roster, { companyId: t.companyId });
     const made = r.ids.map(id => after.index.get(id)).filter(Boolean);
     const a = answerItems(t, after, made);
     // 返事の 1 行目の材料: 共有の場では題を繰り返さない
@@ -405,7 +432,7 @@ async function applyChange(deps, t, op, { action, itemIds, patch, projectId }) {
   return { changed: touched.length, refused, ids: touched };
 }
 async function changeAnswer(deps, t, res) {
-  const after = await loadView(deps, t.scope, t.roster, { archived: true });
+  const after = await loadView(deps, t.scope, t.roster, { companyId: t.companyId, archived: true });
   const a = answerItems(t, after, res.ids.map(id => after.index.get(id)).filter(Boolean));
   return ok({ changed: res.changed, refused: res.refused, items: a.items, hiddenCount: a.hiddenCount });
 }
@@ -428,7 +455,7 @@ async function change(req, deps) {
   const action = str(b.action); const patch = b.patch && typeof b.patch === 'object' ? { ...b.patch } : {};
   const ACTIONS = ['edit', 'status', 'assign', 'labels', 'move', 'reparent', 'archive', 'restore', 'remind', 'share', 'unshare'];
   if (!ACTIONS.includes(action)) return bad('action', 'unknown action');
-  const view = await loadView(deps, t.scope, t.roster, { archived: action === 'restore' });
+  const view = await loadView(deps, t.scope, t.roster, { companyId: t.companyId, archived: action === 'restore' });
   // 公開の相手（プロジェクトが対象）
   if (action === 'share' || action === 'unshare') {
     const r = resolveVisibleProject(b.target?.project ?? b.target?.projectId ?? patch.project, view);
@@ -526,7 +553,7 @@ async function confirm(req, deps) {
     }
     if (row.kind === 'change') {
       if (p.action === 'move' && !talkMayGrowAudience(t.cfg)) {
-        const v = await loadView(deps, t.scope, t.roster);
+        const v = await loadView(deps, t.scope, t.roster, { companyId: t.companyId });
         if ((p.itemIds || []).some(id => { const i = v.index.get(id); if (!i) return false; const mc = moveCheck({ srcRole: v.roleOf(i.projectId), dstRole: v.roleOf(p.projectId), srcAudience: v.audience(i.projectId), dstAudience: v.audience(p.projectId) }); return mc.ok && mc.gained.length > 0; })) return forbid('not_yet_on_this_company');
       }
       return changeAnswer(deps, t, await applyChange(deps, t, op, p));
@@ -543,7 +570,7 @@ async function undo(req, deps) {
   return runOp(deps, t, b.opId, 'talk-undo', async op => {
     const r = await undoCore(asReq(t), deps, op, { mayGrow: talkMayGrowAudience(t.cfg) });
     if (!r.ok) return fail(r);
-    const after = await loadView(deps, t.scope, t.roster, { archived: true });
+    const after = await loadView(deps, t.scope, t.roster, { companyId: t.companyId, archived: true });
     const a = answerItems(t, after, r.itemIds.map(id => after.index.get(id)).filter(Boolean));
     return ok({ ...a, changed: r.itemIds.length });
   });
@@ -563,7 +590,7 @@ function resolveAgent(q, agents, secretaryId) {
 async function handoffAsk(deps, t, opId, { target, agent }) {
   if (!talkMayGrowAudience(t.cfg)) return forbid('not_yet_on_this_company');
   if (!isOpId(opId)) return bad('opId', 'an opId is needed');
-  const view = await loadView(deps, t.scope, t.roster);
+  const view = await loadView(deps, t.scope, t.roster, { companyId: t.companyId });
   const r = resolveTarget(target || {}, view);
   if (r.kind === 'bad') return bad('target', 'itemId or q is needed');
   if (r.kind === 'none') return NOT_FOUND;

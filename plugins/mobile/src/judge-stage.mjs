@@ -3,8 +3,7 @@
 // - 毎回当て直す（判定の結果は持ち越さない）。持ち越すのは「差し戻しを送ったか」と回数だけ
 // - 差し戻しは 1 つの元（root）に 1 つずつ・同じ中身（sig）に 1 回・次は RETURN_GAP_MS あける
 // - 期限が近い時は、足りない所の印つきで出す（期限切れを防ぐ）
-// - 続けて RETURNS_MAX 回・HOLD_MAX_MS・戻す先が無い（＝直らない）時は、受信箱に出さずに止めたまま持ち、1 日 1 回の一覧（relay.mjs の stuckDigest）に載せる
-//   （持ち主の裁定 2026-12-04「出さず 1 日 1 回の一覧に」・範囲 docs/review/2026-12-04-stuck-digest-scope.md）
+// - 回数・時間の上限後は不合格の問いを内部に保持し、期限が近づいても本人に出さない
 // - 操作する相手が済んだと状態で読めた物（target-closed）と、出し直した後の古い問い（superseded）は、上限を越えても出さない
 // - 承認は、結び付く課題が閉じた物・同じ担当が出した新しい版が承認済みの物（io.approvalGone）を、一覧に回さず置き換え済み（superseded）にする（0.16.0）。
 //   Paperclip の承認は reject しない（reject は結び付く課題の担当を起こすため）
@@ -115,6 +114,8 @@ export async function judgeStage({ items, judge, now, keyOf, baseOf, isSent, okK
   const cards = { ...(prev.cards || {}) }; const roots = { ...(prev.roots || {}) }; const waiting = { ...(prev.waiting || {}) };
   const show = []; const stuck = []; const unreachable = []; const outsideIds = []; const stats = { outside: 0, unreachable: 0, withheld: 0, stuck: 0, marked: 0, superseded: 0, waiting: 0, unjudged: 0, returned: 0, restored: 0, away: 0, codes: {} };
   const seen = new Set(); const failing = []; const passingRoots = new Set(); const unsettledRoots = new Set(); const allByRoot = new Map();
+  const limited = r => !!r && !r.unreachable && (r.returns >= RETURNS_MAX || (r.firstAt != null && now - r.firstAt >= HOLD_MAX_MS));
+  const pendingReview = new Set();
   const ctx = { index, approvalIssueOf };
   for (const it of items) {
     const key = keyOf(it); seen.add(key);
@@ -141,9 +142,14 @@ export async function judgeStage({ items, judge, now, keyOf, baseOf, isSent, okK
     // 置き換え済みの印は、そのカードが片付くまで外さない
     if (cards[key]?.stage === 'superseded') { cards[key] = { ...cards[key], miss: 0 }; stats.superseded++; continue; }
     if (res.ok) {
-      delete cards[key];
       // pass: 機械も AI も通した（期限の見張りの問いを置き換え済みにできるのは、この新しい物だけ）
       const settled = !ai || ai.settled(it, key, view); row.pass = settled;
+      // 修正版を AI の判定対象にするが、上限後は時間切れや担当停止で元の問いを公開しない。
+      if (!settled && (cards[key]?.why === 'limit' || limited(roots[rootId]))) {
+        pendingReview.add(key);
+        cards[key] = { ...cards[key], stage:'stuck', why:'limit', root:rootId || cards[key]?.root, issueId:it.issueId, id:it.id, kind:it.kind, since:cards[key]?.since || now, miss:0 };
+        stats.stuck++;
+      } else delete cards[key];
       if (rootId) (settled ? passingRoots : unsettledRoots).add(rootId);
       show.push(it); continue;
     }
@@ -152,14 +158,11 @@ export async function judgeStage({ items, judge, now, keyOf, baseOf, isSent, okK
   // 元ごとにまとめる
   const byRoot = new Map();
   const mark = (row, why) => { row.it.mark = markOf(row.res.fails); cards[row.key] = { stage: 'marked', why, fails: row.res.fails.map(f => f.code), root: row.root?.id || null, since: cards[row.key]?.since || now, miss: 0 }; stats.marked++; show.push(row.it); };
-  // 直らない（差し戻し 3 回・24 時間・戻す先が無い）: 足りない所の印を付けて、元の問いのまま受信箱に出す（押せる選択肢はそのまま）。
-  // 前は受信箱に出さず 1 日 1 回の一覧にしていたが、一覧からは答えられなかった（2026-12-13 持ち主「閉じるか相談としか話せなくて非常に使いにくい」）。
-  // 段は stuck のまま（数と状態の口は今までどおり）で、stuck の行も状態の口のために残す
-  // visible=false: 相手が済んだ外の問い（出しても答える事が無い）は出さずに持つ
+  // 差し戻しの打ち切りは合格ではない。状態の口には理由と元を残す。
   const park = (row, why, r = null, visible = true) => {
     // 重複の問い（h）は出さない（重複は AI が片付ける）。送れない相手への送信の承認（l）は、誰にも見えなくならないよう印つきで出す（却下できる）
     const quiet = row.res.fails.some(f => f.code === CODES.h);
-    if (visible && !quiet) { row.it.mark = markOf(row.res.fails); show.push(row.it); }
+    if (why !== 'limit' && visible && !quiet) { row.it.mark = markOf(row.res.fails); show.push(row.it); }
     const prevSince = cards[row.key]?.since || now;
     cards[row.key] = { stage: 'stuck', why, fails: row.res.fails.map(f => f.code), root: row.root?.id || null, issueId: row.it.issueId || null, id: row.it.id, kind: row.it.kind, since: prevSince, miss: 0 };
     const issueId = row.root?.issueId || row.it.issueId || null;
@@ -192,7 +195,15 @@ export async function judgeStage({ items, judge, now, keyOf, baseOf, isSent, okK
       (byRoot.get(row.root.id) || byRoot.set(row.root.id, []).get(row.root.id)).push(row);
       continue;
     }
-    if (near && !closed) { mark(row, 'deadline'); continue; }
+    // 期限や担当の有無が変わっても、上限後の不合格を再公開しない。
+    const previous = cards[row.key];
+    if (!closed && ((previous?.why === 'limit' && previous.root !== row.root.id)
+        || (row.root.mode === 'none' && (previous?.why === 'limit' || limited(roots[row.root.id]))))) {
+      row.root = { ...row.root, id: previous?.root || row.root.id };
+      park(row, 'limit', roots[row.root.id]);
+      continue;
+    }
+    if (near && !closed && !limited(roots[row.root.id])) { mark(row, 'deadline'); continue; }
     // 戻す先が無い（結び付く課題の無い承認・「出さなかった問いを受け取る」と名乗っていない出どころ）
     // 直らない物として受信箱に出さず、1 日 1 回の一覧に載せる（0.14.0・持ち主の裁定 2026-12-04）。外の問いは、相手が済んでいても一覧に載せる
     // （出どころが片付けを受け取らないので、持ち主が一覧で見て元の画面で片付けられるように）
@@ -262,12 +273,12 @@ export async function judgeStage({ items, judge, now, keyOf, baseOf, isSent, okK
     // 元の課題に新しい問いが出ない（出れば上で置き換え済みになる）間は、隠したまま期限を過ぎさせず、印つきで出す。
     // 元の課題の自分の問い（issue・case）と同じ元にまとまっても、見張りの問いだけはここで見る（active[0] の mode によらない）
     const watchSent = r.watchAt || r.lastAt;
-    const watchShow = !!(r.unreachable || !watchSent || now - watchSent >= RETURN_GAP_MS);
+    const watchShow = !limited(r) && !!(r.unreachable || !watchSent || now - watchSent >= RETURN_GAP_MS);
     const watchRows = watchShow ? active.filter(row => row.root.mode === 'watch') : [];
     for (const row of watchRows) { if (row.res.fails.some(f => f.code === CODES.e)) hold(row, 'closed'); else mark(row, 'deadline'); }
     const rest = watchRows.length ? active.filter(row => !watchRows.includes(row)) : active;
     if (!rest.length) continue;
-    // 上限: 3 回の後の 30 分・最初に止めてから 24 時間 → 直らない物として止めたまま一覧に載せる（相手が済んだ物は一覧にも載せない）
+    // 上限: 3 回の後の 30 分・最初に止めてから 24 時間 → 本人に出さず内部で保留する（相手が済んだ物は一覧にも載せない）
     const over = (r.returns >= RETURNS_MAX && now - r.lastAt >= RETURN_GAP_MS) || now - r.firstAt >= HOLD_MAX_MS;
     // 担当を起こせなかった元: 一覧に沈めず、持ち主に「直してほしい」カードで出す（相手が済んだ物は出さない）
     if (r.unreachable) {
@@ -337,5 +348,5 @@ export async function judgeStage({ items, judge, now, keyOf, baseOf, isSent, okK
     interactionIds: [...new Set(held.filter(c => c.kind === 'interaction' || c.kind === 'decision').map(c => c.id).filter(Boolean))],
   };
   status.issueIds = withheldRefs.issueIds.slice(0, 200);
-  return { show, stuck, unreachable, judge: { cards, roots, waiting }, status, stats, withheldRefs };
+  return { show, stuck, pendingReview, unreachable, judge: { cards, roots, waiting }, status, stats, withheldRefs };
 }

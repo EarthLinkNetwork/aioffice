@@ -93,6 +93,20 @@ test('件の中身: 担当の一番新しい件の形のコメント → 無け�
   assert.equal(pickCase({ id: 'i', description: 'ただの文' }, [cs[3]], T), null);
 });
 
+// 本番の PC の会話に「他の人: Paperclip needs a disposition ...」が混ざっていた
+test('会話: 仕組みが担当に向けて自動で書いた知らせは出さず、同じ書き出しでも人と担当の文と、人に向けた仕組みの文は出す', () => {
+  const sys = (id, body, extra = {}) => ({ id, authorType: 'system', body, createdAt: `2026-12-27T00:00:0${id}Z`, ...extra });
+  const items = chatItems([
+    sys(1, 'Paperclip needs a disposition before this issue can continue.'),
+    sys(2, "Paperclip could not resolve this issue's missing disposition automatically. The source"),
+    sys(3, '## カードの差し戻し\n\nこのカードは'), sys(4, '<!-- tasks-brief -->\n予定'),
+    sys(5, '調べ直した結果、決めてもらう事が無くなったので閉じます。'),
+    { id: 6, authorType: 'user', authorUserId: 'u1', body: 'Paperclip needs a disposition とは？', createdAt: '2026-12-27T00:00:06Z' },
+    { id: 7, authorType: 'agent', authorAgentId: 'ag', body: 'Paperclip could not が出ました', createdAt: '2026-12-27T00:00:07Z' },
+  ], 'u1');
+  assert.deepEqual(items.map(i => [i.id, i.who]), [['5', 'person'], ['6', 'me'], ['7', 'agent']]);
+});
+
 test('会話: 古い順・消した物と空を出さない・担当と人を分ける', () => {
   const items = chatItems([
     { id: 2, authorUserId: 'u', body: '更新しないで', createdAt: '2026-11-22T00:00:00Z' },

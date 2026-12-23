@@ -1,15 +1,15 @@
 {
   "expo": {
-    "name": "AI Office",
+    "name": "AI Agent",
     "slug": "aioffice",
-    "version": "1.1.9",
+    "version": "1.1.28",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "jp.ne.eln.aioffice",
-      "buildNumber": "27",
+      "buildNumber": "49",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "UIBackgroundModes": [
@@ -22,13 +22,17 @@
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#192723",
+        "backgroundColor": "#142721",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
       "package": "jp.ne.eln.aioffice",
-      "versionCode": 1001009
+      "versionCode": 1001027,
+      "permissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.CAMERA"
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -47,10 +51,36 @@
           "mode": "production",
           "enableBackgroundRemoteNotifications": true
         }
+      ],
+      "./plugins/with-speech-model",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "この端末で日本語を文字にするためにマイクを使います。",
+          "enableBackgroundPlayback": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "会話に添付する写真を選びます。",
+          "cameraPermission": "パソコンの接続用QRコードを読み取るときと、会話に添付する写真を撮るときに使います。",
+          "microphonePermission": "この端末で日本語を文字にするためにマイクを使います。"
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "パソコンの接続用QRコードを読み取るときと、会話に添付する写真を撮るときに使います。",
+          "recordAudioAndroid": false,
+          "barcodeScannerEnabled": true,
+          "microphonePermission": "この端末で日本語を文字にするためにマイクを使います。"
+        }
       ]
     ],
     "extra": {
-      "notifyBaseUrl": "https://notify-admin-dev.eln.ne.jp"
+      "notifyBaseUrl": "https://notify-admin.eln.ne.jp",
+      "previousNotifyBaseUrl": "https://notify-admin-dev.eln.ne.jp"
     }
   }
 }

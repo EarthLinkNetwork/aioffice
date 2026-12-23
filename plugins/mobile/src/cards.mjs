@@ -2,7 +2,7 @@ import { schedule } from '../../defaults.mjs';
 // 承認を card の型（v1）にする（通信しない・test は ops/test/mobile-plugin.test.mjs）。
 // card: { v, id, kind, risk, title, summary, recommendation, options[], deadline, sections[], links[], createdAt, requestedBy }
 // risk: internal | external-send | money | irreversible。payload.risk があればそれ、無ければ送る本文・宛先の項目（sendKeys）があれば external-send。
-import { sectionsBeside } from './brief.mjs';
+import { readable, sectionsBeside } from './brief.mjs';
 import { caseChoices } from '../../board/src/case-lib.mjs';
 
 export const RISKS = ['internal', 'external-send', 'money', 'irreversible'];
@@ -14,6 +14,12 @@ export const AMOUNT_RE = /[$¥€£]\s?\d|\d[\d,.]*\s?(USD|JPY|EUR|ドル|米ド
 export const MONEY_WORD_RE = /費用|課金|請求|支払|購入|料金|cost|price|billing|purchase|payment/i;
 const moneyIn = (heads, bodies) => heads.some(x => AMOUNT_RE.test(str(x, 20000)) || MONEY_WORD_RE.test(str(x, 2000))) || bodies.some(x => AMOUNT_RE.test(str(x, 20000)));
 const COMMON = new Set(['title', 'summary', 'recommendation', 'options', 'deadline', 'risk']);
+// 実行に使う内部の id（slackChannelId・threadTs・draftId など）。持ち主は読んでも確かめられないので、カードの欄に出さない（承認の payload と PC の画面の全文には残る）。
+// 外すのは、名前が id の形で、値も空白の無い短い英数字の時だけ。文・メールアドレスは出す。宛先（to）が無い承認では、送り先の手がかりなので外さない
+const INTERNAL_KEY_RE = /[a-z0-9](?:Id|Ids|Ts|Sha|Sha256|Seq)$/;
+const isInternalId = (k, t) => INTERNAL_KEY_RE.test(k) && /^[\x21-\x7e]{1,200}$/.test(t) && !t.includes('@');
+// 欄の名前（payload の英語の名前のまま出さない）
+const FIELD_LABELS = { to: '宛先', cc: 'CC', bcc: 'BCC', subject: '件名', channel: '送る手段', recommendedAction: 'おすすめ', risks: '危ない点' };
 const ACTION_DESC_MAX = 80; // 選択肢の説明（選ぶとどうなるかの一行）の長さ（アプリとの約束）
 
 export function riskOf(payload, sendKeys = DEFAULT_SEND_KEYS) {
@@ -22,16 +28,39 @@ export function riskOf(payload, sendKeys = DEFAULT_SEND_KEYS) {
   return moneyIn([payload?.title, JSON.stringify(payload?.options || '')], [payload?.summary, payload?.recommendation]) ? 'money' : 'internal';
 }
 
+// 送信の承認で、画面と判定の先頭に置く相手の元の文の項目名
+const OPENING_KEYS = ['相手の説明', '元の回答'];
 export function approvalToCard(a, { sendKeys = DEFAULT_SEND_KEYS } = {}) {
   const p = a.payload && typeof a.payload === 'object' ? a.payload : {};
   const risk = riskOf(p, sendKeys);
   const sections = [];
   const sendBody = sendKeys.map(k => [k, str(p[k])]).find(([k, v]) => v.trim() && !/^https?:\/\//.test(v) && k !== 'to' && k !== 'channel');
   if (risk !== 'internal' && sendBody) sections.push({ kind: 'outgoing', label: 'Outgoing text', text: sendBody[1] });
+  const hidden = [], keyOf = new Map(); // keyOf: 節 → payload の項目名（名前の同じ別の項目を取り違えないため）
   for (const [k, v] of Object.entries(p)) {
     if (COMMON.has(k) || (sendBody && k === sendBody[0])) continue;
     const t = str(v, 600);
-    if (t && !/^https?:\/\//.test(t)) sections.push({ kind: 'field', label: k, text: t });
+    if (!t.trim()) continue;
+    if (str(p.to).trim() && isInternalId(k, t)) { hidden.push([k, t]); continue; }
+    if (!/^https?:\/\//.test(t)) { const s = { kind: 'field', label: Object.hasOwn(FIELD_LABELS, k) ? FIELD_LABELS[k] : k, text: t }; keyOf.set(s, k); sections.push(s); }
+  }
+  // 相手の元の文（相手の説明・元の回答）を持つ送信承認は、保存時の payload のキー順に依存させない。
+  // この並びはアプリと判定の両方で使う。実行用 payload には書き戻さない。
+  const opening = OPENING_KEYS.find(k => typeof p[k] === 'string' && p[k].trim());
+  const approvalReadingOrder = risk !== 'internal' && !!sendBody && !!opening;
+  if (approvalReadingOrder) {
+    const remaining = [...sections], used = new Set();
+    sections.length = 0;
+    const field = (key, label = key) => {
+      const text = typeof p[key] === 'string' ? p[key] : '';
+      if (text.trim()) { sections.push({ kind: 'field', label, text }); used.add(key); }
+    };
+    field(opening);
+    field('summary', '承認内容');
+    for (const key of ['to', 'cc', 'bcc', 'subject', 'channel']) field(key, FIELD_LABELS[key] || key);
+    sections.push({ kind: 'outgoing', label: '本文', text: p[sendBody[0]] });
+    for (const key of ['日本語訳', '根拠', '経緯']) field(key);
+    sections.push(...remaining.filter(s => s.kind !== 'outgoing' && !used.has(keyOf.get(s))));
   }
   const links = Object.entries(p).filter(([, v]) => typeof v === 'string' && /^https?:\/\//.test(v)).map(([k, v]) => ({ label: k, url: v }));
   const options = Array.isArray(p.options) ? p.options.map(o => (typeof o === 'string' ? { id: o, label: o } : { id: str(o?.id ?? o?.value ?? o?.label, 80), label: str(o?.label ?? o?.id, 120) })).filter(o => o.id) : [];
@@ -43,8 +72,11 @@ export function approvalToCard(a, { sendKeys = DEFAULT_SEND_KEYS } = {}) {
     // 題は title → subject → 要約の 1 行目。型の名前（request_board_approval など）は持ち主に読めないので題にしない（2026-12-17 の受信箱）
     title: str(p.title, 200) || str(p.subject, 200) || clip(oneLine(str(rawSummary.split('\n').find(l => l.trim()) || '', 400)), 80) || 'Approval request', summary: rawSummary.length <= 2000 ? rawSummary : clip(oneLine(rawSummary), 2000), recommendation: str(p.recommendation, 1000),
     options, deadline: str(p.deadline, 40) || null, sections, links,
+    ...(approvalReadingOrder ? { approvalReadingOrder: true } : {}),
     createdAt: a.createdAt || null, requestedBy: a.requestedByAgentId ? { agentId: a.requestedByAgentId } : a.requestedByUserId ? { userId: a.requestedByUserId } : null,
     actions: [{ id: 'approve', label: 'Approve' }, { id: 'reject', label: 'Reject', needsNote: true }],
+    // 欄に出さない id も、カードの版（relay.mjs の cardVersion）には入れる。見た後に送り先の id だけが変わった承認を、古いカードの押しで通さないため
+    ...(hidden.length ? { internalIds: Object.fromEntries(hidden) } : {}),
   };
 }
 
@@ -192,6 +224,7 @@ const QUESTION_OPTIONS_MAX = 20;
 const QUESTION_INPUT_MAX = 5000; // 通知 API の inputs の値の上限
 const recommendedOf = o => o?.recommended === true || RECOMMENDED_RE.test(str(o?.label));
 
+export const standalone = id => /^(?:none|none_of_above|not_started)$/i.test(id);
 export function questionsOf(i) {
   const qs = Array.isArray(i?.payload?.questions) ? i.payload.questions : [];
   if (!qs.length || qs.length > QUESTIONS_MAX) return null;
@@ -210,7 +243,14 @@ export function questionsOf(i) {
     if (JSON.stringify(opts.map(o => o.id)).length > QUESTION_INPUT_MAX) return null;
     const rec = opts.find(recommendedOf) || null;
     const fi = free ? freeInputOf(free, !opts.length) : null;
+    const exclusiveIds = opts.filter(o => o.exclusive === true || standalone(o.id) || /^(?:まだ何もしていない|該当なし|どれもない)(?:$|[。 　])/.test(o.label)).map(o=>o.id);
+    const optional = q.required === false || (!!free && !opts.length && /[（(]任意[）)]/.test(q.prompt));
+    const prev = out.at(-1);
+    const when = q.when ?? (optional && /修正|直し/.test(q.prompt) && prev?.options.some(o=>o.id==='edit') ? {questionId:prev.id,optionId:'edit'} : undefined);
+    if (when && !out.some(p=>p.id===when.questionId && p.options.some(o=>o.id===when.optionId))) return null;
     out.push({
+      ...(exclusiveIds.length && q.selectionMode==='multi' ? {exclusiveIds} : {}),
+      ...(optional ? {optional} : {}), ...(when ? {when} : {}),
       id: q.id, text: str(q.prompt, 4000), ...(str(q.helpText).trim() ? { help: str(q.helpText, 4000) } : {}),
       options: opts.map(o => ({ id: o.id, label: str(o.label, 200).replace(RECOMMENDED_RE, '').trim(), ...(str(o?.description).trim() ? { description: clipDesc(o.description) } : {}) })),
       multiSelect: q.selectionMode === 'multi', allowFreeText: !!free,
@@ -237,7 +277,7 @@ function questionsToCard(i) {
     // アプリに描かせる問い（free は答えを組む時に使う id なので送らない）
     questions: qs.map(({ free, ...q }) => q),
     // 押した時の照合に使う覚え（relay.mjs が sent に残す）
-    question: { multi: true, items: qs.map(q => ({ id: q.id, options: q.options.map(o => o.id), multiSelect: q.multiSelect, free: q.free })) },
+    question: { multi: true, items: qs.map(q => ({ id: q.id, options: q.options.map(o => o.id), multiSelect: q.multiSelect, free: q.free, ...(q.exclusiveIds ? {exclusiveIds:q.exclusiveIds}:{}), ...(q.optional ? {optional:true}:{}), ...(q.when ? {when:q.when}:{}) })) },
     deadline: null,
     sections: [{ kind: 'body', label: 'Questions', text: qs.map(q => q.text.replace(/\s+/g, ' ').trim()).join('\n') }],
     links: [],
@@ -267,10 +307,14 @@ export function questionsAnswerOf(meta, inputs) {
     const free = typeof freeRaw === 'string' ? freeRaw.trim().slice(0, 20000) : '';
     if (free && !q.free) return { ok: false, reason: 'invalid-answers' };
     if (free && !q.multiSelect && sel.length) return { ok: false, reason: 'invalid-answers' }; // 1 つを選ぶ問いで、選ぶ物と書いた文の両方は送れない
+    const active = !q.when || answers.some(a=>a.questionId===q.when.questionId && a.optionIds.includes(q.when.optionId));
+    if (!active && (sel.length || free)) return {ok:false,reason:'invalid-answers'};
+    if (sel.length + Number(!!free) > 1 && sel.some(id=>q.exclusiveIds?.includes(id) || standalone(id))) return {ok:false,reason:'invalid-answers'};
+    if (!sel.length && !free && (!active || q.optional)) continue;
     if (!sel.length && !free) return { ok: false, reason: 'incomplete-answers' }; // 全部の問いをそろえて 1 回で送る
     answers.push({ questionId: q.id, optionIds: free ? [...sel, q.free] : sel, ...(free ? { otherText: free } : {}) });
   }
-  return { ok: true, answers };
+  return answers.length ? { ok: true, answers } : {ok:false,reason:'incomplete-answers'};
 }
 
 // ---- 選んで返す確認（request_checkbox_confirmation・0.22.0） ----
@@ -687,6 +731,13 @@ export const originOf = base => (String(base?.id || '').startsWith('oq:') ? null
 export function decorate(base, { companyName = null, agentName = null, thread = null, conclusion = null, refreshingAt = null, unsure = null, origin, brief = null, talkAgentId = null } = {}) {
   // fromLabel: 会社の担当でない出どころ（外の質問など）。会社の名前の代わりに出す（push の本文が短くて済む）
   const from = base.fromLabel ? oneLine(base.fromLabel) : [oneLine(companyName), base.kind === 'notice' ? '' : oneLine(agentName)].filter(Boolean).join(' · ');
+  if (base.kind==='interaction' || base.kind==='decision') {
+    const clean = t => typeof t==='string' ? readable(t) : t;
+    base={...base,title:clean(base.title),summary:base.risk==='external-send'?base.summary:clean(base.summary),
+      sections:base.sections?.map(s=>!['body','field'].includes(s.kind)||/^(本文|宛先|送信本文|件名|文案)$/.test(s.label)?s:{
+        ...s,text:clean(s.text),...(s.fields?{fields:s.fields.map(f=>/^(宛先|件名|本文)$/.test(f.label)?f:{...f,value:clean(f.value)})}:{})}),
+      ...(base.questions?{questions:base.questions.map(q=>({...q,text:clean(q.text),...(q.help?{help:clean(q.help)}:{})}))}:{})};
+  }
   const line = summaryLineOf(base);
   const summary = [from, line.text].filter(Boolean).join('\n');
   const status = base.kind === 'notice' ? null

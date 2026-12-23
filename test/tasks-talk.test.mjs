@@ -46,6 +46,57 @@ function setup({ cfg = cfgBase, now = () => T0, members = { [CO_A]: [A], [CO_B]:
 }
 const refusedOnly = (r, reason) => { assert.equal(r.status, 403); assert.deepEqual(r.body, { ok: false, error: 'talk_refused', reason }); };
 
+test('秘書から見た今日と期限超過でもAIの作業中、別の会社の依頼を本人の仕事に戻さない', async () => {
+  const s = setup();
+  const pending = { companyId: CO_A, itemId: 'itemAprivate1', work: { key: 'issue:first', state: 'working' }, at: T0 };
+  const elsewhere = { companyId: CO_B, itemId: 'itemAshared01', work: { key: 'issue:second', state: 'todo' }, at: T0 };
+  s.db.items[0].dueDate = '2026-12-17';
+  await s.store.setTickState(A, 'work:first', pending);
+  await s.store.setTickState(A, 'work:second', elsewhere);
+  for (const kind of ['today', 'overdue']) {
+    const res = await s.call('talk-query', { body: { kind } });
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body.items, []);
+  }
+  await s.store.setTickState(A, 'work:first', { ...pending, work: { ...pending.work, state: 'review' } });
+  const back = await s.call('talk-query', { body: { kind: 'today' } });
+  assert.deepEqual(back.body.items.map(i => i.id), ['itemAprivate1']);
+});
+
+// 秘書が「未完了は何件」に、すぐ下の子だけの数を足して少なく答えた（実物で 19 件を 14 件と答えた）
+test('未完了の件数は子のタスクも 1 件ずつ数え、済み・予定・ひな形を入れず、見えない人が居る話では見える分だけを数える', async () => {
+  const s = setup();
+  const base = s.db.items[0];
+  const put = (id, extra) => s.db.items.push({ ...base, id, title: id, dueDate: null, ...extra });
+  put('childOpen1', { parentId: 'itemAprivate1' }); put('childOpen2', { parentId: 'itemAprivate1', status: 'doing' });
+  put('grandchild1', { parentId: 'childOpen1' }); put('childDone01', { parentId: 'itemAprivate1', status: 'done' });
+  put('eventOpen01', { kind: 'event' });
+  s.db.projects.push({ id: 'projAtemplate', ownerUserId: A, name: 'Template', isInbox: false, isTemplate: true, archivedAt: null });
+  put('templateTask', { projectId: 'projAtemplate' });
+  const all = await s.call('talk-query', { body: { kind: 'open' } });
+  assert.equal(all.body.openTotal, 5);
+  assert.deepEqual(all.body.byProject.map(p => [p.projectId, p.open]).sort(), [['projAprivate', 4], ['projAshared', 1]]);
+  assert.equal(all.body.items.length, 5);
+  assert.equal((await s.call('talk-query', { body: { kind: 'open', project: 'Private A' } })).body.openTotal, 4);
+  const many = setup(); for (let i = 0; i < 30; i += 1) many.db.items.push({ ...many.db.items[0], id: `bulk-item-${i}`, parentId: 'itemAprivate1' });
+  const big = await many.call('talk-query', { body: { kind: 'open' } });
+  assert.deepEqual([big.body.openTotal, big.body.items.length, big.body.more], [32, 20, 12]);
+  // B も読む話では、A だけのプロジェクトは数にも名前にも出ない
+  s.talk('talkAll', CO_ALL, A);
+  const shared = await s.call('talk-query', { issueId: 'talkAll', companyId: CO_ALL, body: { kind: 'open' }, c: { ...cfgBase, sharedTalk: true } });
+  assert.equal(shared.status, 200);
+  assert.equal(shared.body.openTotal, 1);
+  assert.ok(!JSON.stringify(shared.body).includes('Private A'));
+  // 見えないプロジェクトを名前か id で聞いても、無い名前と同じ答えになる
+  for (const kind of ['open', 'progress']) {
+    const ask = project => s.call('talk-query', { issueId: 'talkAll', companyId: CO_ALL, body: { kind, project }, c: { ...cfgBase, sharedTalk: true } });
+    const missing = await ask('No such project');
+    assert.equal(missing.status, 404);
+    for (const q of ['Private A', 'projAprivate']) assert.deepEqual(await ask(q), missing, `${kind} ${q}`);
+    assert.equal((await ask('Sales')).status, 200);
+  }
+});
+
 test('秘書の口: manifest の 9 つの口が全部 talk で登録され、どれも talkScope を最初に通る', () => {
   const s = setup();
   for (const r of TALK_ROUTES) assert.equal(s.handlers.get(r.routeKey)?.kind, 'talk', r.routeKey);

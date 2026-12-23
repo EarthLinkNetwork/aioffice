@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   fill, readView, viewSearch, projectIdOf, scopeKind, scopeForView, settleScope, railGroups, shareMark, writable, moveTargets, rateParts, listModel, shownIds,
-  kanbanModel, kanbanDrop, reorderPatch, calendarFrame, calendarDrop, undatedDrop, entryTone, dueState, shortDate, eventTimes, eventSpan, localOf, isoOfLocal, todayCount,
+  kanbanModel, kanbanDrop, reorderPatch, calendarFrame, calendarDrop, undatedDrop, entryTone, dueState, shortDate, eventTimes, eventSpan, localOf, isoOfLocal,
   errorKey, needsConfirm, cannotSee, inProgress, bulkSummary, selectedRoots, movePreview, undoKey, exportCsv, newOpId, quickAdd, setFilterValue, filterValue, filterCount,
   PERMISSIONS, CSV_COLUMNS,
 } from '../plugins/tasks/src/ui/view-lib.mjs';
@@ -167,7 +167,6 @@ test('口の断りを辞書の key に・確かめが要る断り・まとめて
   const byId = new Map([['a', { id: 'a' }], ['b', { id: 'b', parentId: 'a' }], ['c', { id: 'c' }]]);
   assert.deepEqual(selectedRoots(['b', 'a', 'c'], byId).sort(), ['a', 'c']);
   assert.equal(undoKey({ action: 'status' }), 'tasks_undo_status'); assert.equal(undoKey(null), null);
-  assert.equal(todayCount({ events: [1], due: [1, 2], doing: [], mine: [3] }), 4);
 });
 
 test('手での 1 行の追加: 題だけ。範囲がプロジェクトならそこへ、ほかは受け皿へ（projectId なし）。予定は日を添える', () => {
@@ -225,12 +224,12 @@ test('辞書: 画面が使う tasks_ の key が英語と日本語の両方に�
   const used = new Set([...src.matchAll(/'(tasks_[a-z0-9_]+)'/g)].map(m => m[1]));
   const dyn = [
     ...STATUSES.map(s => `tasks_st_${s}`), ...PRIORITIES.map(p => `tasks_pr_${p}`), ...RECUR_FREQS.map(r => `tasks_recur_${r}`), ...['owner', 'edit', 'view'].map(r => `tasks_role_${r}`),
-    ...['list', 'kanban', 'calendar'].map(v => `tasks_view_${v}`), ...DUE_PRESETS.map(d => `tasks_due_${d}`), ...SORTS.map(s => `tasks_sort_${s}`), ...['events', 'due', 'doing', 'mine'].map(k => `tasks_today_${k}`),
+    ...['list', 'kanban', 'calendar'].map(v => `tasks_view_${v}`), ...DUE_PRESETS.map(d => `tasks_due_${d}`), ...SORTS.map(s => `tasks_sort_${s}`), 'tasks_today_events',
     ...['task', 'event', 'project'].map(k => `tasks_kind_${k}`), ...Object.keys(PERMISSIONS).map(a => `tasks_perm_${a}`), ...Object.keys(HISTORY).map(a => `tasks_act_${a}`),
     ...Object.entries(HISTORY).filter(([, v]) => v.undo).map(([a]) => `tasks_undo_${a}`), ...CSV_COLUMNS.map(c => `tasks_csv_${c}`),
     ...['no_user', 'owner_only', 'forbidden', 'view_only', 'view_only_not_assignee', 'not_yours', 'move_needs_write_on_both', 'move_hides_from_others', 'unknown_action', 'talk_refused', 'not_found', 'bad_input',
       'too_deep', 'parent_other_project', 'event_has_no_children', 'cycle', 'parent_archived', 'too_many', 'unknown_person', 'inbox_not_shareable', 'self_share', 'changed_by_other', 'not_undoable', 'nothing_to_undo',
-      'op_in_progress', 'stale_undo', 'file_too_large', 'quota_exceeded', 'not_implemented', 'not_ready'].map(e => `tasks_err_${e}`),
+      'op_in_progress', 'changed_first', 'stale_undo', 'file_too_large', 'quota_exceeded', 'not_implemented', 'not_ready'].map(e => `tasks_err_${e}`),
   ];
   const missing = [...used, ...dyn].filter(k => !Object.hasOwn(DICT.en, k) || !Object.hasOwn(DICT.ja, k));
   assert.deepEqual([...new Set(missing)], []);

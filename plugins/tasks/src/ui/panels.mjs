@@ -3,8 +3,11 @@
 // 読み書きは呼ぶ側（page.mjs）の x.act と x.api を通る。見るだけの相手には変える部品を出さない（守りは口の側）
 import { createElement as h, useEffect, useRef, useState } from 'react';
 import { Button } from '../../../office/src/controls.mjs';
-import { Drawer, Modal, Head, Rate, StatusPick, PriorityPick, Due, Tag, SharePill, Dot, canOn, weekdaysOf, CommitDate } from './parts.mjs';
-import { fill, rateParts, eventDate, eventTimes, eventSpan, localOf, isoOfLocal, movePreview, moveTargets, namesOf, exportCsv, CSV_COLUMNS, PERMISSIONS, shortDate } from './view-lib.mjs';
+import { Drawer, Modal, Head, Rate, StatusPick, PriorityPick, Due, Tag, SharePill, Dot, canOn, weekdaysOf, CommitDate, WorkMark, Go } from './parts.mjs';
+import { CaseFlow } from './case.mjs';
+import { Materials } from './materials.mjs';
+import { toItems } from './day-model.mjs';
+import { workLinksOf, fill, rateParts, eventDate, eventTimes, eventSpan, localOf, isoOfLocal, movePreview, moveTargets, namesOf, exportCsv, CSV_COLUMNS, PERMISSIONS, shortDate } from './view-lib.mjs';
 import { jstTime, jstDate } from '../lib/dates.mjs';
 import { LIMITS, suggestionHasChange } from '../lib/shape.mjs';
 import { can as canByRole } from '../lib/guard.mjs';
@@ -16,12 +19,38 @@ const kb = n => (n >= 1048576 ? `${(n / 1048576).toFixed(1)}MB` : `${Math.max(1,
 
 function Field({ k, children }) { return h('div', { className: 'aiot-f' }, h('div', null, k), h('div', null, children)); }
 
+// 題・メモの下書き。口の値が変わっても、手を付けていない時だけ合わせる（書いた文を消さない）
+// kept: 保存を断られた・送れなかった。下書きを残し、いまの中身と並べて見せる
+function useDraft(id, value) {
+  const [text, setText] = useState(value);
+  const [kept, setKept] = useState(false);
+  const seen = useRef({ id, value });
+  useEffect(() => {
+    const was = seen.current; seen.current = { id, value };
+    setText(cur => (was.id !== id || cur === was.value ? value : cur));
+  }, [id, value]);
+  return {
+    text, setText, kept: kept && text !== value,
+    // 送った後: 通ったら口が整えた値に合わせ（その間に書き足していなければ）、断られたら下書きを残す
+    settle: (sent, saved) => { setKept(saved == null); if (saved != null) setText(cur => (cur === sent ? saved : cur)); },
+    drop: () => { setText(value); setKept(false); },
+  };
+}
+// 保存していない下書きと、いまの中身。ボタンを押す時に欄から出て保存が走らないよう、押す前の移動を止める
+function Kept({ t, name, d, now, onSave }) {
+  if (!d.kept) return null;
+  const stay = e => e.preventDefault();
+  return h('div', { className: 'aiot-ro', role: 'status', 'data-kept': name }, h('b', null, t('tasks_kept')),
+    h('div', { className: 'aiot-muted' }, t('tasks_kept_now')), h('div', { style: { whiteSpace: 'pre-wrap' }, 'data-kept-now': name }, now || t('tasks_none_short')),
+    h('div', { className: 'aiot-row' }, h(Button, { small: true, onMouseDown: stay, onClick: onSave, 'data-kept-save': name }, t('tasks_kept_save')), h(Button, { small: true, onMouseDown: stay, onClick: d.drop, 'data-kept-drop': name }, t('tasks_kept_drop'))));
+}
+
 // ── タスク・予定の中身
 export function ItemDrawer({ x, detail, extra, onClose }) {
   const t = x.t;
   const item = detail?.item;
-  const [title, setTitle] = useState(item?.title || '');
-  const [note, setNote] = useState(item?.note || '');
+  const title = useDraft(item?.id, item?.title || '');
+  const note = useDraft(item?.id, item?.note || '');
   const [child, setChild] = useState('');
   const [comment, setComment] = useState('');
   const [mention, setMention] = useState('');
@@ -30,8 +59,16 @@ export function ItemDrawer({ x, detail, extra, onClose }) {
   const [draft, setDraft] = useState(null);
   const [consultInfo, setConsultInfo] = useState(null);
   const fileRef = useRef(null);
-  useEffect(() => { setTitle(item?.title || ''); setNote(item?.note || ''); }, [item?.id, item?.title, item?.note]);
   if (!detail || !item) return h(Drawer, { t, onClose, 'data-drawer': 'loading' }, h(Head, { t, title: t('loading'), onClose }));
+  // 前の工程が済むまで（工程を読み終えるまでも）、中身を開かない
+  const shut = x.shut(item);
+  if (shut) {
+    return h(Drawer, { t, onClose, 'data-drawer': item.id, 'aria-label': item.title }, h(Head, { t, title: item.title, onClose }),
+      h('div', { className: 'aiot-ro', 'data-case-shut': item.id }, h('b', null, t(shut)), shut === 'tasks_case_wait' ? ` ${t('tasks_case_wait_long')}` : ''),
+      h(Button, { onClick: () => x.open(item.parentId), 'data-open-parent': item.parentId }, t('tasks_case_open_parent')));
+  }
+  const view = x.book.view(item.id);
+  const go = workLinksOf(item.work, x.companyId, x.host?.hasInbox);
   const project = x.projectsById.get(item.projectId);
   const role = item.my?.role || project?.role;
   const ed = canOn(item, 'item_edit', role);
@@ -43,6 +80,9 @@ export function ItemDrawer({ x, detail, extra, onClose }) {
   const notes = extra?.notes || [];
   const ho = detail.handoff || item.handoff;
   const patch = p => x.act.patch(item, p, { reload: true });
+  const save = async (key, d, value) => { const r = await patch({ [key]: value }); d.settle(d.text, r ? r.item?.[key] ?? value : null); };
+  const saveTitle = () => (title.text.trim() && title.text.trim() !== item.title ? save('title', title, title.text.trim()) : undefined);
+  const saveNote = () => (note.text !== (item.note || '') ? save('note', note, note.text) : undefined);
 
   // 添付: 700KB ずつ送る。全部届くまで一覧に出ない
   async function sendFile(file) {
@@ -78,11 +118,16 @@ export function ItemDrawer({ x, detail, extra, onClose }) {
     ...RECURS.map(r => h('option', { key: r, value: r }, t(r ? `tasks_recur_${r}` : 'tasks_recur_none'))));
   const reminders = (detail.reminders || []).filter(r => !r.removedAt);
 
-  return h(Drawer, { t, onClose, 'data-drawer': item.id, 'aria-label': item.title },
+  return h(Drawer, { t, onClose, 'data-drawer': item.id, 'data-wide': view ? 'true' : 'false', 'aria-label': item.title },
     h(Head, { t, sub: path, title: h('span', null, ev ? h('span', { className: 'aiot-tag aiot-evk' }, t('tasks_event')) : null, ev ? ' ' : null, item.title), onClose }),
+    item.work ? x.planNote : null, item.work ? x.todayNote : null,
+    item.work ? h('div', { className: 'aiot-row', 'data-work-links': item.id }, h(WorkMark, { x, item }), go.inbox ? h(Go, { x, inbox: go.inbox }, t('tasks_go_inbox')) : null,
+      go.talk ? h(Go, { x, talk: go.talk }, t('tasks_go_talk')) : null, go.issue ? h(Go, { x, issue: go.issue }, t('tasks_go_issue')) : null) : null,
+    view ? h(CaseFlow, { x, view, detail, onFile: openFile, onConsult: consult }) : null,
+    view && draft != null ? h(ConsultBox, { x, item, draft, setDraft, info: consultInfo }) : null,
     ed ? null : h('div', { className: 'aiot-ro', 'data-view-only': '1' }, fill(t('tasks_ro_project'), { name: project?.ownerName || '' }), st || canOn(item, 'comment_add', role) ? ` ${t('tasks_ro_assignee_can')}` : ''),
-    h(Field, { k: t('tasks_f_title') }, ed ? h('input', { type: 'text', value: title, style: { width: '100%' }, 'aria-label': t('tasks_f_title'), onChange: e => setTitle(e.target.value), onBlur: () => title.trim() && title !== item.title && patch({ title: title.trim() }) }) : item.title),
-    h(Field, { k: t('tasks_f_note') }, ed ? h('textarea', { value: note, 'aria-label': t('tasks_f_note'), onChange: e => setNote(e.target.value), onBlur: () => note !== (item.note || '') && patch({ note }) }) : (item.note || h('span', { className: 'aiot-muted' }, t('tasks_none_short')))),
+    h(Field, { k: t('tasks_f_title') }, ed ? h('input', { type: 'text', value: title.text, style: { width: '100%' }, 'aria-label': t('tasks_f_title'), onChange: e => title.setText(e.target.value), onBlur: saveTitle }) : item.title, h(Kept, { t, name: 'title', d: title, now: item.title, onSave: saveTitle })),
+    h(Field, { k: t('tasks_f_note') }, ed ? h('textarea', { value: note.text, 'aria-label': t('tasks_f_note'), onChange: e => note.setText(e.target.value), onBlur: saveNote }) : (item.note || h('span', { className: 'aiot-muted' }, t('tasks_none_short'))), h(Kept, { t, name: 'note', d: note, now: item.note, onSave: saveNote })),
     statusRow,
     ev ? null : h(Field, { k: t('tasks_f_priority') }, h(PriorityPick, { t, item, editable: ed, onChange: v => patch({ priority: v }) })),
     ev ? null : h(Field, { k: t('tasks_f_start') }, ed ? h(CommitDate, { value: item.startDate || '', 'aria-label': t('tasks_f_start'), onCommit: v => patch({ startDate: v }) }) : (item.startDate ? shortDate(item.startDate, weekdaysOf(t)) : t('tasks_none_short'))),
@@ -92,7 +137,7 @@ export function ItemDrawer({ x, detail, extra, onClose }) {
     ev ? h(Field, { k: t('tasks_f_place') }, ed ? h('input', { type: 'text', defaultValue: item.location || '', 'aria-label': t('tasks_f_place'), onBlur: e => e.target.value !== (item.location || '') && patch({ location: e.target.value }) }) : (item.location || t('tasks_none_short'))) : null,
     ev ? null : h(Field, { k: t('tasks_f_assignee') }, h(AssigneeText, { x, item, project, onPick: v => (v.startsWith('agent:') ? x.act.handoff(item, v.slice(6)) : patch({ assigneeUserId: v || null })) }),
       ho ? h('div', { style: { marginTop: 4 } }, h('span', { className: 'aiot-dele' }, t(ho.state === 'finished' ? 'tasks_handoff_done_mark' : 'tasks_handoff_on')), ' ', ho.agentName || '', ' ',
-        ho.issueLinkable && ho.issueId ? h('a', { className: 'aio-link', href: x.issueHref(ho.issueId), 'data-issue-link': ho.issueId }, t('tasks_handoff_issue')) : h('span', { className: 'aiot-muted' }, t('tasks_handoff_no_link'))) : null),
+        ho.issueLinkable && ho.issueId ? (item.work?.issueId === ho.issueId ? null : h('a', { className: 'aio-link', href: x.issueHref(ho.issueId), 'data-issue-link': ho.issueId }, t('tasks_handoff_issue'))) :h('span', { className: 'aiot-muted' }, t('tasks_handoff_no_link'))) : null),
     h(Field, { k: t('tasks_f_labels') }, h('div', { className: 'aiot-lbs' }, ...(item.labelIds || []).map(id => x.labelsById.get(id) || (detail.labels || []).find(l => l.id === id)).filter(Boolean).map(l => h(Tag, { key: l.id, t, label: l, onRemove: canOn(item, 'label_toggle', role) ? () => patch({ labelIds: item.labelIds.filter(i => i !== l.id) }) : null })),
       canOn(item, 'label_toggle', role) ? h(LabelAdd, { x, item, project, onAdd: id => patch({ labelIds: [...(item.labelIds || []), id] }) }) : null)),
     h(Field, { k: t('tasks_f_recur') }, ed ? recurPick : t(item.recur ? `tasks_recur_${item.recur.freq}` : 'tasks_recur_none'), ev || !ed ? null : h('span', { className: 'aiot-muted' }, ` ${t('tasks_recur_note')}`)),
@@ -106,13 +151,14 @@ export function ItemDrawer({ x, detail, extra, onClose }) {
       canOn(item, 'handoff_ai', role) && !(ho && ['claimed', 'open'].includes(ho.state)) ? h(Button, { small: true, onClick: () => x.act.handoff(item), 'data-ai-hand': '1' }, t('tasks_ai_hand')) : null,
       h(Button, { small: true, onClick: consult, 'data-ai-consult': '1' }, t('tasks_ai_consult')),
       item.aiHint ? h('span', { className: 'aiot-aihint' }, t('tasks_ai_can'), ': ', item.aiHint) : null),
-    draft != null ? h(ConsultBox, { x, item, draft, setDraft, info: consultInfo }) : null,
+    !view && draft != null ? h(ConsultBox, { x, item, draft, setDraft, info: consultInfo }) : null,
     ...notesSection(x, notes, item, role),
+    ev || !x.me.secretaryAgentId ? null : h(Materials, { x, item: toItems([item])[0], onFinish: () => patch({ status: 'done' }) }),
 
     ev ? null : h('div', { className: 'aiot-dsec' }, t('tasks_kids_h')),
     ev ? null : (rateParts(progress) ? h('div', null, h(Rate, { t, progress })) : h('div', { className: 'aiot-muted' }, t('tasks_kids_none'))),
-    ...(ev ? [] : kids.map(k => h('div', { key: k.id, className: 'aiot-kid', 'data-kid': k.id }, h(StatusPick, { t, item: k, editable: canOn(k, 'item_status', role), onChange: s => x.act.patch(k, { status: s }, { reload: true }) }),
-      h('button', { type: 'button', className: 'aiot-tt', 'data-st': k.status, 'data-open-kid': k.id, onClick: () => x.open(k.id) }, k.title), rateParts(k.progress) ? h(Rate, { t, progress: k.progress, leaf: false }) : null, h(Due, { t, item: k, today: x.today })))),
+    ...(ev ? [] : kids.map(k => h('div', { key: k.id, className: 'aiot-kid', 'data-kid': k.id }, h(StatusPick, { t, item: k, editable: !x.shut(k) && canOn(k, 'item_status', role), onChange: s => x.act.patch(k, { status: s }, { reload: true }) }),
+      h('button', { type: 'button', className: 'aiot-tt', disabled: !!x.shut(k), 'data-st': k.status, 'data-open-kid': k.id, onClick: () => x.open(k.id) }, k.title), h(WorkMark, { x, item: k }),rateParts(k.progress) ? h(Rate, { t, progress: k.progress, leaf: false }) : null, h(Due, { t, item: k, today: x.today })))),
     !ev && canOn(item, 'item_add', role) ? h('div', { className: 'aiot-row' }, h('input', { type: 'text', value: child, placeholder: t('tasks_kid_add'), 'aria-label': t('tasks_kid_add'), onChange: e => setChild(e.target.value),
       onKeyDown: e => { if (e.key === 'Enter' && !e.nativeEvent?.isComposing && e.keyCode !== 229 && child.trim()) { e.preventDefault(); x.act.write(b => x.api.itemCreate({ ...b, kind: 'task', projectId: item.projectId, parentId: item.id, title: child.trim() }), { reload: true }).then(r => r && setChild('')); } } })) : null,
 
@@ -303,21 +349,25 @@ export function AskSharePanel({ x, info, item, project, onClose }) {
 }
 
 // ── AI の担当に渡す前の確かめ（どの会社の課題になり、だれに見え、何を写すか）
-export function HandoffPanel({ x, item, agentId, detail, onClose }) {
+export function HandoffPanel({ x, item, agentId, detail: opened, onClose }) {
   const t = x.t;
   const [pv, setPv] = useState(null);
+  // 写さない物の数（コメント・添付・子）。一覧から直に渡す時は中身を開いていないので、ここで読む
+  const [detail, setDetail] = useState(opened);
+  const [comments, setComments] = useState(null);
+  useEffect(() => { x.api.commentsCount(item.id).then(setComments, () => {}); if (!opened) x.api.item(item.id).then(setDetail, () => {}); }, [item.id]);
+  const some = v => (v === undefined || v === null ? '-' : v);
   const [agent, setAgent] = useState(agentId || '');
   useEffect(() => { x.api.handoffPreview(item.id).then(r => { setPv(r); if (!agentId && r?.agents?.[0]) setAgent(r.agents[0].id); }, err => { x.fail(err); onClose(); }); }, [item.id]);
   const copies = pv?.copies || {};
   const body = [copies.deadlineLine, copies.title, copies.note, t('tasks_hand_from')].filter(Boolean).join('\n');
-  const kids = (detail?.children || []).length;
   return h(Modal, { t, onClose, 'data-panel': 'handoff' }, h(Head, { t, sub: t('tasks_hand_sub'), title: fill(t('tasks_hand_h'), { title: item.title }), onClose }),
     !pv ? h('p', { className: 'aiot-muted' }, t('loading')) : h('div', null,
       h('div', { className: 'aiot-ask' }, h('b', null, fill(t('tasks_hand_company'), { company: pv.company?.name || '', members: (pv.company?.members || []).join(', ') })), h('div', null, t('tasks_hand_board'))),
       h(Field, { k: t('tasks_hand_agent') }, h('select', { value: agent, 'aria-label': t('tasks_hand_agent'), 'data-hand-agent': '1', onChange: e => setAgent(e.target.value) }, ...(pv.agents || []).map(a => h('option', { key: a.id, value: a.id }, a.name)))),
       h('div', { className: 'aiot-dsec' }, t('tasks_hand_copy')), h('div', { className: 'aiot-pre', 'data-hand-copy': '1' }, body),
       h('div', { className: 'aiot-muted' }, t(copies.deadlineLine ? 'tasks_hand_due' : 'tasks_hand_nodue')),
-      h('div', { className: 'aiot-dsec' }, t('tasks_hand_nocopy')), h('div', { className: 'aiot-muted' }, fill(t('tasks_hand_nocopy_n'), { c: detail?.commentsCount ?? '-', f: (detail?.files || []).length, k: kids })),
+      h('div', { className: 'aiot-dsec' }, t('tasks_hand_nocopy')), h('div', { className: 'aiot-muted' }, fill(t('tasks_hand_nocopy_n'), { c: some(comments), f: some(detail?.files?.length), k: some(detail?.children?.length) })),
       h('div', { className: 'aiot-muted', style: { marginTop: 10 } }, ...['tasks_hand_n1', 'tasks_hand_n2', 'tasks_hand_n3', 'tasks_hand_n4'].map(k => h('div', { key: k }, t(k)))),
       h('div', { className: 'aiot-acts' }, h(Button, { kind: 'primary', disabled: !agent, 'data-hand-go': '1', onClick: async () => { const r = await x.act.write(b => x.api.handoff(item.id, { ...b, agentId: agent, confirm: true }), { reload: true }); if (r) onClose(); } }, fill(t('tasks_hand_go'), { company: pv.company?.name || '' })), h(Button, { onClick: onClose }, t('tasks_hand_no')))));
 }

@@ -94,10 +94,10 @@ test('送信前の失敗ならやり直せる。定期依頼も二重起動を�
   assert.match(desk, /weeklyBusy\.delete/);
   assert.equal((src('screens/Tasks.tsx').match(/依頼手続き中/g) || []).length, 3);
 });
-test('端末のアイコンもサイトの深緑に統一し、配布版を取り違えない', () => {
+test('承認済みサインの深緑を使い、配布版を取り違えない', () => {
   const a = JSON.parse(readFileSync(new URL('../apps/mobile/app.json', import.meta.url), 'utf8')).expo;
-  assert.equal(a.android.adaptiveIcon.backgroundColor, '#192723');
-  assert.equal(a.android.versionCode, 1001009);
+  assert.equal(a.android.adaptiveIcon.backgroundColor, '#142721');
+  assert.equal(a.android.versionCode, 1001027);
   assert.equal(a.android.adaptiveIcon.backgroundImage, undefined);
 });
 test('週次設定の識別は報告ではなく依頼単位。デモ終了は実アカウントに触れない', async () => {

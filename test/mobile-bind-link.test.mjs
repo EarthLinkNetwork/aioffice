@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import jsQR from 'jsqr';
 import { bindLinkOf, qrSvgOf, qrDataUrlOf } from '../plugins/mobile/src/bind-link.mjs';
-import { parseBindLink } from '../apps/mobile/src/notify/bind-link.ts';
+import { parseBindLink, parseDeviceLink } from '../apps/mobile/src/notify/bind-link.ts';
 
 // SVG の path（M x y h c v c h -c z の並び）を RGBA の画素に描く
 function pixelsOf(svg) {
@@ -43,4 +43,13 @@ test('parseBindLink: bind 以外（サインインの戻り）や形の違う co
   for (const u of [null, '', 'aioffice://auth?code=ABCD1234', 'https://example.com/bind?code=ABCD1234', 'aioffice://bind?code=AB', 'aioffice://bind?code=%E0%A4%A', 'aioffice://bind?code=ABCD%26x', 'aioffice://bind']) {
     assert.equal(parseBindLink(u), null, String(u));
   }
+});
+
+test('端末用コード付きの QR を画像から読み取り、旧版は手入力用の部分だけ取り出せる', () => {
+  const device = 'ba'.repeat(32);
+  const {data,size} = pixelsOf(qrSvgOf(bindLinkOf('ABCD234567', device)));
+  const decoded = jsQR(data,size,size);
+  assert.ok(decoded);
+  assert.equal(parseDeviceLink(decoded.data),device);
+  assert.equal(parseBindLink(decoded.data),'ABCD234567');
 });

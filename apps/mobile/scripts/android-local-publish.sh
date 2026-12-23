@@ -15,6 +15,8 @@ set -euo pipefail
 # 本体を { } で囲む: bash は囲みを全部読んでから動くので、流している最中に script を編集しても読み取りがずれない（2026-11-29 に 2 回壊れた）
 {
 cd "$(dirname "$0")/.."
+node ../../scripts/check-lifecycle.mjs
+node_modules/.bin/tsc --noEmit
 APP_DIR="$(pwd)"
 # push（FCM）の設定ファイル。app.config.js がある時だけ組み込む。どの照らしで止まっても消えるよう、最初に後始末を張って前の回の残りを消す
 # （kill などで片付かずに残った物を、push の無い版に紛れ込ませない・会社ごとの値を手元に残さない）
@@ -46,6 +48,7 @@ export ANDROID_SDK_ROOT="$ANDROID_HOME"
 # 出力の照らし（jar verified・SHA256:）は英語の文言で行うので、OS の言語に依らず英語に固定する
 JOPT=(-J-Duser.language=en -J-Duser.country=US)
 
+APP_NAME="$(node -p "require('./app.json').expo.name")"
 VERSION="$(node -p "require('./app.json').expo.version")"
 CODE="$(node -p "require('./app.json').expo.android.versionCode")"
 WANT="$(node -p "const [a,b,c]='$VERSION'.split('.').map(Number); a*1e6+b*1e3+c")"
@@ -65,6 +68,7 @@ else
 fi
 
 echo "### 2/4 expo prebuild (android 再生成) ###"
+node scripts/prepare-speech.mjs
 CI=1 npx expo prebuild -p android --clean --no-install
 # 長い build の前に、prebuild が app.json の versionCode をそのまま入れたかを照らす（行の終わりまで一致）
 grep -qE "^[[:space:]]*versionCode ${CODE}[[:space:]]*$" android/app/build.gradle || { echo "build.gradle の versionCode が $CODE ではありません"; exit 1; }
@@ -100,7 +104,7 @@ echo "AAB: $AAB"
 echo "### 4/4 Google Play の内部テストへ上げる ###"
 trap 'echo "上げる途中で中断しました。Play Console の内部テストで状態を確かめてください"; exit 130' INT TERM HUP
 if [ -n "${GOOGLE_PLAY_SERVICE_ACCOUNT_JSON:-}" ]; then
-  node scripts/play-upload.mjs "$AAB" --track internal --status "$STATUS" --notes "AI オフィス $VERSION ($CODE)" --lang "$LANG_NOTES" ${AIOFFICE_ANDROID_TESTERS_GROUP:+--testers-group "$AIOFFICE_ANDROID_TESTERS_GROUP"}
+  node scripts/play-upload.mjs "$AAB" --track internal --status "$STATUS" --notes "$APP_NAME $VERSION ($CODE)" --lang "$LANG_NOTES" ${AIOFFICE_ANDROID_TESTERS_GROUP:+--testers-group "$AIOFFICE_ANDROID_TESTERS_GROUP"}
 else
   echo "GOOGLE_PLAY_SERVICE_ACCOUNT_JSON がありません。Play Console の「テスト → 内部テスト → 新しいリリースを作成」で次のファイルを上げてください:"
   echo "  $AAB"

@@ -14,7 +14,9 @@ export function readBundled(pluginsDir) {
     try {
       const buildId = fs.readFileSync(path.join(dir, 'BUILD_ID'), 'utf8').trim();
       const key = JSON.parse(fs.readFileSync(path.join(dir, 'PLUGIN_KEY'), 'utf8')).key;
-      return buildId && key ? [{ name: d.name, dir, buildId, key }] : [];
+      const pkg = path.join(dir, 'package.json');
+      const version = fs.existsSync(pkg) ? JSON.parse(fs.readFileSync(pkg,'utf8')).version : null;
+      return buildId && key ? [{ name: d.name, dir, buildId, key, ...(version ? {version} : {}) }] : [];
     } catch { return []; }
   });
 }
@@ -28,7 +30,13 @@ const runCliDefault = (bin, args, { env } = {}) => new Promise(resolve => {
 // healthRounds: health を healthTries 回待って通らなければ failed を記録し、さらに待ち続ける回数（既定は無限・試験では小さくする）
 export function createPluginInstaller({ pcUrl, dataDir, pluginsDir, pcBin = 'paperclipai', paperclipDataDir, fetchFn = fetch, runCli = runCliDefault, cliEnv = () => undefined, sleep = ms => new Promise(r => setTimeout(r, ms)), healthTries = 90, healthRounds = Infinity } = {}) {
   const recordFile = path.join(dataDir, 'plugins.json');
-  const readRecord = () => { try { return JSON.parse(fs.readFileSync(recordFile, 'utf8')); } catch { return {}; } };
+  let checked = false;
+  const readRecord = () => {
+    try {
+      const saved=JSON.parse(fs.readFileSync(recordFile,'utf8'));
+      return Object.fromEntries(readBundled(pluginsDir).filter(b=>Object.hasOwn(saved,b.key)).map(b=>[b.key,saved[b.key]]));
+    } catch { return {}; }
+  };
   const writeRecord = r => { fs.mkdirSync(dataDir, { recursive: true }); fs.writeFileSync(`${recordFile}.tmp`, JSON.stringify(r, null, 2)); fs.renameSync(`${recordFile}.tmp`, recordFile); };
   const getJson = async p => { const r = await fetchFn(new URL(p, pcUrl)); if (!r.ok) throw Object.assign(new Error(`GET ${p} → ${r.status}`), { status: r.status }); return r.json(); };
 
@@ -48,8 +56,9 @@ export function createPluginInstaller({ pcUrl, dataDir, pluginsDir, pcBin = 'pap
   let running = null, again = false;
   // 同じ時に 2 回呼ばれても同時には走らせない。走っている途中で呼ばれたら（本体が起こし直された時）、終わった後にもう 1 回照合する
   function ensure() {
+    checked = false;
     if (running) { again = true; return running; }
-    running = (async () => { let r; do { again = false; r = await ensureOnce(); } while (again); return r; })().finally(() => { running = null; });
+    running = (async () => { let r; do { again = false; r = await ensureOnce(); } while (again); checked = true; return r; })().finally(() => { running = null; });
     return running;
   }
   async function ensureOnce() {
@@ -69,7 +78,8 @@ export function createPluginInstaller({ pcUrl, dataDir, pluginsDir, pcBin = 'pap
     for (const b of bundled) {
       const cur = installed.get(b.key);
       // 記録の BUILD_ID は ready を確かめた時にだけ書く。なので本体で ready・記録の BUILD_ID が同じなら、記録の状態（本体が遅くて failed を書いた後など）に依らず入れ直さない
-      const same = cur && cur.status === 'ready' && record[b.key]?.buildId === b.buildId;
+      const matches = p => p?.status === 'ready' && (!b.version || b.version === p.version) && (!p.packagePath || p.packagePath === b.dir);
+      const same = matches(cur) && record[b.key]?.buildId === b.buildId;
       if (same) { if (record[b.key].status !== 'ready') { record[b.key] = { buildId: b.buildId, status: 'ready', error: null, at: new Date().toISOString() }; writeRecord(record); } continue; }
       // --local は写しを作らず置き場を指す（packagePath）。同じ key を install し直すと 400 なので、入っていれば upgrade（2026-11-15 実測）
       const common = ['--api-base', pcUrl, '--json', ...(paperclipDataDir ? ['-d', paperclipDataDir] : [])];
@@ -90,11 +100,12 @@ export function createPluginInstaller({ pcUrl, dataDir, pluginsDir, pcBin = 'pap
       }
       // CLI が失敗した時は、本体の一覧が ready（前の版が動いている）でも failed にし、BUILD_ID は前のまま残す（次の起動でやり直す）
       let status = 'failed', error = r.ok ? null : 'install_failed';
-      try { const after = (await listInstalled()).get(b.key); if (r.ok && after?.status === 'ready') status = 'ready'; else if (!error) error = `status_${after?.status || 'missing'}`; } catch { error = error || 'list_failed'; }
+      try { const after = (await listInstalled()).get(b.key); if (r.ok && matches(after)) status = 'ready'; else if (r.ok && after?.status === 'ready') error = 'version_or_path_mismatch'; else if (!error) error = `status_${after?.status || 'missing'}`; } catch { error = error || 'list_failed'; }
       record[b.key] = { buildId: status === 'ready' ? b.buildId : (record[b.key]?.buildId ?? null), status, error, at: new Date().toISOString(), ...(status === 'ready' ? {} : { detail: (r.err || r.out).slice(-500) }) };
       writeRecord(record);
     }
     return record;
   }
-  return { ensure, readRecord };
+  return { ensure, readRecord: () => Object.fromEntries(Object.entries(readRecord()).map(([key,r])=>
+    [key,!checked && r.status==='ready' ? {status:'pending'} : r])) };
 }

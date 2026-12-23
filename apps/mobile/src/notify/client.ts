@@ -3,7 +3,7 @@ import type { Card } from '../card';
 
 export type Office = { id: string; name: string; pending: number; canView: boolean };
 export type Summary = { pending: number; urgent: number; resolvedToday?: { ai: number; me: number } };
-export type ActResult = { ok: true } | { ok: false; message: string };
+export type ActResult = { ok: true } | { ok: false; message: string; uncertain?:boolean };
 
 // サインインした人（サーバーが返す OIDC の人）と、つないでいる会社（会社の Paperclip との結びつけ）
 export type Me = { email: string; provider: string; sub?: string }; // sub: サインインの user id（plugin の画面の「自分の」に使う・返さない notify もある）
@@ -17,8 +17,10 @@ export type ChatAgent = { id: string; name: string; role: string; blurb: string 
 export type AgentDirectory = { departments: { key: string; name: string; agents: ChatAgent[] }[]; secretaryId: string };
 export type ThreadStatus = 'waiting' | 'done' | 'failed';
 export type Thread = { id: string; agentId: string; title: string; status: ThreadStatus; handedTo?: string; lastMessageAt: string };
+export type ChatFile = {name:string; mime:string; base64:string; key:string};
+export type PageRequest = {limit:number; before?:string};
 export type ChatMessage = { id: string; role: 'me' | 'agent' | 'system'; text: string; at: string };
-export type MessagePage = { messages: ChatMessage[]; status: ThreadStatus };
+export type MessagePage = { messages: ChatMessage[]; before?: string; status: ThreadStatus };
 export type DailyTimes = { edition: string; url: string; today: string[]; news: string[]; events: string[] };
 export type Overview = {
   departments: { key: string; name: string; summary: string; caution?: string; working: string[] }[];
@@ -26,8 +28,8 @@ export type Overview = {
   dailyTimes: DailyTimes | null;
   at: string;
 };
-export type NewThread = { agentId: string; text: string; cardId?: string };
-export type CreateThreadResult = { ok: true; thread: Thread } | { ok: false; message: string; notSent?: true };
+export type NewThread = { key?: string; agentId: string; text: string; cardId?: string };
+export type CreateThreadResult = { ok: true; thread: Thread } | { ok: false; existing?: Thread; message: string; notSent?: true };
 export type SendResult = { ok: true; sent: ChatMessage } | { ok: false; message: string };
 
 // タスクボード（mock docs/mocks/mobile-board-history-rules.html の「タスクボード」）。Web のボード（plugins/board）と同じ課題・同じ 6 つの列。
@@ -65,6 +67,8 @@ export type ScreenActionResult = { ok: true; applied: boolean; toast?: string } 
 // 1 枚ごとに 決めた中身・誰が決めたか（人か AI か）・いつ を持つ
 export type DecidedBy = 'human' | 'ai';
 export type ResolvedCard = {
+  requestVersion?:string;
+  local?:'accepted'|'seen';
   id: string;
   bindingId: string; // どの会社の判断か（今の office の物だけを出す）
   title: string;
@@ -155,8 +159,9 @@ export type RuleSaveResult = { ok: true; item: RuleItem } | { ok: false; message
 export type RuleAskResult = { ok: true; threadId?: string; agentId?: string; issueId?: string } | { ok: false; message: string };
 
 export interface NotifyClient {
-  authProvider(): Promise<string>; // サインインの方法の名前（サーバーの OIDC の設定から）
-  me(): Promise<Me | null>;
+  authProvider(signal?: AbortSignal): Promise<string>; // サインインの方法の名前（サーバーの OIDC の設定から）
+  // 起動時は通信障害を未ログインと区別する。画面を離れたら signal で中止する。
+  me(startup?: { signal: AbortSignal }): Promise<Me | null>;
   signIn(): Promise<Me | null>;
   signOut(): Promise<void>;
   listBindings(): Promise<Binding[]>;
@@ -176,7 +181,8 @@ export interface NotifyClient {
   chatAgents(bindingId: string): Promise<AgentDirectory>;
   listThreads(bindingId: string, agentId: string): Promise<Thread[]>;
   createThread(bindingId: string, input: NewThread): Promise<CreateThreadResult>;
-  listMessages(bindingId: string, threadId: string, after?: string): Promise<MessagePage>;
+  listMessages(bindingId: string, threadId: string, after?: string, page?:PageRequest): Promise<MessagePage>;
+  putChatFile?(bindingId:string, file:ChatFile, scope:{threadId:string|null;cardId?:string;agentId?:string}):Promise<string>;
   sendMessage(bindingId: string, threadId: string, text: string): Promise<SendResult>;
   overview(bindingId: string, onDenied?: () => void): Promise<Overview | null>; // まだ届いていない会社は null
   // タスクボード。サーバーに口がまだ無い時は null（画面は「まだ使えません」）。ほかの読む失敗は例外（前の画面を残す）

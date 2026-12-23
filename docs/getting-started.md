@@ -98,3 +98,11 @@ docker exec aioffice aioffice-reset-owner
 It prints a link. Open it and create a new owner account, then sign in at http://localhost:3100/ with it. If you use the office through Cloudflare Tunnel, the command also prints the same link with your https address, and you can open that one instead. Your company, AI employees and settings stay.
 
 Until the new owner signs in, the office pauses the AI employees' scheduled work. Messages from connected channels such as Slack can still wake an AI employee, so AI usage (and its cost) can continue during that time if someone asks for work.
+
+### Updating and restoring agent instructions
+
+Start the new image with the same data volume. AI Office checks shared instructions separately from the Secretary, Design Desk and Research Desk templates assigned by the wizard. On upgrade from 0.4.2 it updates recognized, unedited sections and preserves appended instructions. Names do not determine roles.
+
+As owner, open the final screen of `/setup/` for conflicts and proposed changes. The local records in `aioffice/template-updates/` keep SHA-256 content versions and the last pre-update copy. Keep these files private.
+
+To restore, use the owner's session to send a same-origin `POST /setup/api/restore-template` with content type `application/json` and body `{"agentId":"your-agent-id"}`. Only active agents of the configured company are eligible. Subsequent edits prevent restoration (409). Retry the same request after an interrupted connection. A successful restore pauses automatic updates for that agent.

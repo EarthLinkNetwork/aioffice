@@ -71,6 +71,7 @@ test('新しく入れた office: claim の前は code が無ければ本体の s
   const claim = ok.headers['set-cookie'][0].split(';')[0];
   assert.equal((await req(e.port, 'POST', '/api/auth/sign-up/email', { body: {}, cookie: claim })).status, 200);
   assert.equal((await req(e.port, 'POST', '/api/bootstrap/claim', { body: {}, cookie: claim })).status, 200);
+  assert.equal((await req(e.port, 'POST', '/setup/api/restore-template', { cookie:'s=member',body:{agentId:'a1'} })).status,403);
   assert.equal((await req(e.port, 'POST', '/setup/api/launcher-key', { cookie: 's=member' })).status, 403, 'member は鍵を作れない');
   e.core.st.bootstrap = 'ready';
   const k = await req(e.port, 'POST', '/setup/api/launcher-key', { cookie: `${claim}; s=owner` });
