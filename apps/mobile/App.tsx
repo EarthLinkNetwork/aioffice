@@ -31,7 +31,7 @@ import { askedToast, rulesBarActions, emptyFilter as emptyRulesFilter, type Filt
 import type { RuleItem, RulesPage } from './src/notify/client';
 import { type MainTab } from './src/chat/labels';
 import { backLabel, chatKey, chatRoute, itemRoute, openCardThreadStack, openThreadStack, pop, push, root, ruleRoute, tabOf, titleOf, toCardFromChat, top, withIssue, withThread, type Route, type Stack } from './src/chat/nav';
-import { cardAgent, cardOfThread, editionLabel, findAgent, startCardChat } from './src/chat/logic';
+import { cardAgent, cardOfThread, findAgent, startCardChat } from './src/chat/logic';
 import { Login } from './src/screens/Login';
 import { Bind } from './src/screens/Bind';
 import { Settings } from './src/screens/Settings';
@@ -327,7 +327,7 @@ function Main({ client }: { client: NotifyClient }) {
     : route.name === 'tproject' && tasks.main && (route.projectId === 'all' || tasks.main.projects.find(p => p.id === route.projectId)?.role !== 'view') ? [{ label: '＋ 足す', onPress: () => setAddFor({ projectId: route.projectId === 'all' ? null : route.projectId }), a11y: 'タスクか予定を足す' }]
     : route.name === 'titem' && route.item.can.archive ? [{ label: 'しまう', onPress: () => sendTask({ actionId: 'patch', itemId: route.item.id, input: { archived: true }, patch: { archived: true } }), a11y: 'しまう（しまった物から戻せる）' }]
     : route.name === 'secretary' ? [...(secretary ? [{ label: '履歴 ›', onPress: () => go({ name: 'history', agentId: secretary.id, agentName: secretary.name }) }] : []), gear]
-    : route.name === 'daily' ? [...(edition ? [{ label: `${editionLabel(edition.edition)} ▾`, onPress: openEdition, a11y: 'Web の号を開く' }] : []), gear]
+    : route.name === 'daily' && !officeId ? [gear]
     : route.name === 'chat' && route.agentId ? [{ label: '履歴 ›', onPress: () => go({ name: 'history', agentId: route.agentId, agentName: route.agentName }) }]
     : [];
 
@@ -408,14 +408,14 @@ function Main({ client }: { client: NotifyClient }) {
     if (route.name === 'issue') return officeId ? <Issue key={route.issue.id} client={client} bindingId={officeId} issue={route.issue}
       onChanged={x => setStack(s => withIssue(s, x))} onToast={setToast}
       onTalk={route.issue.agentId ? () => go(chatRoute(route.issue.agentId!, route.issue.agentName, null)) : undefined} /> : noOffice;
-    if (route.name === 'daily') return officeId ? <Daily key={officeId} reader={daily} state={dailyState} onOpen={openEdition} /> : noOffice;
+    if (route.name === 'daily') return officeId ? <Daily key={officeId} reader={daily} state={dailyState} onOpen={openEdition} onSettings={gear.onPress} /> : noOffice;
     return null;
   };
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: c.screen }} edges={['top', 'left', 'right', 'bottom']}>
       <StatusBar style="auto" />
-      <AppBar title={titleOf(route)} onBack={back} backLabel={backLabel(stack)} actions={actions} />
+      {route.name === 'daily' && officeId ? null : <AppBar title={titleOf(route)} onBack={back} backLabel={backLabel(stack)} actions={actions} />}
       <View style={{ flex: 1 }}>{screen()}</View>
       <TabBar current={tab} onPress={id => { if (id === 'tasks') tasks.reload(); setStack(root(id as MainTab)); }}
         tabs={tabsFor().map(t => ({ ...t, badge: t.id === 'inbox' ? summary?.pending || undefined : undefined }))} />

@@ -1,4 +1,4 @@
-// One running gateway represents one office user. Grants expire on restart.
+import { openGrants } from './grant-store.mjs';
 import { randomBytes, createHash } from 'node:crypto';
 import { mcpAuthRouter, createOAuthMetadata } from '@modelcontextprotocol/sdk/server/auth/router.js';
 import {
@@ -36,14 +36,11 @@ function cache(seconds, evictOldest = false) {
     },
   };
 }
-export function installAuth(app, origin, clients) {
+export function installAuth(app, origin, clients, state) {
   const resource = new URL('/mcp', origin);
   const unapproved = cache(ttl.pending * 2, true),
-    registered = cache(ttl.refresh),
     pending = cache(ttl.pending),
     codes = cache(ttl.code);
-  const active = cache(ttl.access),
-    refresh = cache(ttl.refresh);
   const byCallback = new Map(),
     byHash = new Map();
   if (
@@ -73,19 +70,19 @@ export function installAuth(app, origin, clients) {
       byHash.set(c.hash, c);
     }
   }
+  const grants = openGrants(state, origin, byCallback, ttl);
   function checkResource(r) {
     if (r && r.href !== resource.href) throw new InvalidTargetError();
   }
   function grant(client, key, store) {
-    const g = store.get(digest(key));
+    const g = store(digest(key));
     if (!g || g.id !== client.client_id) throw new InvalidGrantError();
     return g;
   }
-  function issue(g) {
+  function issue(c, g, previous) {
     const access_token = random(),
       refresh_token = random();
-    active.set(digest(access_token), g.client);
-    refresh.set(digest(refresh_token), g);
+    grants.issue(c, g, digest(access_token), digest(refresh_token), previous);
     return {
       token_type: 'Bearer',
       access_token,
@@ -96,7 +93,7 @@ export function installAuth(app, origin, clients) {
   }
   const provider = {
     clientsStore: {
-      getClient: (id) => registered.get(id) ?? unapproved.get(id),
+      getClient: (id) => grants.client(id) ?? unapproved.get(id),
       registerClient(c) {
         if (c.redirect_uris.length !== 1 || !byCallback.has(c.redirect_uris[0]))
           throw new InvalidClientMetadataError();
@@ -126,24 +123,22 @@ export function installAuth(app, origin, clients) {
         <input type="hidden" name="request" value="${request}"><button>承認後に接続する</button></form>`);
     },
     async challengeForAuthorizationCode(c, code) {
-      return grant(c, code, codes).p.codeChallenge;
+      return grant(c, code, codes.get).p.codeChallenge;
     },
     async exchangeAuthorizationCode(c, code, verifier, uri, r) {
-      const g = grant(c, code, codes);
+      const g = grant(c, code, codes.get);
       checkResource(r);
       if (uri !== g.p.redirectUri) throw new InvalidGrantError();
-      registered.set(c.client_id, c);
+      const result = issue(c, { id: g.id, client: g.client });
       unapproved.remove(c.client_id);
       codes.remove(digest(code));
-      return issue({ id: g.id, client: g.client });
+      return result;
     },
     async exchangeRefreshToken(c, key, s, r) {
-      const g = grant(c, key, refresh);
+      const g = grant(c, key, grants.refresh);
       checkResource(r);
       if (s && [...s].sort().join(' ') !== scopes(g.client).sort().join(' ')) throw new InvalidScopeError();
-      registered.set(c.client_id, c);
-      refresh.remove(digest(key));
-      return issue(g);
+      return issue(c, g, digest(key));
     },
   };
   const issuerUrl = new URL(origin);
@@ -185,6 +180,7 @@ export function installAuth(app, origin, clients) {
     res.redirect(303, url.href);
   });
   return {
+    close: grants.close,
     approve(request) {
       const g = pending.get(request);
       if (!g) return false;
@@ -193,7 +189,7 @@ export function installAuth(app, origin, clients) {
     },
     identify(token) {
       const key = digest(token);
-      return active.get(key) || byHash.get(key);
+      return byHash.get(key) || grants.access(key);
     },
   };
 }

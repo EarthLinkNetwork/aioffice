@@ -1,6 +1,6 @@
 {
   "name": "@aioffice/library-mcp",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "scripts": {
     "test": "node --test gateway.test.mjs",
     "start": "node server.mjs"

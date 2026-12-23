@@ -419,7 +419,7 @@ test('開いている間の通知: native.ts が setNotificationHandler を fore
   const hook = readFileSync(new URL('../apps/mobile/src/chat/useThread.ts', import.meta.url), 'utf8');
   assert.match(hook, /openThreads\.enter\(\{ bindingId, threadId \}\)/);
   const appJson = JSON.parse(readFileSync(new URL('../apps/mobile/app.json', import.meta.url), 'utf8'));
-  assert.equal(appJson.expo.version, '1.1.6'); assert.equal(appJson.expo.ios.buildNumber, '22');
+  assert.equal(appJson.expo.version, '1.1.7'); assert.equal(appJson.expo.ios.buildNumber, '24');
 });
 
 // 独立レビュー P2（別の話を開いて別の話へ送る）: 通知から開くと積み重ねはいつも [秘書, 話] で長さが同じ。担当が通知に無い・同じ担当の時に
