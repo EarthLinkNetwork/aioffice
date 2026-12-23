@@ -513,7 +513,7 @@ test('見回りの返事の work と、who から担当を選ぶ', async () => {
   assert.match(workText({ work: { who: 'w', task: 't', report: 'r' }, lang: 'en', unmatched: true }).description, /No agent matched "w", so this went to the secretary\./);
 });
 
-test('見回りの間隔は設定の roundIntervalMinutes（60〜720）で延ばせる・範囲の外と無い時は 1 時間（0.2.6）', async () => {
+test('見回りの間隔は設定の roundIntervalMinutes（60〜720）で延ばせる・範囲の外と無い時は 1 時間（0.3.1）', async () => {
   const { roundEveryOf, roundsPerDayOf } = await import('../plugins/secretary/src/lib.mjs');
   assert.equal(roundEveryOf({}), ROUND.intervalMs);
   assert.equal(roundEveryOf({ roundIntervalMinutes: 30 }), ROUND.intervalMs, '1 時間より短くしない');
