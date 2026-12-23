@@ -269,7 +269,7 @@ export function createHttpClient(opts: HttpClientOptions): HttpClient {
   // 送った後の失敗・期限切れでは、端末が諦めてもサーバーは保存を続けていることがある（読み直しの後に保存が終わる）ので、見つからなくても「届いていない」とは言い切らない。
   // 言い切るのは通信を始める前に落ちたと分かる時だけ（token を読めない等。この時は読み直さない）
   const UNSURE = Symbol('unsure');
-  const pressChat = async <T extends { ok: true }>(path: string, body: unknown, ok: (r: Res) => T | null, fallback: string, verify: (since: number) => Promise<T | null>): Promise<T | { ok: false; message: string }> => {
+  const pressChat = async <T extends { ok: true }>(path: string, body: unknown, ok: (r: Res) => T | null, fallback: string, verify: (since: number) => Promise<T | null>): Promise<T | { ok: false; message: string; notSent?:true }> => {
     const since = (opts.now ?? Date.now)();
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), opts.actTimeoutMs ?? 20_000);
@@ -278,11 +278,14 @@ export function createHttpClient(opts: HttpClientOptions): HttpClient {
     try {
       return await guarded(async () => {
         const r = await call('POST', path, body, true, ac.signal, () => { sent = true; });
-        return ok(r) ?? fail(msg(r, `${fallback}（${r.status}）`));
+        const result=ok(r);
+        if (result) return result;
+        const rejected=fail(msg(r, `${fallback}（${r.status}）`));
+        return [400,403,404,413,422,429].includes(r.status) ? {...rejected,notSent:true as const} : rejected;
       });
     } catch (e) {
-      if (e instanceof Unauthorized) return fail('サインインし直してください');
-      if (!sent) return fail(`${fallback}。届いていません。もう一度押してください`);
+      if (e instanceof Unauthorized) return { ...fail('サインインし直してください'), notSent: true };
+      if (!sent) return { ...fail(`${fallback}。届いていません。もう一度押してください`), notSent:true };
       lost = ac.signal.aborted ? '応答がありません' : '通信できませんでした';
     } finally { clearTimeout(timer); }
     const wait = opts.verifyWaitMs ?? 2000;
@@ -476,7 +479,7 @@ export function createHttpClient(opts: HttpClientOptions): HttpClient {
     },
     async createThread(bindingId, input): Promise<CreateThreadResult> {
       const bad = checkText(input.text);
-      if (bad) return fail(bad);
+      if (bad) return {...fail(bad),notSent:true};
       const body = { agentId: input.agentId, text: input.text, ...(input.cardId ? { cardId: input.cardId } : {}) };
       return pressChat(`${chatBase(bindingId)}/threads`, body,
         r => (r.status === 201 && r.body?.thread?.id ? { ok: true as const, thread: r.body.thread as Thread } : null), '話を始められませんでした',
@@ -576,6 +579,7 @@ export function createHttpClient(opts: HttpClientOptions): HttpClient {
       if (r.status === 404 && !KNOWN_404.has(r.body?.code)) return null; // 口がまだ無い
       if (r.status !== 200 || !Array.isArray(r.body?.items)) throw new ListFailed(r.status);
       return {
+        pending: [...strs(r.body.pending), ...r.body.items.filter((x: any) => x?.pending === true).map((x: any) => x.id)],
         items: (r.body.items as unknown[]).map(toRuleItem).filter((x): x is RuleItem => !!x),
         agents: objs(r.body.agents, ['id', 'name'] as const), sources: strs(r.body.sources), kinds: objs(r.body.kinds, ['key', 'label'] as const),
         at: String(r.body.at ?? ''),

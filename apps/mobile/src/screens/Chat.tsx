@@ -15,8 +15,11 @@ export type { PushSignal };
 
 const dayKey = (iso: string) => { const d = new Date(Date.parse(iso)); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
 
-export function Chat({ client, bindingId, agentId, agentName, secretary, threadId: initial, latest, push, onThread, onToast, onCard, draft }: {
-  client: NotifyClient; bindingId: string; agentId: string; agentName: string; secretary: boolean;
+import {BriefCard,Materials,useMaterials,type DeskProps} from './Desk';
+import {brief,parentOf,originatingRequest} from '../chat/desk';
+import type {Entry} from './Desk';
+export function Chat({ desk,client, bindingId, agentId, agentName, secretary, threadId: initial, latest, push, onThread, onToast, onCard, draft }: {
+  desk?:DeskProps; client: NotifyClient; bindingId: string; agentId: string; agentName: string; secretary: boolean;
   threadId: string | null; latest?: boolean; // latest: その担当との直前の話の続きを開く（下のタブ「秘書」）
   push: PushSignal; onThread: (threadId: string) => void; onToast: (m: string) => void;
   onCard?: () => void; // 札「判断の件から」を押した時: 元の判断カードを開く（docs/design/2026-11-22-app-card-ux.md 2.3）
@@ -49,6 +52,11 @@ export function Chat({ client, bindingId, agentId, agentName, secretary, threadI
     if (await t.send(body, x => client.createThread(bindingId, { agentId, text: x }))) setText('');
   };
 
+  const [entry,show]=useState<Entry|null>(null);
+  const data=useMaterials({client,bindingId,agentId},!!desk&&secretary&&entry?.mode==='files');
+  const today=desk?.tasks.main?.today;
+  const mine=today?[...today.due,...today.mine,...today.doing]:[];
+  const requestFor=(msg?:ChatMessage)=>originatingRequest(messages,msg)?.text??'';
   const chip = cardChip(messages);
   const shown = chip ? messages.slice(1) : messages;
   const firstAgent = shown.find(m => m.role === 'agent')?.id;
@@ -65,7 +73,7 @@ export function Chat({ client, bindingId, agentId, agentName, secretary, threadI
         {shown.map((m, i) => (
           <View key={m.id} style={{ gap: 8 }}>
             {i === 0 || dayKey(shown[i - 1].at) !== dayKey(m.at) ? <T style={{ alignSelf: 'center', fontSize: 11, color: c.sub }}>{dayLabel(m.at)}</T> : null}
-            <Bubble m={m} />
+            {secretary&&desk&&(brief(m)?.material||brief(m)?.proposal)?<BriefCard m={m} request={requestFor(m)} show={show} parent={parentOf(m,mine)} openItem={desk.openItem}/>:<Bubble m={m} />}
             {secretary && m.id === firstAgent && thread?.handedTo ? <T style={{ fontSize: 12, color: c.sub }}>{handedNote(thread.handedTo)}</T> : null}
             {!secretary && m.id === lastAgent ? <T style={{ fontSize: 12, color: c.sub }}>{rulesNote(agentName)}</T> : null}
           </View>
@@ -76,11 +84,12 @@ export function Chat({ client, bindingId, agentId, agentName, secretary, threadI
         {ready && !threadId && !messages.length ? <T style={{ alignSelf: 'center', fontSize: 12, color: c.sub, paddingVertical: 24 }}>{`${agentName}に話すと、新しい話が始まります`}</T> : null}
       </ScrollView>
       <View style={{ flexDirection: 'row', gap: 6, paddingHorizontal: 10, paddingVertical: 8, borderTopWidth: 1, borderTopColor: c.line, backgroundColor: c.card, alignItems: 'flex-end' }}>
+        {secretary&&desk?<><Materials desk={desk} entry={entry} show={show} messages={messages} {...data} request={requestFor(entry?.msg)} draft={s=>setText(old=>old?old+'\n'+s:s)}/><Pressable accessibilityRole="button" accessibilityLabel="資料とひな形" onPress={()=>show({mode:'files'})} style={{padding:8}}><T weight="bold" style={{color:c.accent}}>資料</T></Pressable></>:null}
         <TextInput value={text} onChangeText={setText} multiline maxLength={MAX_TEXT} placeholder={talkPlaceholder(agentName, secretary)} placeholderTextColor={c.sub}
           accessibilityLabel={talkPlaceholder(agentName, secretary)}
-          style={{ flex: 1, maxHeight: 120, borderWidth: 1, borderColor: c.line, borderRadius: 18, paddingHorizontal: 12, paddingTop: 7, paddingBottom: 7, color: c.ink, fontSize: 13, backgroundColor: c.card }} />
+          style={{ flex: 1, maxHeight: 120, borderWidth: 1, borderColor: c.line, borderRadius: 18, paddingHorizontal: 12, paddingTop: 7, paddingBottom: 7, color: c.ink, fontSize: 16, backgroundColor: c.chip }} />
         <Pressable onPress={send} disabled={sending || !text.trim() || !ready} accessibilityRole="button" accessibilityLabel={sending ? '送っています' : '送る'}
-          style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: c.accent, alignItems: 'center', justifyContent: 'center', opacity: sending || !text.trim() || !ready ? 0.45 : 1 }}>
+          style={{ width: 42, height: 42, borderRadius: 21, backgroundColor: c.accent, alignItems: 'center', justifyContent: 'center', opacity: sending || !text.trim() || !ready ? 0.45 : 1 }}>
           <T weight="bold" style={{ color: c.accentInk, fontSize: 15 }}>{sending ? '…' : '↑'}</T>
         </Pressable>
       </View>
@@ -94,7 +103,7 @@ export function Bubble({ m }: { m: ChatMessage }) {
   const me = m.role === 'me';
   return (
     <View style={{ alignSelf: me ? 'flex-end' : 'flex-start', maxWidth: '82%', backgroundColor: me ? c.accent : c.card, borderWidth: me ? 0 : 1, borderColor: c.line, borderRadius: 16, ...(me ? { borderBottomRightRadius: 4 } : { borderBottomLeftRadius: 4 }), paddingHorizontal: 11, paddingVertical: 8 }}>
-      <T selectable style={{ fontSize: 13, lineHeight: 20, color: me ? c.accentInk : c.ink }}>{m.text}</T>
+      <T selectable style={{ fontSize: 15, lineHeight: 24, color: me ? c.accentInk : c.ink }}>{m.text}</T>
     </View>
   );
 }

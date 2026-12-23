@@ -74,9 +74,9 @@ test('口: 新しい話は POST threads { agentId, text, cardId? } → 201 { thr
 
 test('口: 送る失敗は例外にせず画面に出す文を返す（404・通信の失敗・期限・401）', async () => {
   const a = setup({ routes: { 'POST /api/v1/app/bindings/b1/threads/t1/messages': { status: 404, body: { code: 'thread-not-found' } } } });
-  assert.deepEqual(await a.client.sendMessage('b1', 't1', 'x'), { ok: false, message: 'この話は見つかりません' });
+  assert.deepEqual(await a.client.sendMessage('b1', 't1', 'x'), { ok: false, notSent:true, message: 'この話は見つかりません' });
   const b = setup({ routes: { 'POST /api/v1/app/bindings/b1/threads': { status: 404, body: { code: 'card-not-found' } } } });
-  assert.deepEqual(await b.client.createThread('b1', { agentId: 'a', text: 'x', cardId: 'c' }), { ok: false, message: 'この判断はもうありません' });
+  assert.deepEqual(await b.client.createThread('b1', { agentId: 'a', text: 'x', cardId: 'c' }), { ok: false, notSent:true, message: 'この判断はもうありません' });
   // 通信の失敗・期限は、届いたかを読み直しで確かめる。確かめる読みも失敗した時は「もう一度押して」と言わない（二重に送らない）
   const c = setup({ verifyWaitMs: 0, fetch: async () => { throw new TypeError('Network request failed'); } });
   const cm = (await c.client.sendMessage('b1', 't1', 'x')).message;
@@ -419,7 +419,7 @@ test('開いている間の通知: native.ts が setNotificationHandler を fore
   const hook = readFileSync(new URL('../apps/mobile/src/chat/useThread.ts', import.meta.url), 'utf8');
   assert.match(hook, /openThreads\.enter\(\{ bindingId, threadId \}\)/);
   const appJson = JSON.parse(readFileSync(new URL('../apps/mobile/app.json', import.meta.url), 'utf8'));
-  assert.equal(appJson.expo.version, '1.1.7'); assert.equal(appJson.expo.ios.buildNumber, '24');
+  assert.equal(appJson.expo.version, '1.1.9'); assert.equal(appJson.expo.ios.buildNumber, '27');
 });
 
 // 独立レビュー P2（別の話を開いて別の話へ送る）: 通知から開くと積み重ねはいつも [秘書, 話] で長さが同じ。担当が通知に無い・同じ担当の時に
@@ -450,3 +450,8 @@ test('話の画面の鍵: 最初の発言で話の id が付いても同じ画�
   assert.notEqual(chatKey('b1', top(h)), k);
   assert.equal(chatKey('b1', top(pop(pop(h)))), k);
 });
+test('依頼前に認証情報が切れていれば、再ログイン後にやり直せる',async()=>{
+  const client=createHttpClient({baseUrl:BASE,store:{async get(){return null},async clear(){},async set(){}},fetch:async()=>assert.fail('未送信'),openAuth:async()=>null})
+  const result=await client.createThread('b1',{agentId:'a',text:'x'})
+  assert.equal(result.notSent,true)
+})

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.2（2026-12-24）
+
+初回起動の Docker コマンドとオフィスの画面を README に追加しました。モバイルアプリ 1.1.9 では秘書の返信を資料として開き、明示された作業の進み具合や親子タスクの担当を確認できます。デモはサインインせずに試せます。アプリの配布状況は各ストアでご確認ください。
+
+The README now includes a Docker quick start and an office preview. Mobile 1.1.9 adds report previews, checklists, task ownership and a demo that works without signing in. Mobile availability depends on each store.
+
 ## 次の版（未公開・出す時に版の節へ移す）
 
 図書室の接続サーバー 1.1.0 で、承認済みの接続を再起動後も引き継げます。旧版から移行する場合のみ、OAuth 接続を一度登録し直してください。保存先と失効手順は[接続の手引き](docs/library-mcp.md#停止と試験)をご覧ください。

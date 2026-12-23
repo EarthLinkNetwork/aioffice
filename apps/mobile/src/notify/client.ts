@@ -27,7 +27,7 @@ export type Overview = {
   at: string;
 };
 export type NewThread = { agentId: string; text: string; cardId?: string };
-export type CreateThreadResult = { ok: true; thread: Thread } | { ok: false; message: string };
+export type CreateThreadResult = { ok: true; thread: Thread } | { ok: false; message: string; notSent?: true };
 export type SendResult = { ok: true; sent: ChatMessage } | { ok: false; message: string };
 
 // タスクボード（mock docs/mocks/mobile-board-history-rules.html の「タスクボード」）。Web のボード（plugins/board）と同じ課題・同じ 6 つの列。
@@ -125,6 +125,7 @@ export type Routine = {
 };
 export type RuleItem = DecisionRule | Routine;
 export type RulesPage = {
+  pending?: string[];
   items: RuleItem[];
   agents: { id: string; name: string }[]; // 選べる担当
   sources: string[]; // 選べる情報源（会社ごとに違う・サーバーが渡す）
