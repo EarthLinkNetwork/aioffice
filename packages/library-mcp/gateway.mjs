@@ -60,7 +60,7 @@ const tools = {
     }),
   },
 };
-export function createGateway({ origin, clients, invoke }) {
+export function createGateway({ origin, clients, invoke, state }) {
   const app = express(),
     url = new URL(origin);
   if (
@@ -82,7 +82,7 @@ export function createGateway({ origin, clients, invoke }) {
     if (req.headers.host !== url.host) return res.sendStatus(403);
     next();
   });
-  const auth = installAuth(app, origin, clients);
+  const auth = installAuth(app, origin, clients, state);
   app.use((req, res, next) => {
     if (req.headers.origin && req.headers.origin !== origin) return res.sendStatus(403);
     const value = /^Bearer ([^\s]+)$/i.exec(req.headers.authorization || '')?.[1];
@@ -152,5 +152,5 @@ export function createGateway({ origin, clients, invoke }) {
   app.use((err, req, res, next) => {
     if (!res.headersSent) res.status(err.status === 413 ? 413 : 400).json({ error: 'invalid_request' });
   });
-  return { app, approve: auth.approve };
+  return { app, approve: auth.approve, close: auth.close };
 }

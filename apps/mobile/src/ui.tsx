@@ -1,6 +1,6 @@
 // 画面に共通の部品（mock の .appbar・.sec・.btn・.pill・.sheet・.toast）
 import { useEffect, useRef, type ReactNode } from 'react';
-import { Animated, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, View, type TextStyle, type ViewStyle } from 'react-native';
+import { Animated, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions, type TextStyle, type ViewStyle } from 'react-native';
 import { font, tone, useColors } from './theme';
 import type { CardTag } from './card';
 
@@ -78,8 +78,9 @@ export function Btn({ label, onPress, variant, disabled, style, small }: { label
 // 下のタブ（mock の .tabs）。毎日使う 4 つ（並びと名前は src/chat/labels.ts）
 export function TabBar({ tabs, current, onPress }: { tabs: { id: string; icon: string; label: string; badge?: number }[]; current: string; onPress: (id: string) => void }) {
   const c = useColors();
+  const { fontScale } = useWindowDimensions();
   return (
-    <View style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: c.line, backgroundColor: c.card }} accessibilityRole="tablist">
+    <View key={fontScale} style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: c.line, backgroundColor: c.card }} accessibilityRole="tablist">
       {tabs.map(t => {
         const on = t.id === current;
         return (

@@ -2,6 +2,10 @@
 
 ## 次の版（未公開・出す時に版の節へ移す）
 
+図書室の接続サーバー 1.1.0 で、承認済みの接続を再起動後も引き継げます。旧版から移行する場合のみ、OAuth 接続を一度登録し直してください。保存先と失効手順は[接続の手引き](docs/library-mcp.md#停止と試験)をご覧ください。
+
+Library gateway 1.1.0 keeps approved connections across restarts. Re-register existing OAuth connections once when upgrading from the in-memory version.
+
 [図書室の接続サーバー](docs/library-mcp.md) を設定すると、外部 AI から自分の記録を検索・追加・訂正できます。書き込みを許可した接続では会話からの自動記録が既定で有効です。手動だけにする場合は `learning: false` を指定してください。食い違う候補は本人の確認まで保留します。
 
 With the [library gateway](docs/library-mcp.md), external assistants can search and update personal notes. Automatic capture defaults to on for writable connections. Set `learning: false` for manual writes only. Conflicting proposals await the owner's decision.

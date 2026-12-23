@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 export function paperclip({ base, companyId, boardKey }) {
@@ -10,7 +11,7 @@ export function paperclip({ base, companyId, boardKey }) {
   )
     throw Error('invalid office configuration');
   url.searchParams.set('companyId', companyId);
-  return async (body) => {
+  const invoke = async (body) => {
     const res = await fetch(url, {
       method: 'POST',
       redirect: 'error',
@@ -29,6 +30,8 @@ export function paperclip({ base, companyId, boardKey }) {
       };
     return { status: 200, body: await res.json() };
   };
+  const binding = createHash('sha256').update(JSON.stringify([url.href, boardKey])).digest('hex');
+  return Object.defineProperty(invoke, 'authBinding', { value: binding });
 }
 
 // Launcher installation: keep the owner's credential inside the office.
@@ -48,7 +51,7 @@ export function localOffice(container) {
     stdio: ['pipe', 'pipe', 'ignore'],
   });
   if (!/^[a-f0-9]{64}$/.test(binding)) throw Error('invalid office binding');
-  return (body) =>
+  const invoke = (body) =>
     new Promise((resolve, reject) => {
       const child = execFile(
         'docker',
@@ -66,4 +69,5 @@ export function localOffice(container) {
       child.stdin.on('error', () => reject(Error('office pipe unavailable')));
       child.stdin.end(JSON.stringify({ binding, body }));
     });
+  return Object.defineProperty(invoke, 'authBinding', { value: binding });
 }

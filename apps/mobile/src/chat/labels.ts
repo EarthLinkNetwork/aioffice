@@ -14,9 +14,6 @@ export const MAIN_TABS: { id: MainTab; icon: string; label: string }[] = [
   { id: 'company', icon: '🏢', label: '会社' },
 ];
 
-// ⑥ の下の一行（押すと Web の号を開く）
-export const DAILY_NOTE = `今の Web の ${DAILY_TITLE} と同じ号をアプリで読む`;
-
 export const tabLabel = (t: MainTab): string => MAIN_TABS.find(x => x.id === t)?.label ?? '';
 // 上の帯の題（タブの名前と違う物だけ。mock: ボードのタブの題は「タスクボード」）
 export const tabTitle = (t: MainTab): string => (t === 'board' ? 'タスクボード' : tabLabel(t));
