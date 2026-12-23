@@ -7,7 +7,7 @@ export const ROUTES = {
   // read は member にも開くが、member が既読にできるのは kind が decision の知らせだけ（worker が key から kind を引いて確かめる）
   'aioffice.notify': { member: ['notices', 'read'], agent: [], owner: ['tick', 'settings', 'slack', 'slack-preview', 'slack-confirm', 'slack-off', 'slack-test', 'deliver', 'mail', 'mail-preview', 'mail-pending', 'mail-result', 'limit-resume'] },
   'aioffice.watch': { member: [], agent: [], owner: ['tick'] },
-  'aioffice.secretary': { member: ['status'], agent: [], owner: ['tick'] },
+  'aioffice.secretary': { member: ['status'], agent: ['mail-parent'], owner: ['tick'] },
   'aioffice.design': { member: ['request'], agent: [], owner: [] },
   'aioffice.relay': { member: [], agent: ['request'], owner: ['tick'] },
   // 業務ルールの記録は持ち主だけが読み書きする（担当の鍵は本体の board の口で断られ、member には記録の中身を見せない）

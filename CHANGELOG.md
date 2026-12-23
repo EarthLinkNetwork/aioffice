@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.0（2026-12-23）
+
+同じ問い合わせに返信が届くたびに仕事が分かれないよう、秘書プラグインに、未完了の親課題を探す機能を追加しました。
+
+- 会社ごとに許可した取り込み担当が、問い合わせ番号やメールのスレッド ID で照合します。候補が一つに決まったときは親課題の ID を返します。
+- 相手だけが一致したり、複数の候補が見つかったり、記録や再照合の結果に食い違いがあったりするときは保留します。担当は親を増やさず、確認後に取り込みを再開できます。
+- [設定と使い方](https://github.com/EarthLinkNetwork/aioffice/blob/v0.4.0/plugins/secretary/README.md) に従って、会社の設定と担当の手順を更新してください。初期状態では無効です。照合は読み取り専用です。過去の記録の整理やメールの送受信は行いません。
+
+### English
+
+The secretary plugin can now look up an open parent task for follow-up mail. Authorized agents can match a reference number or thread ID. The lookup returns the parent ID for a unique match and puts ambiguous or conflicting matches on hold. This read-only feature is disabled by default. Configure it per company and update the intake instructions before use.
+
+| plugin | 前の版 | この版 |
+| --- | --- | --- |
+| secretary | 0.2.6 | 0.3.1 |
+
 ## 0.3.0（2026-12-23）
 
 AI オフィス 0.3.0 では、仕事を任せた後の期限と、送った証拠が課題に残っているかを確認するためのプラグインを公開しました。

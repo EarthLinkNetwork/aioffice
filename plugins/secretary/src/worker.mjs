@@ -1,7 +1,8 @@
 // 秘書の気づきの plugin の worker。範囲: docs/review/2026-11-21-secretary-awareness-scope.md（開発元の記録）の「作り方」の部品 2〜10
 // - event は表への 1 行の追記だけ（待ち行列で 1 本ずつ・処理はすぐ返す）
-// - 会社の物は、見回りの口（/tick）の中だけで読み書きする。同時に 1 つ・20 秒の枠
+// - 会社の物は見回りの口（/tick）の中だけで書き換える。メール照合は読み取り専用。同時に 1 つ・20 秒の枠
 // 見回りの順: 秘書を確かめる → これまでの見回りの片付け（取り込み・止まった回・起こし直し・古い in_review を閉じる）→ たまった出来事を読み直す → 見回りを作る → 古い行を片付ける
+import { mailParent } from './mail-parent.mjs';
 import { gateRoute, fromOwnerOrAssignee } from '../../owner-gate.mjs';
 import { definePlugin, runWorker } from '@paperclipai/plugin-sdk';
 import { makeBudget, singleFlight, serialQueue, validTimeZone } from '../../notify/src/lib.mjs';
@@ -713,6 +714,7 @@ export async function handleStatus(deps, companyId) {
 }
 
 export async function handleRoute(deps, input) {
+  if (input.routeKey === 'mail-parent') return mailParent(deps,input,LIST_ALL_LIMIT);
   const companyId = input.companyId;
   if (input.routeKey === 'tick') return handleTick(deps, companyId, input.body);
   if (input.routeKey === 'status') return handleStatus(deps, companyId);
