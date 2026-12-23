@@ -61,7 +61,10 @@ jobs:
           trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
           # 「無い」と読むのは registry が not found を返した時だけ。読めない（一時の失敗・認証）時は止める
           if out=$(docker buildx imagetools inspect "$IMAGE:$VERSION" 2>&1); then echo "$IMAGE:$VERSION はもう出ている（出した版は書き換えない）"; exit 1; fi
-          echo "$out" | grep -qiE 'not found|manifest unknown' || { echo "$IMAGE:$VERSION を読めない: $out"; exit 1; }
+          case "${out#ERROR: }" in
+            "$IMAGE:$VERSION: not found"|"$IMAGE:$VERSION: manifest unknown") ;;
+            *) echo "$IMAGE:$VERSION を読めない" >&2; exit 1 ;;
+          esac
           docker buildx imagetools create -t "$IMAGE:$VERSION" "$IMAGE:$VERSION-amd64" "$IMAGE:$VERSION-arm64"
           digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest.Digest}}' | tr -d '"')
           echo "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$' || { echo "index の digest が読めない"; exit 1; }

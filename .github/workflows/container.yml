@@ -74,10 +74,22 @@ jobs:
           trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
           # ログインの後に見る（package が private の間は、ログインしないと有る版も無いと読める）
           # 「無い」と読むのは registry が not found を返した時だけ。読めない（一時の失敗・認証）時は止める
-          for t in "$VERSION" "$VERSION-$ARCH"; do
-            if out=$(docker buildx imagetools inspect "$IMAGE:$t" 2>&1); then echo "$IMAGE:$t はもう出ている（出した版は書き換えない）"; exit 1; fi
-            echo "$out" | grep -qiE 'not found|manifest unknown' || { echo "$IMAGE:$t を読めない: $out"; exit 1; }
-          done
           docker tag "$IMAGE:$TAG" "$IMAGE:$VERSION-$ARCH"
-          docker push "$IMAGE:$VERSION-$ARCH"
-          docker logout ghcr.io
+          # 一部の層が届いた後の unknown blob に限り、同じ image を再送する。
+          for delay in 0 10 30; do
+            if [ "$delay" -gt 0 ]; then sleep "$delay"; fi
+            for t in "$VERSION" "$VERSION-$ARCH"; do
+              if out=$(docker buildx imagetools inspect "$IMAGE:$t" 2>&1); then echo "$IMAGE:$t はもう出ている（出した版は書き換えない）"; exit 1; fi
+              case "${out#ERROR: }" in
+                "$IMAGE:$t: not found"|"$IMAGE:$t: manifest unknown") ;;
+                *) echo "$IMAGE:$t を読めない" >&2; exit 1 ;;
+              esac
+            done
+            if out=$(docker push "$IMAGE:$VERSION-$ARCH" 2>&1); then
+              echo "$out"
+              exit 0
+            fi
+            echo "$out" >&2
+            [ "${out##*$'\n'}" = 'unknown blob' ] || exit 1
+          done
+          exit 1

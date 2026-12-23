@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1（2026-12-23）
+
+コンテナイメージの配布中にレジストリが `unknown blob` を返した場合に限り、試験済みのイメージを最大2回再送します。送信のたびに共通の版とCPU別の版を確認し、公開済みの場合や確認できない場合は停止します。プラグインの機能・設定は v0.4.0 と同じです。
+
+### English
+
+If the registry reports `unknown blob`, the release workflow retries the same tested image up to twice. Before each upload it checks both the shared and architecture-specific tags and stops if either exists or cannot be checked. Plugin behavior and configuration are unchanged from v0.4.0.
+
 ## 0.4.0（2026-12-23）
 
 同じ問い合わせに返信が届くたびに仕事が分かれないよう、秘書プラグインに、未完了の親課題を探す機能を追加しました。

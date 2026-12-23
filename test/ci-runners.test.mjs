@@ -188,7 +188,11 @@ test('release.yml: 版の tag の時だけ回り、gate → container（publish�
   assert.match(jobs.latest, /imagetools create -t "\$IMAGE:latest" "\$IMAGE@\$DIGEST"/);
   assert.doesNotMatch(jobs.latest, /-t "\$IMAGE:latest" "\$IMAGE:/);
   // 版がもう出ているかの確かめは、読めない時に「無い」と読まない
-  for (const t of [text, read('container.yml')]) assert.match(t, /grep -qiE 'not found\|manifest unknown' \|\| \{/);
+  for (const [file, tag] of [[text, '$VERSION'], [read('container.yml'), '$t']]) {
+    assert.ok(file.includes('case "${out#ERROR: }" in'));
+    assert.ok(file.includes('"$IMAGE:' + tag + ': not found"|"$IMAGE:' + tag + ': manifest unknown") ;;'));
+    assert.doesNotMatch(file, /grep -qiE 'not found/);
+  }
   assert.match(jobs.latest, /^    concurrency:\n      group: release-latest\n      cancel-in-progress: false$/m);
   assert.match(jobs.latest, /tags\/list/);
   assert.match(jobs.latest, /if \[ "\$top" != "\$VERSION" \]; then [^\n]*exit 0; fi/);
