@@ -45,9 +45,10 @@ import { AddSheet, TasksArchived, TasksHome, TasksItem, TasksProject, type Tasks
 
 export default function App() {
   const [fontsLoaded] = useFonts({ MPLUS1p_400Regular, MPLUS1p_700Bold, MPLUS1p_800ExtraBold, DotGothic16_400Regular });
-  const client = useMemo<NotifyClient>(() => { const u = notifyBaseUrl(); return u ? createRealClient(u) : createFakeClient(); }, []);
+  const [demo,setDemo]=useState(false);
+  const client = useMemo<NotifyClient>(() => { if(demo)return createFakeClient({demo:true,board:true,rules:true,screens:true,history:true}); const u = notifyBaseUrl(); return u ? createRealClient(u) : createFakeClient(); }, [demo]);
   if (!fontsLoaded) return null;
-  return <SafeAreaProvider><Main client={client} /></SafeAreaProvider>;
+  return <SafeAreaProvider><Main key={String(demo)} client={client} demo={demo} setDemo={setDemo} /></SafeAreaProvider>;
 }
 
 // 一覧を読めなかった時の知らせ（前の一覧は残す。黙って捨てない）
@@ -56,7 +57,7 @@ const RELOAD_FAIL = '読み直せませんでした。受信箱を引いても�
 
 const asHttp = (c: NotifyClient): HttpClient | null => ('registerDevice' in c ? (c as HttpClient) : null);
 
-function Main({ client }: { client: NotifyClient }) {
+function Main({ client,demo,setDemo }: { client: NotifyClient;demo:boolean;setDemo:(v:boolean)=>void }) {
   const c = useColors();
   const [me, setMe] = useState<Me | null | undefined>(undefined);
   const [provider, setProvider] = useState('');
@@ -121,12 +122,12 @@ function Main({ client }: { client: NotifyClient }) {
   // 会社の一覧を読み直す。サインインの後に結びつけた時も、officeId が null か一覧に無ければ最初に見える office を選ぶ。バッジも合わせる
   const reloadOffices = useCallback(async () => {
     const r = await syncOffices(client, null);
-    setOffices(r.offices); setOfficeId(cur => pickOffice(r.offices, cur)); setBadge(r.badge);
+    setOffices(r.offices); setOfficeId(cur => pickOffice(r.offices, cur)); if(!demo)setBadge(r.badge);
   }, [client]);
   const load = useCallback(async (id: string) => {
     const [list, sum, offs] = await Promise.all([client.listCards(id), client.summary(id), client.listOffices()]);
     if (!isStaleLoad(id, officeRef.current)) { setCards(list); setSummary(sum); } // 呼んだ時と違う office を見ていたら一覧は捨てる
-    setOffices(offs); setOfficeId(cur => pickOffice(offs, cur ?? id)); setBadge(badgeTotal(offs));
+    setOffices(offs); setOfficeId(cur => pickOffice(offs, cur ?? id)); if(!demo)setBadge(badgeTotal(offs));
   }, [client]);
   const loadDir = useCallback(async (id: string) => {
     setDirFailed(false);
@@ -135,7 +136,7 @@ function Main({ client }: { client: NotifyClient }) {
   }, [client]);
 
   useEffect(() => { Promise.all([client.me(), client.authProvider()]).then(([m, p]) => { setMe(m); setProvider(p); }); }, [client]);
-  useEffect(() => { if (me) reloadOffices().catch(() => setToast(RELOAD_FAIL)); else if (me === null) setBadge(0); }, [me, reloadOffices]);
+  useEffect(() => { if (me) reloadOffices().catch(() => setToast(RELOAD_FAIL)); else if (!demo && me === null) setBadge(0); }, [me, reloadOffices]);
   useEffect(() => { if (me && officeId) load(officeId).catch(() => setToast(RELOAD_FAIL)); }, [me, officeId, load]);
   useEffect(() => { setDir(null); if (me && officeId) loadDir(officeId); }, [me, officeId, loadDir]);
   useEffect(() => {
@@ -197,11 +198,12 @@ function Main({ client }: { client: NotifyClient }) {
 
   // QR（aioffice://bind?code=…）で開かれた時: code を覚え、サインインしていれば「会社とつなぐ」を code 入りで開く。送るのは本人が「つなぐ」を押した時だけ（人から渡された QR で勝手につながない・独立レビュー PR #101 B2）
   useEffect(() => {
+    if (demo) return;
     const take = (u: string | null) => { const code = parseBindLink(u); if (code) setBindCode(code); };
     Linking.getInitialURL().then(take).catch(() => undefined);
     const s = Linking.addEventListener('url', e => take(e.url));
     return () => s.remove();
-  }, []);
+  }, [demo]);
   useEffect(() => {
     if (!me || !bindCode) return;
     const code = bindCode; setBindCode(null);
@@ -212,7 +214,7 @@ function Main({ client }: { client: NotifyClient }) {
   if (me === null) return (
     <SafeAreaView style={{ flex: 1, backgroundColor: c.screen }}>
       <StatusBar style="auto" />
-      <Login provider={provider} onSignIn={async () => { const m = await client.signIn(); setMe(m); if (m) setStack(push(push(root('inbox'), { name: 'settings' }), { name: 'bind' })); }} />
+      <Login onDemo={()=>setDemo(true)} provider={provider} onSignIn={async () => { const m = await client.signIn(); setMe(m); if (m) setStack(push(push(root('inbox'), { name: 'settings' }), { name: 'bind' })); }} />
     </SafeAreaView>
   );
 
@@ -371,25 +373,26 @@ function Main({ client }: { client: NotifyClient }) {
     talk: talkToSecretary,
   };
 
+  const desk = officeId&&secretary?{client,demo,bindingId:officeId,agentId:secretary.id,tasks,openItem:tasksNav.openItem,onToast:setToast}:undefined;
   const screen = (): ReactElement | null => {
     if (route.name === 'pscreen') return pluginView(route.pluginKey);
-    if (route.name === 'tasks') return officeId ? <TasksHome tasks={tasks} nav={tasksNav} seg={tasksSeg} onSeg={setTasksSeg} onAdd={() => setAddFor({ projectId: null })} onSend={sendTask} /> : noOffice;
+    if (route.name === 'tasks') return officeId ? <TasksHome key={officeId} desk={desk} tasks={tasks} nav={tasksNav} seg={tasksSeg} onSeg={setTasksSeg} onAdd={() => setAddFor({ projectId: null })} onSend={sendTask} /> : noOffice;
     if (route.name === 'tproject') return officeId ? <TasksProject key={route.projectId} tasks={tasks} nav={tasksNav} projectId={route.projectId} onAdd={pid => setAddFor({ projectId: pid })} onSend={sendTask} /> : noOffice;
-    if (route.name === 'titem') return officeId ? <TasksItem key={`${route.item.id}:${route.open}`} tasks={tasks} nav={tasksNav} item={route.item} onSend={sendTask} other={itemOther} onOther={setItemOther} /> : noOffice;
+    if (route.name === 'titem') return officeId ? <TasksItem desk={desk} key={`${route.item.id}:${route.open}`} tasks={tasks} nav={tasksNav} item={route.item} onSend={sendTask} other={itemOther} onOther={setItemOther} /> : noOffice;
     if (route.name === 'tarchived') return officeId ? <TasksArchived tasks={tasks} onSend={sendTask} /> : noOffice;
     if (route.name === 'bind') return <Bind key={route.code ?? 'bind'} initialCode={route.code} client={client} email={me.email} onDone={() => { setStack(s => pop(s)); reloadOffices().catch(() => setToast(RELOAD_FAIL)); }} onToast={setToast} />;
-    if (route.name === 'settings') return <Settings client={client} me={me} onBind={() => go({ name: 'bind' })} onToast={setToast} onSignOut={async () => { await signOut(); setMe(null); setStack(root('inbox')); setToast('サインアウトした。この端末への通知を止めた'); }} />;
+    if (route.name === 'settings') return <Settings client={client} me={me} onBind={() => go({ name: 'bind' })} onToast={setToast} onSignOut={async () => { if (demo) { setDemo(false); return; } await signOut(); setMe(null); setStack(root('inbox')); setToast('サインアウトした。この端末への通知を止めた'); }} />;
     if (route.name === 'card') return <Detail key={route.card.id} card={route.card} onAct={act} onBack={back} talk={talkFor(route.card)}
       onClose={async () => { await seen(route.card); setStack(s => (top(s).name === 'card' ? pop(s) : s)); }} />;
     if (route.name === 'inbox') return <Inbox client={client} officeId={officeId} big={inboxSeg} onBig={setInboxSeg} cards={cards} summary={summary} refreshing={refreshing} onRefresh={refresh} onOpen={card => go({ name: 'card', card })} onSeen={seen} onToast={setToast} />;
     if (route.name === 'secretary') return needDir(d => {
       const s = findAgent(d, d.secretaryId);
-      return s ? <Chat key={`${officeId}:sec`} client={client} bindingId={officeId!} agentId={s.id} agentName={s.name} secretary threadId={null} latest push={pushSig} onThread={() => undefined} onToast={setToast} />
+      return s ? <Chat desk={desk} key={`${officeId}:sec`} client={client} bindingId={officeId!} agentId={s.id} agentName={s.name} secretary threadId={null} latest push={pushSig} onThread={() => undefined} onToast={setToast} />
         : <T style={{ textAlign: 'center', color: c.sub, padding: 24 }}>この会社には秘書がいません</T>;
     });
     if (route.name === 'history') return officeId ? <Threads client={client} bindingId={officeId} agentId={route.agentId} onToast={setToast}
       onOpen={id => go(chatRoute(route.agentId, route.agentName, id))} /> : noOffice;
-    if (route.name === 'chat') return officeId ? <Chat key={chatKey(officeId, route)} client={client} bindingId={officeId}
+    if (route.name === 'chat') return officeId ? <Chat desk={desk} key={chatKey(officeId, route)} client={client} bindingId={officeId}
       agentId={route.agentId} agentName={route.agentName} secretary={!!dir && route.agentId === dir.secretaryId} threadId={route.threadId}
       latest={!route.threadId && (!!route.latest || stack[stack.length - 2]?.name === 'dept')} push={pushSig} draft={route.draft}
       onThread={id => setStack(s => withThread(s, id))}
@@ -415,6 +418,7 @@ function Main({ client }: { client: NotifyClient }) {
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: c.screen }} edges={['top', 'left', 'right', 'bottom']}>
       <StatusBar style="auto" />
+      {demo?<View style={{flexDirection:'row',paddingHorizontal:14,alignItems:'center'}}><T style={{color:c.sub,flex:1}}>デモ　·　架空のデータ</T><Btn small label="デモを終了" onPress={()=>setDemo(false)}/></View>:null}
       {route.name === 'daily' && officeId ? null : <AppBar title={titleOf(route)} onBack={back} backLabel={backLabel(stack)} actions={actions} />}
       <View style={{ flex: 1 }}>{screen()}</View>
       <TabBar current={tab} onPress={id => { if (id === 'tasks') tasks.reload(); setStack(root(id as MainTab)); }}

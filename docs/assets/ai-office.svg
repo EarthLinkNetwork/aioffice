@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 170" role="img" aria-label="AI Office">
+  <rect width="920" height="170" rx="18" fill="#192723"/>
+  <svg x="44" y="32" width="110" height="110" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="#ff9e64"><path d="M17 1h6v5h-1.5v3H30v3h4v4h4v11h-4v4h-5v3H11v-3H6v-4H2V16h4v-4h4V9h8.5V6H17z"/><rect x="9" y="15" width="22" height="13" rx="4" fill="#182421"/><path d="M14 18h3v7h-3zm9 0h3v7h-3z"/></svg>
+  <text x="183" y="111" fill="#f9f8f3" font-family="Georgia,serif" font-size="82">AI Office</text>
+  <g transform="translate(625 20)" fill="#315247">
+    <path d="M0 0h118v58H0zM128 0h122v58H128zM0 68h81v62H0zM91 68h159v62H91z"/>
+    <path fill="#ffa368" d="M9 18h50v16H9zm137 68h52v16h-52z"/>
+    <path fill="#f7e8cb" d="M136 18h38v16h-38zm51 0h38v16h-38zM9 86h49v16H9z"/>
+    <path fill="#192723" d="M23 13h20v13H23zm123 0h16v13h-16zm51 0h16v13h-16zM23 81h20v13H23zm138 0h20v13h-20z"/>
+    <path fill="#8ebca3" d="M89 35h14v14H89zm136 68h14v14h-14z"/>
+  </g>
+</svg>

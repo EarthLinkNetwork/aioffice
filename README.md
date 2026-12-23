@@ -1,6 +1,26 @@
-# aioffice
+# ![AI Office](docs/assets/ai-office.svg)
 
-**Getting started / 始め方:** [English](docs/getting-started.md) · [日本語](docs/getting-started.ja.md)
+AI オフィスは、秘書や担当に仕事を頼み、必要な判断を受信箱で確認できる、自分の PC で動くオフィスです。Paperclip を土台にしています。
+
+**[日本語で始める](docs/getting-started.ja.md)　·　[English setup guide](docs/getting-started.md)　·　[Releases](https://github.com/EarthLinkNetwork/aioffice/releases)**
+
+## この PC で始める / Quick start
+
+初回は Docker Desktop または Docker Engine を起動し、ターミナルで次の 1 行を実行します。既存の環境は[更新手順](docs/getting-started.ja.md)へ。
+
+With Docker running, paste this command into a terminal for a fresh installation.
+
+```sh
+docker run -d --pull=always --name aioffice --stop-timeout 60 -p 127.0.0.1:3100:3100 -v aioffice:/data ghcr.io/earthlinknetwork/aioffice:latest
+```
+
+[http://localhost:3100/](http://localhost:3100/) を開き、`docker logs aioffice` に表示される `first-owner code` を設定画面に入力します。コードは共有しないでください。AI の利用料は別途かかります。
+
+Open [localhost:3100](http://localhost:3100/). Enter the private first-owner code from `docker logs aioffice` in the setup wizard. Your AI provider bills usage separately.
+
+![AI オフィスの執務室と秘書。サンプル画面](docs/assets/office.png)
+
+## アプリとプラグイン
 
 AI オフィス（Paperclip の上で AI の担当が働く会社）の、**共有のスマホアプリ**と、各社の Paperclip に入れる **plugin** です。
 

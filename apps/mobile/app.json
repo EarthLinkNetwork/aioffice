@@ -2,14 +2,14 @@
   "expo": {
     "name": "AI Office",
     "slug": "aioffice",
-    "version": "1.1.7",
+    "version": "1.1.9",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "jp.ne.eln.aioffice",
-      "buildNumber": "24",
+      "buildNumber": "27",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "UIBackgroundModes": [
@@ -22,14 +22,13 @@
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#192723",
         "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
       "package": "jp.ne.eln.aioffice",
-      "versionCode": 1001001
+      "versionCode": 1001009
     },
     "web": {
       "favicon": "./assets/favicon.png"

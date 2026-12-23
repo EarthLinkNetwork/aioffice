@@ -161,7 +161,7 @@ export function countsLine(c: Counts): string {
   if (c.events) parts.push(`予定 ${c.events}`);
   if (c.dueToday) parts.push(`今日が期日 ${c.dueToday}`);
   if (c.late) parts.push(`遅れ ${c.late}`);
-  if (c.handoff) parts.push(`担当に依頼中 ${c.handoff}`);
+  if (c.handoff) parts.push(`依頼手続き中・依頼中 ${c.handoff}`);
   if (c.mine) parts.push(`自分が担当 ${c.mine}`);
   if (c.cancelled) parts.push(`取りやめ ${c.cancelled}（数えない）`);
   return parts.join('・');

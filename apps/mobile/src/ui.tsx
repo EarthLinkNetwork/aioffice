@@ -114,8 +114,8 @@ export function Sheet({ visible, onClose, children }: { visible: boolean; onClos
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       {/* 小窓の中の文字の欄（却下の理由など）がキーボードに隠れないよう、キーボードの分だけ小窓を押し上げる（2026-11-16 実機で理由が書けなかった） */}
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
-        <Pressable style={{ flex: 1, backgroundColor: '#0007', justifyContent: 'flex-end' }} onPress={onClose}>
-          <Pressable onPress={() => {}} style={{ backgroundColor: c.card, borderTopLeftRadius: 18, borderTopRightRadius: 18, paddingHorizontal: 14, paddingTop: 16, paddingBottom: 34, gap: 10 }}>
+        <Pressable accessible={false} style={{ flex: 1, backgroundColor: '#0007', justifyContent: 'flex-end' }} onPress={onClose}>
+          <Pressable accessible={false} onPress={() => {}} style={{ backgroundColor: c.card, borderTopLeftRadius: 18, borderTopRightRadius: 18, paddingHorizontal: 14, paddingTop: 16, paddingBottom: 34, gap: 10 }}>
             {children}
           </Pressable>
         </Pressable>

@@ -158,7 +158,7 @@ const RULE_SEED = (): RuleItem[] => [
 ];
 
 // rules: false は口がまだ無いサーバーの見本（画面は「まだ使えません」）
-export function createFakeClient(opts: { replyAfterMs?: number; board?: boolean; history?: boolean; rules?: boolean; screens?: boolean } = {}): NotifyClient {
+export function createFakeClient(opts: { demo?: boolean; replyAfterMs?: number; board?: boolean; history?: boolean; rules?: boolean; screens?: boolean } = {}): NotifyClient {
   let stock = SAMPLE_ROWS();
   let screenRev = 1;
   // 予定とタスクの見本（結びつけの人の文書。押した操作は見本の表で受け、結果を主の文書の results に載せる）
@@ -204,7 +204,7 @@ export function createFakeClient(opts: { replyAfterMs?: number; board?: boolean;
   const touchRule = (id: string) => { const cur = rules.find(x => x.id === id); if (cur) writeRule(cur, { ...cur, title: `${cur.title}（ほかの人が直した）` } as RuleItem, 'ほかの人が直した'); };
   let resolved = RESOLVED('o1');
   let cards = [...SAMPLE, NOTICE];
-  let me: Me | null = null;
+  let me: Me | null = opts.demo?{email:'demo@example.org',provider:'デモ'}:null;
   let bindings: Binding[] = [
     { id: 'b1', company: '自分', decisions: 'approved', keyDaysLeft: 23 },
     { id: 'b2', company: '全社', decisions: 'pending' },
@@ -227,6 +227,14 @@ export function createFakeClient(opts: { replyAfterMs?: number; board?: boolean;
   };
   const threads: Thread[] = [];
   const messages = new Map<string, ChatMessage[]>();
+  if(opts.demo){
+    const at=new Date().toISOString();
+    threads.push({id:'demo',agentId:'a-sec',title:'展示会の準備',lastMessageAt:at,status:'done'});
+    messages.set('demo',[
+      {id:'request',role:'me',at,text:'展示会の準備と、次の締切をまとめて。'},
+      {id:'report',role:'agent',at,text:['## 展示会の準備メモ','- [x] 会場確認','- [x] 原稿作成','- [ ] 入稿','- [ ] 最終確認','会場と原稿の準備ができました。今日の締切は印刷の入稿です。部数と納品先をご確認ください。','親タスクID: itemExpo01','提案：印刷会社ごとの納期を比較する'].join('\n')}
+    ])
+  }
   let seq = 0;
   const now = () => new Date().toISOString();
   const nameOf = (id: string) => DIRECTORY.departments.flatMap(d => d.agents).find(a => a.id === id)?.name ?? '担当';

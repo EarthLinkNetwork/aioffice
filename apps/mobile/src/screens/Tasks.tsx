@@ -91,7 +91,7 @@ export function ItemRow({ x, today, labels, crumb, deny, onOpen, onLong, compact
         {due ? <T style={{ fontSize: 11.5, color: due.tone === 'late' ? c.urgent : due.tone === 'today' ? c.accent : c.sub }}>{due.text}</T> : null}
         {x.assigneeName ? <T style={{ fontSize: 11.5, color: c.sub }}>{x.assigneeName}</T> : null}
         {x.kind === 'task' && x.priority === 'high' ? <T style={{ fontSize: 11.5, color: c.warn }}>優先 高</T> : null}
-        {x.handoff && (x.handoff.state === 'open' || x.handoff.state === 'claimed') ? <T style={{ fontSize: 11.5, color: c.sns }}>担当に依頼中</T> : null}
+        {x.handoff && (x.handoff.state === 'open' || x.handoff.state === 'claimed') ? <T style={{ fontSize: 11.5, color: c.sns }}>{x.handoff.state === 'claimed' ? '依頼手続き中' : '担当に依頼中'}</T> : null}
         {off && x.kind === 'task' ? <T style={{ fontSize: 11, color: c.sub }}>完了率に数えない</T> : null}
       </View>
       <ProgressLine p={x.progress} />
@@ -149,17 +149,31 @@ function DueChips({ today, onPick, noNone }: { today: string; onPick: (d: string
 }
 
 // ---- ① 今日 と ③ プロジェクトの並び ----
-export function TasksHome({ tasks, nav, seg, onSeg, onAdd, onSend }: {
-  tasks: Tasks; nav: TasksNav; seg: 'today' | 'projects'; onSeg: (s: 'today' | 'projects') => void; onAdd: () => void; onSend: (a: SendInput) => void;
+import {Suggestions,Materials,Preview,useMaterials,type DeskProps,type Entry} from './Desk';
+import {groupToday,references,parentOf} from '../chat/desk';
+
+function Reports({desk,item,talk,finish}:{desk:DeskProps;item:TItem;talk:TasksNav['talk'];finish:()=>void}){
+  const [entry,show]=useState<Entry|null>(null)
+  const data=useMaterials(desk,true)
+  const reports=references(data.history).filter(m=>parentOf(m,[item]))
+  return <>{data.notice.includes("読めません")?<><T>{data.notice}</T><Btn small label="資料を読み直す" onPress={data.retry}/></>:null}{reports.map(m=><Preview key={m.id} m={m} open={()=>show({mode:'doc',msg:m})}/>)}
+  <Materials desk={desk} entry={entry} show={show} messages={[]} {...data} request="" draft={talk} current={item} finish={finish}/></>
+}
+export function TasksHome({ desk,tasks, nav, seg, onSeg, onAdd, onSend }: {
+  desk?:DeskProps;tasks: Tasks; nav: TasksNav; seg: 'today' | 'projects'; onSeg: (s: 'today' | 'projects') => void; onAdd: () => void; onSend: (a: SendInput) => void;
 }) {
   const c = useColors();
   const [refreshing, setRefreshing] = useState(false);
   const [quick, setQuick] = useState<TItem | null>(null);
+  const [closed,fold]=useState<Record<string,boolean>>({});
+  const [filter,search]=useState('');
   const [notNow, setNotNow] = useState<Set<string>>(new Set());
   const pull = async () => { setRefreshing(true); await tasks.reload(); setRefreshing(false); };
   const m = tasks.main;
   if (!m) return <Empty state={tasks.state} onRetry={() => tasks.reload()} refreshing={refreshing} onPull={pull} />;
   const today = m.today.date || jstDate(Date.now());
+  const groups=groupToday(m.today,m.me.userId);
+  const sections=[{title:'今日の予定',items:m.today.events},...groups].filter(g=>g.items.length)
   const projectName = new Map(m.projects.map(p => [p.id, p.name]));
   const deny = denyOf(tasks.denied);
   const shown = (list: TItem[]) => overlay(list, tasks.pending);
@@ -169,7 +183,11 @@ export function TasksHome({ tasks, nav, seg, onSeg, onAdd, onSend }: {
         <Seg items={[['today', '今日'], ['projects', 'プロジェクト']]} value={seg} onPick={v => onSeg(v as 'today' | 'projects')} />
         {seg === 'today' ? <>
           <T style={{ fontSize: 12, color: c.sub }}>人の予定と仕事。AI の担当が進める仕事は「会社」のタブの「会社のタスクボード」。</T>
-          <Card><T weight="heavy" style={{ fontSize: 15 }}>{todaySummary(m.today).head}</T><T style={{ fontSize: 12.5 }}>{todaySummary(m.today).line}</T></Card>
+          <View style={{flexDirection:'row',alignItems:'center',justifyContent:'space-between',flexWrap:'wrap'}}>
+            <T weight="heavy" style={{fontSize:23,lineHeight:34}}>{dateLabel(today)}</T>
+            <T style={{color:c.sub}}>自分のタスク {groups.reduce((n,g)=>n+g.items.length,0)}件</T>
+          </View>
+          <TextInput accessibilityLabel="今日の予定とタスクを検索" value={filter} onChangeText={search} placeholderTextColor={c.sub} placeholder="今日の予定とタスクを検索" style={{backgroundColor:c.chip,borderRadius:15,padding:12,color:c.ink,fontSize:16}}/>
           {m.today.askComplete.filter(a => !notNow.has(a.itemId)).map(a => (
             <Card key={a.itemId} border={c.ok}>
               <T style={{ fontSize: 13 }}>{`「${a.title}」は子が全部終わりました（完了 ${a.done} / ${a.total}）。完了にしますか。`}</T>
@@ -179,14 +197,23 @@ export function TasksHome({ tasks, nav, seg, onSeg, onAdd, onSend }: {
               </View>
             </Card>
           ))}
-          {todaySections(m.today).map(sec => (
-            <View key={sec.key} style={{ gap: 6 }}>
-              <Head title={sec.title} n={sec.items.length} />
-              {shown(sec.items).map(x => <ItemRow key={`${sec.key}:${x.id}:${x.occurrence ?? ''}`} x={x} today={today} crumb={projectName.get(x.projectId)} deny={deny.get(x.id)}
-                onOpen={() => nav.openItem(x)} onLong={x.can.status || x.can.edit ? () => setQuick(x) : undefined} />)}
+          {sections.map(g=>{
+            const hits=g.items.filter(i=>i.title.toLowerCase().includes(filter.trim().toLowerCase()))
+            if(!hits.length)return null
+            return <View key={g.title}>
+             <Pressable onPress={()=>fold(old=>({...old,[g.title]:!old[g.title]}))} accessibilityRole="button" accessibilityState={{expanded:!closed[g.title]}} style={{flexDirection:'row',alignItems:'center',paddingVertical:11,gap:9}}>
+               <T weight="bold" style={{fontSize:16}}>{g.title}</T><T style={{color:c.sub,flex:1}}>{hits.length}</T><T>{closed[g.title]?'›':'⌄'}</T>
+             </Pressable>
+             {!closed[g.title]?shown(hits).map(x=><Pressable accessibilityRole="button" key={x.id+(x.occurrence??'')} onPress={()=>nav.openItem(x)} onLongPress={x.can.status||x.can.edit?()=>setQuick(x):undefined}
+             style={{flexDirection:'row',alignItems:'center',paddingVertical:14,gap:12,borderBottomWidth:1,borderColor:c.line}}>
+             {x.kind==='event'?<T weight="bold" style={{color:c.accent,maxWidth:'34%'}}>{eventWhen(x)}</T>:<View style={{width:21,height:21,borderRadius:11,borderWidth:3,borderColor:x.status==='waiting'?c.ok:c.accent,borderLeftColor:c.line}}/>}
+             <View style={{flex:1,gap:4}}><T weight="bold" style={{fontSize:15,lineHeight:23}}>{x.title}</T>
+             <T style={{fontSize:12,color:dueText(x,today)?.tone==='late'?c.urgent:c.sub}}>{[x.progress?.total?'子タスク '+x.progress.done+'/'+x.progress.total:null,x.status?STATUS_LABEL[x.status]:null,dueText(x,today)?.text,projectName.get(x.projectId),x.sent?'送りました':null].filter(Boolean).join('　·　')}</T>
+             {deny.get(x.id)?<T style={{color:c.urgent}}>{deny.get(x.id)}</T>:null}</View><T style={{fontSize:20,color:c.sub}}>›</T></Pressable>):null}
             </View>
-          ))}
-          {!todaySections(m.today).length ? <T style={{ color: c.sub, textAlign: 'center', paddingVertical: 16 }}>今日の予定と期日の物はありません</T> : null}
+          })}
+          {!sections.some(g=>g.items.some(i=>i.title.toLowerCase().includes(filter.trim().toLowerCase())))?<T>{filter?'一致する項目はありません':'今日の予定と期日の物はありません'}</T>:null}
+          {desk?<Suggestions desk={desk} draft={nav.talk}/>:null}
           <T style={{ fontSize: 11.5, color: c.sub, textAlign: 'center' }}>押す: 中身を開く／長押し: 状態と期日を変える</T>
         </> : <ProjectList m={m} nav={nav} />}
       </ScrollView>
@@ -407,7 +434,7 @@ export function TasksProject({ tasks, nav, projectId, onAdd, onSend }: { tasks: 
 }
 
 // ---- ⑦ 中身 ----
-export function TasksItem({ tasks, nav, item, onSend, other, onOther }: { tasks: Tasks; nav: TasksNav; item: TItem; onSend: (a: SendInput) => void; other: boolean; onOther: (v: boolean) => void }) {
+export function TasksItem({ desk,tasks, nav, item, onSend, other, onOther }: { desk?:DeskProps; tasks: Tasks; nav: TasksNav; item: TItem; onSend: (a: SendInput) => void; other: boolean; onOther: (v: boolean) => void }) {
   const c = useColors();
   const m = tasks.main;
   const [pick, setPick] = useState<'status' | 'due' | 'assignee' | 'priority' | 'labels' | null>(null);
@@ -438,15 +465,32 @@ export function TasksItem({ tasks, nav, item, onSend, other, onOther }: { tasks:
   return (
     <View style={{ flex: 1 }}>
       <ScrollView automaticallyAdjustKeyboardInsets contentContainerStyle={{ paddingHorizontal: 12, paddingBottom: 16, gap: 8 }} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={pull} />}>
+        {x.kind==='task'?<>
+          <T style={{color:c.sub}}>{crumb}</T>
+          <T weight="heavy" style={{fontSize:22,lineHeight:32}}>{x.title}</T>
+          <View style={{flexDirection:'row',alignItems:'center',gap:9}}><StatusTag x={x}/><T style={{color:c.sub}}>{dueText(x,today)?.text}</T></View>
+          {x.parentId&&doc?.items.find(a=>a.id===x.parentId)?<Btn label="親タスクへ戻る" onPress={()=>nav.openItem(doc.items.find(a=>a.id===x.parentId)!)}/>:null}
+          {kids.length?<Card>
+            <Head title="子タスク" n={kids.length}/><ProgressLine p={x.progress}/>
+            {kids.map((kid,j)=><Pressable key={kid.id} accessibilityRole="button" onPress={()=>nav.openItem(kid)} style={{flexDirection:'row',alignItems:'center',gap:12,paddingVertical:10}}>
+            <View style={{width:25,alignItems:'center'}}>{j<kids.length-1?<View style={{position:'absolute',top:24,height:44,width:1,backgroundColor:c.line}}/>:null}
+            <T style={{fontSize:20,lineHeight:26,color:kid.status==='done'?c.ok:c.accent}}>{kid.status==='done'?'✓':kid.status==='doing'?'◉':'○'}</T></View>
+            <View style={{flex:1}}><T weight="bold">{kid.title}</T>
+            <T style={{fontSize:12,color:c.sub}}>{[kid.handoff?.state==='claimed'?'依頼手続き中':kid.handoff?.state==='open'?(kid.handoff.agentName||'担当')+'に依頼中':kid.assigneeUserId&&kid.assigneeUserId===m?.me.userId?'自分':kid.assigneeName||'担当未定',kid.status?STATUS_LABEL[kid.status]:eventWhen(kid),dueText(kid,today)?.text].filter(Boolean).join('　·　')}</T></View><T>›</T></Pressable>)}
+          </Card>:null}
+          {desk?<Reports key={desk.bindingId+item.id} desk={desk} item={x} talk={nav.talk} finish={()=>patch({status:'done'},{status:'done'})}/>:null}
+          <Btn label="このタスクを秘書に相談する" onPress={()=>nav.talk(draftFor(x.title,'相談したい'))}/>
+          <Btn small label="子・孫に分ける: 秘書に話す ›" onPress={()=>nav.talk(draftFor(x.title,'子に分けて'))}/>
+        </>:null}
         <Card border={deny ? c.urgent : undefined}>
-          <T style={{ fontSize: 11.5, color: c.sub }}>{crumb}</T>
+          {x.kind==='event'?<T style={{ fontSize: 11.5, color: c.sub }}>{crumb}</T>:null}
           <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-            <T weight="heavy" style={{ fontSize: 16 }}>{x.title}</T>
+            <T weight="heavy" style={{ fontSize: 16 }}>{x.kind==='event'?x.title:'詳細と編集'}</T>
             {x.kind === 'event' ? <StatusTag x={x} /> : null}
             {x.sent ? <T style={{ fontSize: 11, color: c.accent }}>送りました</T> : null}
           </View>
           {x.kind === 'task' ? <>
-            {kv('状態', <><StatusTag x={x} />{x.handoff && (x.handoff.state === 'open' || x.handoff.state === 'claimed') ? <T style={{ fontSize: 11.5, color: c.sns }}>担当に依頼中</T> : null}</>, x.can.status ? () => setPick('status') : undefined)}
+            {kv('状態', <><StatusTag x={x} />{x.handoff && (x.handoff.state === 'open' || x.handoff.state === 'claimed') ? <T style={{ fontSize: 11.5, color: c.sns }}>{x.handoff.state === 'claimed' ? '依頼手続き中' : '担当に依頼中'}</T> : null}</>, x.can.status ? () => setPick('status') : undefined)}
             {kv('期日', txt(x.dueDate ? `${dateLabel(x.dueDate)}${x.dueTime ? ` ${x.dueTime}` : ''}` : 'なし'), x.can.edit ? () => setPick('due') : undefined)}
             {x.startDate ? kv('開始日', txt(dateLabel(x.startDate))) : null}
             {kv('担当', txt(x.assigneeName ?? (x.handoff?.agentName ? `${x.handoff.agentName}（AI）` : 'なし')), x.can.assign ? () => setPick('assignee') : undefined)}
@@ -463,14 +507,6 @@ export function TasksItem({ tasks, nav, item, onSend, other, onOther }: { tasks:
           {deny ? <T style={{ fontSize: 12, color: c.urgent }}>{deny}</T> : null}
           {x.kind === 'event' && x.can.archive && !x.cancelled ? <Btn small label="取りやめにする" onPress={() => patch({ status: 'cancelled' }, { cancelled: true })} style={{ alignSelf: 'flex-start' }} /> : null}
         </Card>
-        {x.kind === 'task' ? (
-          <Card>
-            <Head title="子" n={kids.length} />
-            <ProgressLine p={x.progress} />
-            {kids.map(k => <ItemRow key={k.id} x={k} today={today} compact onOpen={() => nav.openItem(k)} />)}
-            <Btn small label="子・孫に分ける: 秘書に話す ›" onPress={() => nav.talk(draftFor(x.title, '子に分けて'))} style={{ alignSelf: 'flex-start' }} />
-          </Card>
-        ) : null}
         <Card>
           <Head title="コメント" n={d?.comments.length} />
           {d ? d.comments.map((cm, i) => <View key={i} style={{ gap: 1 }}><T style={{ fontSize: 11, color: c.sub }}>{`${cm.via === 'secretary' ? `秘書（${cm.by ?? ''}）` : cm.by ?? ''}・${timeLabel(cm.at)}`}</T><T style={{ fontSize: 13 }} selectable>{cm.body}</T></View>)

@@ -2,14 +2,14 @@
 import { useColorScheme } from 'react-native';
 
 const light = {
-  screen: '#f7f8fa', card: '#ffffff', ink: '#18202b', sub: '#5d6878', line: '#dde2e8',
-  accent: '#2c6bed', accentInk: '#ffffff', urgent: '#d6452f', warn: '#b7791f', ok: '#2f8a57', sns: '#7a4fd0',
-  chip: '#eef1f5', // 切り替えの地（docs/mocks/mobile-board-history-rules.html の --chip）
+  screen: '#f9f8f3', card: '#ffffff', ink: '#1c2723', sub: '#5d6878', line: '#dde2e8',
+  accent: '#a94519', accentInk: '#ffffff', urgent: '#d6452f', warn: '#b7791f', ok: '#2f8a57', sns: '#7a4fd0',
+  chip: '#f0eee7', // 切り替えの地（docs/mocks/mobile-board-history-rules.html の --chip）
 };
 const dark: typeof light = {
-  screen: '#141922', card: '#1c2330', ink: '#e8edf4', sub: '#9aa6b6', line: '#2a3342',
-  accent: '#5b8ff5', accentInk: '#0b1020', urgent: '#ff6b55', warn: '#e0a64a', ok: '#4fbf80', sns: '#a985f0',
-  chip: '#252e3d',
+  screen: '#101b18', card: '#192723', ink: '#faf8f0', sub: '#afbeb6', line: '#34463f',
+  accent: '#ffa368', accentInk: '#0b1020', urgent: '#ff6b55', warn: '#e0a64a', ok: '#4fbf80', sns: '#a985f0',
+  chip: '#273931',
 };
 export type Colors = typeof light;
 export const useColors = (): Colors => (useColorScheme() === 'dark' ? dark : light);
