@@ -1,14 +1,14 @@
 // AI オフィスのアプリ。画面は mock（受信箱・送信の承認・判断カード、秘書・担当と話す・会社・号 = docs/mocks/app-chat-mock.html）に合わせる。
 // 通知 API の URL（app.json の extra）があれば本物の client、空の時だけ fake（画面の確かめ用・何も送らない）。
 // 下のタブは 受信箱・秘書・予定とタスク・号・会社（src/chat/labels.ts）。今のタスクボードは会社のタブの中の行から開く。設定は右上の ⚙️ から開く。
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { AppState, Linking, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { useFonts, MPLUS1p_400Regular, MPLUS1p_700Bold, MPLUS1p_800ExtraBold } from '@expo-google-fonts/m-plus-1p';
 import { DotGothic16_400Regular } from '@expo-google-fonts/dotgothic16';
 import type { Card } from './src/card';
-import type { AgentDirectory, DailyTimes, Me, NotifyClient, Office, Summary } from './src/notify/client';
+import type { AgentDirectory, Me, NotifyClient, Office, Summary } from './src/notify/client';
 import { createFakeClient } from './src/notify/fake';
 import type { HttpClient } from './src/notify/http';
 import { BUNDLE_ID, isThreadTarget, registerForPush, type PushTarget } from './src/notify/push-logic';
@@ -22,6 +22,7 @@ import { Detail, type Talk } from './src/screens/Detail';
 import { Chat, type PushSignal } from './src/screens/Chat';
 import { Threads } from './src/screens/Threads';
 import { Company, Dept } from './src/screens/Company';
+import { createDailyReader, webEdition } from './src/chat/daily';
 import { Daily } from './src/screens/Daily';
 import { Board, Issue } from './src/screens/Board';
 import { emptyFilter, otherView, viewAction, type Filter, type View as BoardView } from './src/board/logic';
@@ -67,7 +68,11 @@ function Main({ client }: { client: NotifyClient }) {
   const [summary, setSummary] = useState<Summary | null>(null);
   const [dir, setDir] = useState<AgentDirectory | null>(null); // 今の office の担当の一覧（秘書・判断の件の相手）
   const [dirFailed, setDirFailed] = useState(false);
-  const [edition, setEdition] = useState<DailyTimes | null>(null);
+  // ログインと会社が同じ間だけ保持。見出しのリンクと本文は同じ応答から描く。
+  const daily = useMemo(() => createDailyReader(deny =>
+    me && officeId ? client.overview(officeId, deny) : Promise.resolve(null)), [me, officeId, client]);
+  const dailyState = useSyncExternalStore(daily.subscribe, daily.snapshot);
+  const edition = dailyState.edition;
   // タスクボードの見せ方と絞り込み（課題を開いて戻っても残す。オフィスを変えたら外す）
   const [boardView, setBoardView] = useState<BoardView>('kanban');
   const [boardFilter, setBoardFilter] = useState<Filter>(emptyFilter);
@@ -212,6 +217,11 @@ function Main({ client }: { client: NotifyClient }) {
   );
 
   const office = offices.find(o => o.id === officeId);
+  const openEdition = async () => {
+    const url = edition && webEdition(edition.url);
+    if (!url) return setToast('この号には開けるリンクがありません');
+    try { await Linking.openURL(url); } catch { setToast('Web の号を開けませんでした'); }
+  };
   const route = top(stack);
   const tab = tabOf(stack);
   const go = (r: Route) => setStack(s => push(s, r));
@@ -317,7 +327,7 @@ function Main({ client }: { client: NotifyClient }) {
     : route.name === 'tproject' && tasks.main && (route.projectId === 'all' || tasks.main.projects.find(p => p.id === route.projectId)?.role !== 'view') ? [{ label: '＋ 足す', onPress: () => setAddFor({ projectId: route.projectId === 'all' ? null : route.projectId }), a11y: 'タスクか予定を足す' }]
     : route.name === 'titem' && route.item.can.archive ? [{ label: 'しまう', onPress: () => sendTask({ actionId: 'patch', itemId: route.item.id, input: { archived: true }, patch: { archived: true } }), a11y: 'しまう（しまった物から戻せる）' }]
     : route.name === 'secretary' ? [...(secretary ? [{ label: '履歴 ›', onPress: () => go({ name: 'history', agentId: secretary.id, agentName: secretary.name }) }] : []), gear]
-    : route.name === 'daily' ? [...(edition ? [{ label: `${editionLabel(edition.edition)} ▾`, onPress: () => { if (edition.url) Linking.openURL(edition.url); }, a11y: 'Web の号を開く' }] : []), gear]
+    : route.name === 'daily' ? [...(edition ? [{ label: `${editionLabel(edition.edition)} ▾`, onPress: openEdition, a11y: 'Web の号を開く' }] : []), gear]
     : route.name === 'chat' && route.agentId ? [{ label: '履歴 ›', onPress: () => go({ name: 'history', agentId: route.agentId, agentName: route.agentName }) }]
     : [];
 
@@ -398,7 +408,7 @@ function Main({ client }: { client: NotifyClient }) {
     if (route.name === 'issue') return officeId ? <Issue key={route.issue.id} client={client} bindingId={officeId} issue={route.issue}
       onChanged={x => setStack(s => withIssue(s, x))} onToast={setToast}
       onTalk={route.issue.agentId ? () => go(chatRoute(route.issue.agentId!, route.issue.agentName, null)) : undefined} /> : noOffice;
-    if (route.name === 'daily') return officeId ? <Daily client={client} bindingId={officeId} onEdition={setEdition} onToast={setToast} /> : noOffice;
+    if (route.name === 'daily') return officeId ? <Daily key={officeId} reader={daily} state={dailyState} onOpen={openEdition} /> : noOffice;
     return null;
   };
 

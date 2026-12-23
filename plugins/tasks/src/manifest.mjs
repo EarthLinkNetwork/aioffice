@@ -1,4 +1,5 @@
 import { OWNER_SCHEMA } from '../../owner-gate.mjs';
+import { SIDEBAR_SCHEMA } from '../../sidebar-gate.mjs';
 // 予定とタスク（人の予定と仕事。秘書に話して使うタスク管理）の plugin。
 // 口の約束（path・入力・返す形・断る時の code）は開発元の記録 docs/design/2026-12-18-tasks-api.md に書く。
 // 守りの芯: 読む口・書く口の全部が src/lib/guard.mjs の 1 つの条件（持ち主が自分、または自分への公開がある）を通る。
@@ -83,7 +84,7 @@ export const SYSTEM_ROUTES = [
 export default {
   id: 'aioffice.tasks',
   apiVersion: 1,
-  version: '0.3.2',
+  version: '0.3.4',
   displayName: 'AI Office plans and tasks',
   description: 'Plans and tasks for people: projects, tasks with children and grandchildren, events, progress from where you look, a list, a Kanban board and a calendar. Shared per project. You can use it by talking to the secretary, who also checks in about what is due.',
   author: 'AI Office',
@@ -106,6 +107,7 @@ export default {
     type: 'object',
     properties: {
       ownerUserIds: OWNER_SCHEMA,
+      hideSidebarLink: SIDEBAR_SCHEMA,
       secretaryAgentId: { type: 'string', title: 'The secretary of this company (agent id). Only this agent may use the talk routes' },
       people: { type: 'object', title: 'People who can share projects with each other: userId → { name }. The same list in every company', additionalProperties: { type: 'object', properties: { name: { type: 'string' } } } },
       companyOwners: { type: 'object', title: 'The person each company belongs to: companyId → userId. The secretary check-ins of a company go to this person', additionalProperties: { type: 'string' } },

@@ -17,7 +17,7 @@ export const CODES = Object.freeze({
   e: 'target-closed', f: 'restated-field', g: 'nothing-to-decide', h: 'duplicate-ask',
   i: 'garbled-wording', j: 'too-dense', k: 'answer-set-missing', l: 'unsendable-target',
   m: 'no-open-url', n: 'multi-article', o: 'no-source-ask', p: 'permission-vs-done', q: 'later-after-deadline', r: 'truncated-ask',
-  s: 'notice-needs-action',
+  s: 'notice-needs-action', t: 'before-pickup',
 });
 // 足りない所の種類（持ち主の 3 種類 + それ以外）。AI の判定の return の種類（ai-judge.mjs）と同じ語
 export const KINDS = Object.freeze(['options', 'wording', 'volume', 'missing']);
@@ -26,7 +26,7 @@ export const KIND_OF = Object.freeze({
   'garbled-wording': 'wording', 'too-dense': 'volume', 'unsendable-target': 'options',
   'no-premise': 'missing', 'target-closed': 'missing', 'restated-field': 'missing', 'nothing-to-decide': 'missing', 'duplicate-ask': 'missing',
   'no-open-url': 'missing', 'multi-article': 'volume', 'no-source-ask': 'missing', 'permission-vs-done': 'options', 'later-after-deadline': 'options',
-  'truncated-ask': 'wording', 'notice-needs-action': 'options',
+  'truncated-ask': 'wording', 'notice-needs-action': 'options', 'before-pickup': 'options',
 });
 export const KIND_NAME = Object.freeze({ options: '選択肢が問いに合わない', wording: '問いの文が通じない', volume: '情報が多すぎる・並べ方が悪い', missing: '判断に要る事が足りない' });
 // 形ごとに当てる項目（表に無い形は判定しない）。承認・確認・判断書の決まった操作と、元の画面で答える形は、選択肢の項目（b・c・d）の対象外
@@ -34,7 +34,8 @@ export const KIND_NAME = Object.freeze({ options: '選択肢が問いに合わ�
 // l（送れない相手への送信の承認）は承認の形だけに当てる（ALL には入れない・skipped は EVERY で数える）
 // m〜r（12-10 の TestFlight の 5 件・範囲 docs/review/2026-12-10-cards-judgeable-scope.md）は、持ち主が答える問いの形（承認・元の画面で答える形を除く）に当てる。
 // s（押せないお知らせ）は、持ち主の操作を待つ報告（judge-view.mjs の form 'report'）だけに当てる
-const OPENED = ['m', 'n', 'o', 'p', 'q', 'r'];
+// t（集荷の時刻の前に「渡した」を聞く・2026-12-23 の持ち主の指摘）も同じ形に当てる
+const OPENED = ['m', 'n', 'o', 'p', 'q', 'r', 't'];
 const ALL = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', ...OPENED];
 const EVERY = [...ALL, 'l', 's'];
 export const FORM_CHECKS = Object.freeze({
@@ -346,6 +347,19 @@ export const isArticleReview = (title, ask) => {
   if (SEND_WORD.test(head) || NOT_REVIEW.test(head)) return false;
   return (REVIEW_WORD.test(head) && REVIEW_INTENT.test(head)) || (/本文|文章/.test(head) && /確認|よいですか|いいですか|この内容/.test(head));
 };
+// 「集荷で渡した」の選択肢と、カードに書く集荷の日時の行（「集荷予定: 2026-12-24 12:00〜18:00」・終わりの時刻が無ければ始まりの時刻・日付だけならその日の 23:59）
+// 渡し終えたと読む言い方だけ（「集荷を頼んだ」「集荷依頼済み」「集荷で渡したら連絡する」は見ない）
+const HANDED_LABEL = /集荷.{0,10}(?:渡した(?!ら)|渡しました(?!ら)|渡し済|引き渡し済)|集荷(?:済|が済|が終わ|が完了|完了|してもらった|に出した)/;
+// 集荷の行が複数ある時（組み直し・いくつもの品）は、一番遅い時刻。曜日の括弧・太字・「18時」も読む
+export function pickupAt(text) {
+  const t = nfkc(text).replace(/\*\*/g, '').replace(/\((?:[月火水木金土日])(?:曜日?)?\)/g, ' ').replace(/(\d{1,2})時(?:\s*(\d{2})分)?/g, (_, h, mi) => `${h}:${mi || '00'}`);
+  const out = [];
+  for (const m of t.matchAll(/集荷(?:予定|日時|の予定|の日時)\s*:\s*(\d{4})-(\d{1,2})-(\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?(?:\s*[~〜\-–]\s*(\d{1,2}):(\d{2}))?/g)) {
+    const [h, mi] = m[6] ? [Number(m[6]), Number(m[7])] : m[4] ? [Number(m[4]), Number(m[5])] : [23, 59];
+    out.push(jstMs(Number(m[1]), Number(m[2]), Number(m[3]), h, mi));
+  }
+  return out.length ? Math.max(...out) : null;
+}
 const jstShown = t => { const d = new Date(t + JST); return `${d.getUTCMonth() + 1}月${d.getUTCDate()}日 ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`; };
 function openedFails(v, checks) {
   const fails = [];
@@ -393,6 +407,13 @@ function openedFails(v, checks) {
       if (late.length) fails.push({ code: CODES.q, detail: `「${labelCore(late[0].o.label)}」で聞き直すのが ${jstShown(late[0].at)} で、カードの期限・予定（${jstShown(first)}）より後です` });
     }
   }
+  // (t) 集荷の時刻が来ていない（か、書かれていない）のに、「集荷で渡した」を選ばせる
+  if (checks.has('t') && choices.some(o => HANDED_LABEL.test(nfkc(o.label)))) {
+    const base = msOf(v.createdAt);
+    const at = pickupAt(`${title}\n${asks.join('\n')}\n${str(v.premise)}`);
+    if (at == null) fails.push({ code: CODES.t, detail: '「集荷で渡した」の選択肢がありますが、集荷の日時（「集荷予定: YYYY-MM-DD HH:MM」の行）がありません' });
+    else if (base != null && at > base) fails.push({ code: CODES.t, detail: `集荷は ${jstShown(at)} までの予定で、まだ過ぎていないのに、「集荷で渡した」の選択肢があります` });
+  }
   // (r) 題・問いの文が「…」で切れている: どの行でも「…」」（切った引用）、題と問いの最後の行（何を答えるかの文）は行の終わりの「…」。
   // 問いの途中の行の終わりの「…」は見ない（選択肢の一覧の省略など、書き手が意図して書く物がある）
   if (checks.has('r')) {
@@ -433,7 +454,7 @@ export const FAIL_NAME = Object.freeze({
   'unsendable-target': '送れない相手への送信の承認',
   'no-open-url': '開いて見られる URL が無い', 'multi-article': '1 枚に記事が 2 つ以上', 'no-source-ask': '相手の元の問いが無い',
   'permission-vs-done': '送ってよいかを聞くのに選択肢が「やった」', 'later-after-deadline': '「あとで」が期限より後', 'truncated-ask': '問いの文が切れている',
-  'notice-needs-action': '押せないお知らせ（持ち主の操作待ち）',
+  'notice-needs-action': '押せないお知らせ（持ち主の操作待ち）', 'before-pickup': '集荷の時刻の前に「渡した」を聞いている',
 });
 // 直し方（差し戻しのコメントに書く）
 export const FAIL_FIX = Object.freeze({
@@ -456,4 +477,5 @@ export const FAIL_FIX = Object.freeze({
   'later-after-deadline': '「あとで」で聞き直す時刻を、期限・配達予定の前の具体の時刻（予定の日の 18:00 など）にし、選択肢の説明に書く。期限の無い時は翌朝 9:00 にする。',
   'truncated-ask': '題と問いの文を「…」で切らずに全文で書く（元の課題の題・相手の文を切らない）。何をしてほしいのかを 1 文で書き、元の依頼の要点を 1〜3 行足す。',
   'notice-needs-action': '持ち主の操作が要るなら、同じ課題に判断カード（何を・どこで・送る文の全文・この文で送る／直す／送らない など押せる選択肢）を出す。出すと、このお知らせは受信箱から外れる。要らないなら「直った」の報告を書く。',
+  'before-pickup': '集荷の日時が分からない時は、先にカレンダーと通知のメールを読み、無ければ「集荷はいつですか」を具体の日時の選択肢で聞く。分かったら課題とカードに「集荷予定: YYYY-MM-DD HH:MM〜HH:MM」と書き、カレンダーに予定を入れ、その時刻を過ぎるまで「渡したか・発送通知したか」を聞かない。',
 });

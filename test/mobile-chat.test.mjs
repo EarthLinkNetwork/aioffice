@@ -135,7 +135,7 @@ test('manifest: 仕様の前提の権限を持ち、版は 0.18.0（直らない
   for (const c of ['issues.read', 'issues.create', 'issues.update', 'issues.wakeup', 'issue.comments.read', 'issue.comments.create', 'issue.comments.create_human_attributed', 'issue.subtree.read', 'issues.orchestration.read', 'agents.read', 'events.subscribe']) {
     assert.ok(manifest.capabilities.includes(c), c);
   }
-  assert.equal(manifest.version, '0.22.1');
+  assert.equal(manifest.version, '0.23.2');
   assert.ok(manifest.instanceConfigSchema.properties.departments);
   assert.ok(manifest.instanceConfigSchema.properties.secretaryId);
 });
@@ -666,7 +666,7 @@ test('worker: 口 /v1/tick の poll は判断の件が無くても未送の発�
     companies: { list: async () => [{ id: CO }], get: async () => ({ id: CO }) },
     // 本体と同じく、同じ出来事に登録した受け手を全部呼ぶ（話の受け手と通知の報告の受け手が別に登録される）
     events: { on: (ev, fn) => { const prev = handlers[ev]; handlers[ev] = prev ? async e => { await prev(e); await fn(e); } : fn; } },
-    actions: { register: () => {} },
+    data: { register: () => {} }, actions: { register: () => {} },
     access: { members: { list: async () => [{ principalType: 'user', principalId: 'u1', status: 'active', membershipRole: 'owner' }] } },
     approvals: { list: async () => [], get: async () => null },
   });

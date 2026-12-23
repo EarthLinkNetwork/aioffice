@@ -3,11 +3,11 @@
 // - ownerUserIds は起動係が会社ごとの plugin の設定に書く。無い時、持ち主だけの口は全部断る（fail-closed）
 // - 表に無い口は断る（口を足したら表にも足す。試験 test/plugin-owner-gate.test.mjs が manifest の口と照らす）
 export const ROUTES = {
-  'aioffice.library': { member: ['search', 'status', 'documents', 'ask', 'ask-answer'], agent: [], owner: ['tick', 'put', 'remove'] },
+  'aioffice.library': { member: ['memory', 'search', 'status', 'documents', 'ask', 'ask-answer'], agent: [], owner: ['tick', 'put', 'remove'] },
   // read は member にも開くが、member が既読にできるのは kind が decision の知らせだけ（worker が key から kind を引いて確かめる）
   'aioffice.notify': { member: ['notices', 'read'], agent: [], owner: ['tick', 'settings', 'slack', 'slack-preview', 'slack-confirm', 'slack-off', 'slack-test', 'deliver', 'mail', 'mail-preview', 'mail-pending', 'mail-result', 'limit-resume'] },
-  'aioffice.watch': { member: [], agent: [], owner: ['tick'] },
-  'aioffice.secretary': { member: ['status'], agent: ['mail-parent'], owner: ['tick'] },
+  'aioffice.watch': { member: [], agent: [], owner: ['tick', 'state-get', 'state-set'] },
+  'aioffice.secretary': { member: ['status'], agent: ['mail-parent'], owner: ['tick', 'handoff'] },
   'aioffice.design': { member: ['request'], agent: [], owner: [] },
   'aioffice.relay': { member: [], agent: ['request'], owner: ['tick'] },
   // 業務ルールの記録は持ち主だけが読み書きする（担当の鍵は本体の board の口で断られ、member には記録の中身を見せない）

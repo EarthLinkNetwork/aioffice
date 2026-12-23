@@ -1,3 +1,5 @@
+import { handleReview, requestEvent, resultEvent } from './review.mjs';
+import { memoryStore, memoryRoute } from './memory.mjs';
 import { links } from '../../defaults.mjs';
 // 図書室の plugin の worker。範囲: docs/review/2026-11-16-library-notify-scope.md（開発元の記録）の保証 3・4・7・11〜14
 // - event は表への 1 行の追記だけ（待ち行列で 1 本ずつ・処理はすぐ返す・実測 22）
@@ -295,11 +297,22 @@ const isJson = h => /^application\/json\b/i.test(String(h?.['content-type'] || h
 export async function handleRoute(deps, input) {
   const companyId = input.companyId;
   const k = input.routeKey;
+  if (k === 'memory') {
+    if (!isJson(input.headers)) return { status: 415, body: { error: 'library_json_only' } };
+    return memoryRoute(deps, input);
+  }
   if (k === 'tick') return handleTick(deps, companyId, input.body);
   if (k === 'search') {
     const q = String(input.query?.q || '').slice(0, LIMITS.query);
     const meta = {};
     const results = q.trim() ? await searchCompany(deps, companyId, q, { meta }) : [];
+    if (deps.memory && input.actor?.userId && q.trim()) {
+      const notes = await memoryRoute(deps, { ...input, body: { op: 'search', query: q } });
+      const mine = notes.body.results?.filter(r => r.kind === 'note') || [];
+      results.push(...mine);
+      results.sort((a,b) => b.score - a.score);
+      results.splice(LIMITS.k);
+    }
     return { status: 200, body: { v: 1, q, results, semantic: !!meta.semantic, ...(meta.semantic ? {} : { semanticReason: meta.reason || 'empty' }) } };
   }
   if (k === 'status') {
@@ -336,13 +349,23 @@ const plugin = definePlugin({
   async setup(ctx) {
     C = ctx;
     const queue = serialQueue(e => ctx.logger.warn('library: event append failed', { error: String(e?.message || e).slice(0, 200) }));
-    D = { store: dbStore(ctx.db), state: ctx.state, issues: ctx.issues, approvals: ctx.approvals, agents: ctx.agents, cfgOf: async c => (await ctx.config.get(c).catch(() => ({}))) || {}, now: () => Date.now(), flight: singleFlight(), queue, dropped: 0, semantic: null, askChain: (c, fn) => inDocOrder(`ask:${c}`, fn) };
+    D = { memory: memoryStore(ctx.db), memoryChain: (c, u, fn) => inDocOrder(JSON.stringify(['memory', c, u]), fn),
+      store: dbStore(ctx.db), state: ctx.state, issues: ctx.issues, approvals: ctx.approvals, agents: ctx.agents, cfgOf: async c => (await ctx.config.get(c).catch(() => ({}))) || {}, now: () => Date.now(), flight: singleFlight(), queue, dropped: 0, semantic: null, askChain: (c, fn) => inDocOrder(`ask:${c}`, fn) };
     // 意味の近さの検索: image の中の Ollama（127.0.0.1）へ。AIOFFICE_LIBRARY_SEMANTIC=off で止める。Ollama が無い時は state が down のまま語だけで動く
     if (process.env.AIOFFICE_LIBRARY_SEMANTIC !== 'off') {
       const client = ollamaClient({ url: process.env.AIOFFICE_OLLAMA_URL || links.embedding, numThread: containerThreads() });
+      if (!process.env.AIOFFICE_OLLAMA_URL || process.env.AIOFFICE_OLLAMA_URL === links.embedding) {
+        D.memoryEmbed = text => client.embed(text, EMBED.queryTimeoutMs);
+      }
       D.semantic = semanticEngine({ store: D.store, client, log: (m, x) => ctx.logger.warn(m, x) });
       D.semantic.start();
     }
+    ctx.events.on(requestEvent, async e => {
+      try {
+        const reply = await handleReview(D, e);
+        if (reply) await ctx.events.emit(resultEvent, e.companyId, reply);
+      } catch { ctx.logger.warn('library: private review unavailable'); }
+    });
     for (const name of Object.keys(EVENT_KINDS)) {
       ctx.events.on(name, async ev => {
         const row = eventRow(ev);

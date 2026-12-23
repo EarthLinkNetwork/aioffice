@@ -131,12 +131,13 @@ export function todayGroups(items, { now, userId, ownProjectIds = new Set() }) {
   const events = [];
   for (const i of live) if (i.kind === 'event') for (const o of eventOccurrences(i, today, today, split.get(i.id))) events.push({ item: i, startsAt: o.startsAt, endsAt: o.endsAt, occurrence: o.recurring ? o.date : null });
   events.sort((a, b) => Number(!!b.item.allDay) - Number(!!a.item.allDay) || a.startsAt.localeCompare(b.startsAt));
-  const open = live.filter(i => i.kind === 'task' && OPEN_STATUSES.includes(i.status));
+  // 期日による振り分けの前に、担当と持ち主を全タスクで同じように判定する。
+  const open = live.filter(i => i.kind === 'task' && OPEN_STATUSES.includes(i.status) && isMine(i, userId, ownProjectIds));
   const due = sortItems(open.filter(i => i.dueDate && i.dueDate <= today), 'due');
   const taken = new Set(due.map(i => i.id));
-  const doing = sortItems(open.filter(i => !taken.has(i.id) && i.status === 'doing' && isMine(i, userId, ownProjectIds)), 'due');
+  const doing = sortItems(open.filter(i => !taken.has(i.id) && i.status === 'doing'), 'due');
   for (const i of doing) taken.add(i.id);
-  const mine = sortItems(open.filter(i => !taken.has(i.id) && isMine(i, userId, ownProjectIds)), 'due');
+  const mine = sortItems(open.filter(i => !taken.has(i.id)), 'due');
   return { today, events, due, doing, mine, count: events.length + due.length + doing.length + mine.length };
 }
 

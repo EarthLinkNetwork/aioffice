@@ -177,10 +177,11 @@ export function LogPanel({ activity, agents, t, onClose }) {
 }
 
 // limitPause: notify の記録（{ reason, untilAt }・無ければ null）。あれば「AI の上限で停止中（〜まで）」を出す（範囲 7 の 7）
-export function AgentPanel({ agent, work, t, limitPause = null, onIssue, onClose }) {
+export function AgentPanel({ agent, work, t, limitPause = null, talkHref = null, onIssue, onClose }) {
   const d = work.data;
   return h(Panel, { title: agent?.name || '', t, onClose, id: 'agent' },
     agent ? h('p', { style: S.muted }, agent.title || agent.role || '', ' · ', t(`status_${statusKey(agent.status)}`)) : null,
+    talkHref ? h('p', null, h(Link, { kind: 'link', href: talkHref, 'data-agent-talk': '1' }, t('ask_label'))) : null,
     limitPause ? h('p', { style: { ...S.err, fontWeight: 600 }, 'data-agent-limit': limitPause.untilAt || 'manual' }, t('agent_limit_paused'), ' ',
       limitPause.untilAt ? t('limit_until').replace('{at}', new Date(limitPause.untilAt).toLocaleString()) : t('limit_until_manual')) : null,
     !d ? h(Loading, { t, q: work }) : h('div', null,

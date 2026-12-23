@@ -1,6 +1,7 @@
 // スマホアプリ向けの受信箱（汎用）。判断待ちを通知 API へ送り、押された操作を押した人の名義で反映する。設計: README.md
 // 結びつけの画面（/:会社の prefix/ai-office）と左の並びの入口。mock: docs/mocks/plugin-link-page-mock.html
 // mock は承認済み（docs/mocks/README.md の索引）。false にすると画面も、key の依頼も、key の無い人へのお知らせも出なくなる
+import { SIDEBAR_SCHEMA } from '../../sidebar-gate.mjs';
 export const UI_APPROVED = true;
 export const UI_SLOTS = [
   { type: 'page', id: 'ai-office', displayName: 'AI Office', exportName: 'AiOfficePage', routePath: 'ai-office' },
@@ -10,7 +11,7 @@ const secretRef = { type: 'object', properties: { type: { const: 'secret_ref' },
 export default {
   id: 'aioffice.mobile',
   apiVersion: 1,
-  version: '0.22.1',
+  version: '0.23.2',
   displayName: 'Mobile inbox',
   description: 'Sends the decisions that need a human to the mobile app through the notification API, applies the button a linked member pressed in their own name, and relays app chats with agents through issues.',
   author: 'AI Office',
@@ -28,6 +29,7 @@ export default {
   instanceConfigSchema: {
     type: 'object',
     properties: {
+      hideSidebarLink: SIDEBAR_SCHEMA,
       sendKeys: { type: 'array', items: { type: 'string' }, title: 'Payload keys that mean the approval sends something outside', default: ['replyBody', 'body', 'to', 'targetUrl', 'channel'] },
       notifyUrl: { type: 'string', title: 'Notification API URL' },
       notifyKey: { ...secretRef, title: 'Notification API project key (secret)' },

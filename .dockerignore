@@ -14,7 +14,9 @@
 !package.json
 !package-lock.json
 !plugins/build.mjs
+!plugins/bridge-seal.mjs
 !plugins/owner-gate.mjs
+!plugins/sidebar-gate.mjs
 !plugins/defaults.mjs
 !plugins/office
 !plugins/design
@@ -26,5 +28,6 @@
 !plugins/question-intake
 # 秘書が取り込む board の部品の file だけ（board の plugin は image に入れない）
 !plugins/board/src/case-lib.mjs
+!plugins/board/src/thread-lib.mjs
 plugins/*/dist
 plugins/*/node_modules

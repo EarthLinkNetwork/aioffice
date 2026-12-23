@@ -2,6 +2,7 @@
 // 設計: docs/design/2026-11-24-secretary-conversation-kanban.md「PC の入口」。モック: docs/mocks/secretary-board.html の「秘書」の表示の入力欄
 // 話 1 つ = 課題 1 つ。秘書に割り当てた todo の課題を作ると、本体が秘書を起こす。秘書は課題に comment で返事して in_review にする
 import { movePatch } from './board-lib.mjs';
+import { isThread } from './thread-lib.mjs';
 
 export const TITLE_CHARS = 40; // スマホのアプリの話（plugins/mobile/src/chat.mjs titleOf）と同じ
 // 本体が起こせる担当の状態（本体の写しの shared/dist/agent-eligibility.js:4 の INVOKABLE_AGENT_STATUSES）。error は直近の回が失敗しただけで起こせる。
@@ -62,7 +63,8 @@ export function within(promise, ms) {
   return Promise.race([promise, new Promise((_, no) => { id = setTimeout(() => no(LATE), ms); })]).finally(() => clearTimeout(id));
 }
 // 会社ごとの下書き（文・送り直しの key・送信中か・エラー）。入力欄が画面から外れても消えないよう、画面の部品の外に持つ（browser の tab を閉じる・読み直すと消える）
-const BLANK = Object.freeze({ text: '', draft: null, busy: false, err: null });
+// fresh: 「新しい話」を選んでいるか・reply: 今日の話に続けた時の控え { issueId, body, requestId }（送り直しは同じ requestId。文を書き換えたら捨てる）
+const BLANK = Object.freeze({ text: '', draft: null, busy: false, err: null, fresh: false, reply: null });
 export function makeAskStore() {
   const m = new Map(), subs = new Set();
   return {
@@ -85,6 +87,23 @@ export async function sendAsk(store, cid, { body, secretaryId, make, create, wai
   store.set(cid, made.id ? BLANK : { busy: false, err: late ? 'ask_err_late' : 'ask_err_send' }); // 打ち切った時は、後から課題ができている事がある
   return made.id;
 }
+// 今日の話に続ける（課題を作らずに書き足す）。返りは続けた話の id（失敗は null で、文と控えは残る）。
+// 送りは 1 回だけで、2 度書かない事は本体の clientRequestId に任せる（時間切れの後に裏の送りが届いても、送り直しは同じ 1 件になる）。
+// 本体がコメントの id を返した時だけ成功にする（書けたか分からない時に、文を消さない）
+export async function sendReply(store, cid, { body, issueId, make, add, waitMs = SEND_WAIT_MS }) {
+  if (store.get(cid).busy) return null;
+  store.set(cid, { busy: true, err: null });
+  let err = null;
+  try {
+    const old = store.get(cid).reply;
+    const reply = old?.issueId === issueId && old.body === body ? old : { issueId, body, requestId: make() };
+    store.set(cid, { reply });
+    const made = await within(add(issueId, body, { clientRequestId: reply.requestId }), waitMs);
+    if (!createdIdOf(made?.comment || made)) throw new Error('not confirmed');
+  } catch (e) { err = e === LATE ? 'ask_err_late' : 'ask_err_send'; }
+  store.set(cid, err ? { busy: false, err } : BLANK);
+  return err ? null : issueId;
+}
 // 課題を作る。作れた時だけ { id }、作れなかった時は { id: null }（作る呼び出しの失敗と、返事の形が違う時の両方）
 export async function createAsk(create) {
   try { return { id: createdIdOf(await create()) }; } catch { return { id: null }; }
@@ -93,17 +112,9 @@ export async function createAsk(create) {
 export const createdIdOf = res => { const i = res?.issue || res; return i && typeof i.id === 'string' && i.id ? i.id : null; };
 
 // ── 秘書との話の欄
-// 話 = 秘書が担当・親なし・出どころが manual（人が作った普通の課題）・開いている本人が作った・アプリの会話の印なし・閉じていない課題。
+// 話 = thread-lib の isThread（本人が作り、秘書が担当する、親の無い課題。スマホで始めた話・日別の話も入る）のうち、閉じていない課題。
 // secretaryId・myUserId のどちらかが分からない時は、話と判定しない（振り分けず今までどおり）
-export function isTalk(issue, { secretaryId, myUserId } = {}) {
-  if (!issue || !secretaryId || !myUserId) return false;
-  return String(issue.assigneeAgentId || '') === String(secretaryId)
-    && !issue.parentId
-    && issue.originKind === 'manual'
-    && String(issue.createdByUserId || '') === String(myUserId)
-    && !issue.conversationAgentId
-    && !CLOSED_STATUSES.includes(String(issue.status || ''));
-}
+export const isTalk = (issue, ctx = {}) => isThread(issue, ctx) && !CLOSED_STATUSES.includes(String(issue.status || ''));
 // 話の行（新しく動いた順）。row は board-lib の boardRows の行。完了の列は出さない
 export function talkRows(rows, ctx) {
   return (rows || []).filter(r => r.column !== 'done' && isTalk(r.issue, ctx))
@@ -136,6 +147,11 @@ export const doneOk = res => (res?.issue || res)?.status === 'done';
 
 // 送るたびに替わる key（同じ下書きの送り直しでは同じ key を使う）。randomUUID は https か localhost の画面にしか無く、
 // LAN の http で開いた画面では必ず送れなくなるので、どちらでも使える getRandomValues で作る。それも無ければ投げる（送らず失敗にする）
+// 同じ理由で UUID（v4）もここで作る（コメントの口の clientRequestId は UUID だけを受ける）
+export function newRequestId(crypto) {
+  const b = crypto.getRandomValues(new Uint8Array(16)); b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+  return [...b].map(x => x.toString(16).padStart(2, '0')).join('').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+}
 export function newAskKey(crypto) {
   return `ask-${[...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('')}`;
 }

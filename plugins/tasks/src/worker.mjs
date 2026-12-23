@@ -3,6 +3,7 @@
 // 見張りの口は tick.mjs、AI の手伝いは assist.mjs。
 import { definePlugin, runWorker } from '@paperclipai/plugin-sdk';
 import { createHash, randomUUID } from 'node:crypto';
+import { sidebarData } from '../../sidebar-gate.mjs';
 import { rosterOf, scopeOf } from './lib/guard.mjs';
 import { createStore } from './store.mjs';
 import { createApi, registerBridge, NOT_READY } from './dispatch.mjs';
@@ -16,6 +17,7 @@ let api = null;
 
 const plugin = definePlugin({
   async setup(ctx) {
+    ctx.data.register('sidebar', sidebarData(ctx)); // 左メニューの行を会社ごとに隠す設定（sidebar-gate.mjs）
     const deps = {
       ctx,
       store: createStore(ctx.db),

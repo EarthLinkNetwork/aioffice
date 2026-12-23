@@ -108,3 +108,28 @@ test('DB で owner に上げるのは本体の一覧で admin と確かめた人
   await e.L.syncRelay({ force: true });
   assert.deepEqual(e.writes, []);
 });
+
+test('起動係は、秘書の plugin の会社の設定に dailyThread が無い時だけ ON を書く（既にある環境の更新でも）。人が書いた値とほかの plugin は変えない', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aio-daily-')), configs = { 'aioffice.secretary': { roundIntervalMinutes: 120 }, 'aioffice.notify': {} };
+  const core = http.createServer((req, res) => {
+    let b = ''; req.on('data', c => { b += c; }); req.on('end', () => {
+      const send = j => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(j)); };
+      const key = /\/api\/plugins\/([^/]+)\/config/.exec(req.url)?.[1];
+      if (key && req.method === 'POST') { configs[key] = JSON.parse(b).configJson; return send({}); }
+      if (key) return send({ configJson: configs[key] });
+      if (req.url === '/api/admin/users') return send([{ id: 'u1', isInstanceAdmin: true }]);
+      if (req.url === '/api/companies') return send([{ id: 'c1', name: 'C' }]);
+      if (req.url === '/api/companies/c1/members') return send({ members: [mem('m1', 'u1', 'owner')] });
+      return send(req.url === '/api/cli-auth/me' ? { isInstanceAdmin: true, source: 'board_key' } : {});
+    });
+  });
+  const port = await listen(core), dataDir = path.join(dir, 'aioffice'); fs.mkdirSync(dataDir, { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'state.json'), JSON.stringify({ v: 2, lang: 'en', ownerUserIds: ['u1'], ownerUserId: 'u1', companyId: 'c1' }));
+  const boardKey = createBoardKey({ dataDir }); boardKey.write({ id: 'k1', token: 'pcp_ok' });
+  const L = createLauncher({ dataDir, paperclipUrl: `http://127.0.0.1:${port}`, codexHome: path.join(dir, 'codex'), boardKey, spawnFn: () => { throw new Error('no spawn'); }, pluginStatus: () => ({ 'aioffice.secretary': { status: 'ready' }, 'aioffice.notify': { status: 'ready' } }), roleWriter: async () => {} });
+  t.after(() => { L.server.close(); core.close(); });
+  await L.syncRelay({ force: true });
+  assert.deepEqual([configs['aioffice.secretary'].dailyThread, configs['aioffice.secretary'].roundIntervalMinutes], [{ enabled: true }, 120]);
+  assert.ok(configs['aioffice.notify'].ownerUserIds.includes('u1')); assert.equal(configs['aioffice.notify'].dailyThread, undefined);
+  for (const mine of [{ enabled: false }, { enabled: true, fromTime: '09:00' }, {}]) { configs['aioffice.secretary'].dailyThread = mine; await L.syncRelay({ force: true }); assert.deepEqual(configs['aioffice.secretary'].dailyThread, mine); }
+});

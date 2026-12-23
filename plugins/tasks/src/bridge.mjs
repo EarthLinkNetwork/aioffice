@@ -8,6 +8,7 @@
 // 完了率は plugin の 1 つの関数（lib/tree.mjs）で数えた物を書き、端末は数え直さない（仕様 11）。
 import { createHash } from 'node:crypto';
 import { seal, isSealKey } from '../../bridge-seal.mjs';
+import { isMine } from './lib/filter.mjs';
 import { isUserId } from './lib/guard.mjs';
 import { eventOccurrences } from './lib/recur.mjs';
 import { jstDate, addDays, isDate, isTime } from './lib/dates.mjs';
@@ -247,6 +248,7 @@ export function createBridge({ runAs, now = Date.now, hash = s => createHash('sh
     const parts = [];
     const rows = [];
     const askComplete = [];
+    const own = new Set((pr.body.projects || []).filter(p => p.role === 'owner').map(p => p.id));
     for (const p of pr.body.projects || []) {
       const outs = await pagesOf(call, p.id);
       const lr = await call('labels', { query: { projectId: p.id } });
@@ -254,7 +256,10 @@ export function createBridge({ runAs, now = Date.now, hash = s => createHash('sh
       const details = await detailsOf(call, userId, outs);
       const occ = occurrencesOf(outs, today);
       const items = outs.map(o => ({ ...appItem(o), ...(occ.has(o.id) ? { occ: occ.get(o.id) } : {}), ...(details.has(o.id) ? { detail: details.get(o.id) } : {}) }));
-      for (const i of items) if (i.progress?.askComplete && i.can.status && !i.archived) askComplete.push({ itemId: i.id, projectId: p.id, title: i.title, done: i.progress.done, total: i.progress.total });
+      for (const i of items) {
+        if (!i.progress?.askComplete || !i.can.status || i.archived || !isMine(i, userId, own)) continue;
+        askComplete.push({ itemId: i.id, projectId: p.id, title: i.title, done: i.progress.done, total: i.progress.total });
+      }
       // 付け外しの候補: 持ち主の集まりのうち、自分の物（持ち主）か、見える物に付いている物（編集の相手）。仕様 4
       const toggle = p.role === 'owner' ? labelsBody.mine || [] : (labelsBody.owners || {})[p.ownerUserId] || [];
       const labelShape = l => ({ id: l.id, name: str(l.name, 100), color: str(l.color, 20), ownerName: l.ownerName ?? null });

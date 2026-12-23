@@ -27,10 +27,12 @@ FROM ${NODE_IMAGE} AS plugins
 WORKDIR /src
 COPY package.json package-lock.json /src/
 RUN npm ci --no-fund --no-audit --ignore-scripts
+COPY plugins/bridge-seal.mjs /src/plugins/bridge-seal.mjs
 COPY plugins/build.mjs /src/plugins/build.mjs
 # plugin の口の分け方（持ち主だけの口・設計 docs/design/2026-11-23-public-office-multi-user.md 2.2b）は全部の plugin が取り込む
 COPY plugins/defaults.mjs /src/plugins/defaults.mjs
 COPY plugins/owner-gate.mjs /src/plugins/owner-gate.mjs
+COPY plugins/sidebar-gate.mjs /src/plugins/sidebar-gate.mjs
 COPY plugins/office /src/plugins/office
 COPY plugins/design /src/plugins/design
 COPY plugins/notify /src/plugins/notify
@@ -39,6 +41,7 @@ COPY plugins/library /src/plugins/library
 COPY plugins/secretary /src/plugins/secretary
 # 秘書は件の形の判定を board の部品から取り込む（secretary/src/lib.mjs・board の plugin は image に入れないので部品の file だけ）
 COPY plugins/board/src/case-lib.mjs /src/plugins/board/src/case-lib.mjs
+COPY plugins/board/src/thread-lib.mjs /src/plugins/board/src/thread-lib.mjs
 # 回覧（office の間の質問と多段の承認・docs/design/2026-11-21-office-relay.md）
 COPY plugins/relay /src/plugins/relay
 # 業務ルールの記録（起動係の業務ルールの照合が読み書きする口）と、外の仕組みの質問の受け口（どちらも会社に固有の中身を持たない汎用の plugin・0.2.0）

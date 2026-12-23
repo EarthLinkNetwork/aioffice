@@ -423,7 +423,9 @@ export function createLauncher({ roleWriter = null, relayMailKeep = 5000, dataDi
         for (const cid of companies) {
           try {
             const did = await withPluginConfig(key, cid, cur => {
-              const next = { ...cur, ownerUserIds: owners, ...(key === 'aioffice.relay' ? relay : {}) };
+              const next = { ...cur, ownerUserIds: owners, ...(key === 'aioffice.relay' ? relay : {}),
+                // 今日の秘書（1 日 1 つの話）は公開版では秘書の plugin が作る。人が書いた設定があれば変えない
+                ...(key === 'aioffice.secretary' && cur.dailyThread === undefined ? { dailyThread: { enabled: true } } : {}) };
               if (key === 'aioffice.relay' && !relay.defaultRequester) delete next.defaultRequester;
               return next;
             });

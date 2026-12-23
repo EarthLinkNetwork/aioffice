@@ -23,6 +23,8 @@ import { outsideItemToCard, oqCardId, metaOf as oqMetaOf, answerOf as oqAnswerOf
 
 export const ACTION_TTL_MS = 24 * 60 * 60 * 1000;
 const USED_KEEP_MS = 2 * ACTION_TTL_MS;
+// 本体が決まった時刻に担当を起こす課題（executionPolicy.monitor）で、その時刻がまだ来ていない物か
+export const waitsForClock = (is, at) => { const t = new Date(is?.monitorNextCheckAt ?? NaN).getTime(); return Number.isFinite(t) && t > at; };
 const OPEN_ISSUE_STATUSES = ['backlog', 'todo', 'in_progress', 'in_review', 'blocked'];
 // 開いた課題を状態ごとに読む一覧の、1 回で読む上限の件数（受信箱の見回り・件を押した時の同じ定期実行の回・0.16.1）。
 // 本体の plugin の口は offset を 2 回掛ける（SQL の offset の後に rows.slice(offset, offset + limit)・2026.1001.0）ので、
@@ -440,7 +442,8 @@ export function createRelay({ ctx, notifyFor, decisionsFor = async () => null, h
           if (seen.has(is.id)) continue; seen.add(is.id);
           index.byId.set(is.id, is);
           if (is.identifier) index.byIdent.set(String(is.identifier), is);
-          if (status === 'in_review') inReview.push(is);
+          // 見直しの時刻がまだ先の課題は、その時刻を待っているだけなので件にしない（課題に出した明示の問いは下で今までどおり出す）
+          if (status === 'in_review' && !waitsForClock(is, now())) inReview.push(is);
           for (const i of await ctx.issues.listInteractions(is.id, companyId)) {
             // 項目ごとの可否の依頼は、種類ごとに 1 枚にまとめる（下で card にする・0.10.5）
             if (i.status === 'pending' && i.kind === 'request_item_verdicts') {

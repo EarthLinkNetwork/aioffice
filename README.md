@@ -9,6 +9,8 @@ AI オフィス（Paperclip の上で AI の担当が働く会社）の、**共�
 
 License / ライセンス: [Apache-2.0](LICENSE)
 
+[図書室を外部の AI から使う（MCP・会話からの記録・iPhone での確認）](docs/library-mcp.md)
+
 ## 仕組み
 
 ```

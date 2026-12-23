@@ -11,6 +11,7 @@ import { SlackSection } from './slack.mjs';
 import { MailSection } from './mail.mjs';
 import { ConnectorsSection } from './connectors.mjs';
 import { StaffPanel } from './staff.mjs';
+import { sidebarHidden } from '../../sidebar-gate.mjs';
 import { PAGE_ROUTE } from './manifest.mjs';
 
 const REFRESH_MS = 15000;
@@ -36,23 +37,27 @@ function useFetched(fn, deps, every = REFRESH_MS) {
 // worker のデータも、欄を開いている間は 15 秒ごとに読み直す
 function useEvery(refresh) { useEffect(() => { const id = setInterval(() => refresh?.(), REFRESH_MS); return () => clearInterval(id); }, [refresh]); }
 
-function IssueLoader({ companyId, issueId, ...rest }) {
-  const issue = usePluginData('issue', { companyId, issueId });
+function IssueLoader({ companyId, issueId, useData, ...rest }) {
+  const issue = useData('issue', { companyId, issueId });
   useEvery(issue.refresh);
   return h(IssuePanel, { issue, ...rest });
 }
-function AgentLoader({ companyId, agentId, ...rest }) {
-  const work = usePluginData('agentWork', { companyId, agentId });
+// 秘書を押した時は、タスクボードの「秘書」（話と入力欄は 1 か所だけ）への入口も出す。相手を読めない時は入口を出さない
+function AgentLoader({ api, companyId, prefix, agentId, useData, ...rest }) {
+  const work = useData('agentWork', { companyId, agentId });
   useEvery(work.refresh);
-  return h(AgentPanel, { work, ...rest });
+  const sec = useFetched(() => api.secretary(companyId).catch(() => null), [api, companyId], 0);
+  const talkHref = prefix && sec.data?.id === agentId ? `/${encodeURIComponent(prefix)}/board?view=desk` : null;
+  return h(AgentPanel, { work, talkHref, ...rest });
 }
-function TasksLoader({ companyId, ...rest }) {
-  const tasks = usePluginData('tasks', { companyId });
+function TasksLoader({ companyId, useData, ...rest }) {
+  const tasks = useData('tasks', { companyId });
   useEvery(tasks.refresh);
   return h(TasksPanel, { tasks, ...rest });
 }
 
-function Scene({ agents, launcher, t, lang, onRoom, onAgent, roomName = r => t(`room_${r}`) }) {
+// 配置図の絵だけ（ai-company のダッシュボードの縮小でも使う）
+export function Scene({ agents, launcher, t, lang, onRoom, onAgent, roomName = r => t(`room_${r}`) }) {
   const box = useRef(null), cv = useRef(null);
   const scene = useMemo(() => createScene({ width: 800, height: 600 }), []);
   const byTemplate = useMemo(() => ({ ...(launcher?.secretaryId ? { [launcher.secretaryId]: 'secretary' } : {}), ...Object.fromEntries(Object.entries(launcher?.agents || {}).map(([k, id]) => [id, k])) }), [launcher]);
@@ -85,7 +90,8 @@ function Scene({ agents, launcher, t, lang, onRoom, onAgent, roomName = r => t(`
     h('canvas', { ref: cv, 'data-office-canvas': '1', onClick: click, style: { width: '100%', height: '100%', display: 'block', cursor: 'pointer' } }));
 }
 
-export function OfficePage() {
+// useData: 別の plugin の画面の中に出す時（ai-company）に、この plugin の worker の data を読む hook を渡す
+export function OfficePage({ useData = usePluginData } = {}) {
   const { companyId, companyPrefix } = useHostContext();
   const api = useMemo(() => createApi(), []);
   // 起動係の無い所（本体だけ）では /setup/api/state が JSON でないので null（＝package の外）。読む前は undefined（欄は読み込み中）
@@ -95,7 +101,7 @@ export function OfficePage() {
   const lang = pickLang(langOverride || launcher?.lang);
   const t = useMemo(() => translator(lang), [lang]);
   const prefix = companyPrefix || launcher?.company?.prefix || '';
-  const agentsQ = usePluginData('agents', { companyId });
+  const agentsQ = useData('agents', { companyId });
   const approvals = useFetched(() => api.approvals(companyId), [api, companyId]);
   const decisions = useFetched(() => api.decisions(companyId), [api, companyId]);
   const meQ = useFetched(() => api.me().catch(() => null), [api], 0);
@@ -139,13 +145,13 @@ export function OfficePage() {
     const connectors = h(ConnectorsSection, { api, t });
     panel = h(InboxPanel, { api, t, approvals, decisions, mine: myId ? { isOwner, issues: myIssuesQ.data } : null, onIssue, notices, limits, companyId, prefix, reload: reloadInbox, onClose: close, connectors, slack, mail });
   }
-  else if (open?.kind === 'tasks') panel = h(TasksLoader, { companyId, t, onIssue, onClose: close });
+  else if (open?.kind === 'tasks') panel = h(TasksLoader, { useData, companyId, t, onIssue, onClose: close });
   else if (open?.kind === 'log') panel = h(LogPanel, { activity, agents, t, onClose: close });
   // AI の契約の欄: 閉じる・切り替える（欄が消える）時に、待っている Claude のサインインを欄が取り消す（範囲 2026-11-18 F8）
   else if (open?.kind === 'staff') panel = h(StaffPanel, { api, companyId, t, onClose: close });
   else if (open?.kind === 'connect') panel = h(ConnectPanel, { api, launcher, t, lang, limits, onClose: close });
-  else if (open?.kind === 'issue') panel = h(IssueLoader, { key: open.id, companyId, issueId: open.id, t, prefix, onClose: close });
-  else if (open?.kind === 'agent') panel = h(AgentLoader, { key: open.id, companyId, agentId: open.id, agent: agents.find(a => a.id === open.id), limitPause: limitPauseOf(limits, open.id), t, onIssue, onClose: close });
+  else if (open?.kind === 'issue') panel = h(IssueLoader, { key: open.id, useData, companyId, issueId: open.id, t, prefix, onClose: close });
+  else if (open?.kind === 'agent') panel = h(AgentLoader, { key: open.id, api, prefix, useData, companyId, agentId: open.id, agent: agents.find(a => a.id === open.id), limitPause: limitPauseOf(limits, open.id), t, onIssue, onClose: close });
   else if (open?.kind === 'about') {
     panel = h(AboutPanel, { room: open.id, t, onClose: close },
       open.id === 'design' ? h(DesignForm, { api, companyId, launcher, lang, t, reloadLauncher: launcherQ.reload, onIssue }) : null,
@@ -191,7 +197,8 @@ export function OfficeSidebarLink({ context }) {
   const prefix = context?.companyPrefix || '';
   const [lang, setLang] = useState('en');
   useEffect(() => { let on = true; createApi().launcherState().then(s => { if (on) setLang(pickLang(s?.lang)); }, () => {}); return () => { on = false; }; }, []);
-  if (!prefix) return null;
+  const gate = usePluginData('sidebar', { companyId: context?.companyId });
+  if (!prefix || sidebarHidden(gate)) return null;
   const t = translator(lang);
   return h('div', { className: 'aio', 'data-office-sidebar': '1' }, h('style', null, OFFICE_CSS),
     h(Link, { kind: 'nav', href: `/${encodeURIComponent(prefix)}/${PAGE_ROUTE}`, 'data-office-nav': '1' },

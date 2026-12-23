@@ -60,7 +60,7 @@ test('manifest: instanceConfigSchema に fixedNotices があり、版は package
   assert.equal(f.additionalProperties.items.additionalProperties, false);
   const { readFileSync } = await import('node:fs');
   assert.equal(JSON.parse(readFileSync(new URL('../plugins/tasks/package.json', import.meta.url), 'utf8')).version, manifest.version);
-  assert.equal(manifest.version, '0.3.2');
+  assert.equal(manifest.version, '0.3.4');
 });
 
 test('時刻の窓: at の前は出さない・at から 60 分未満は出す・それ以降は出さない・6:00 も出る', () => {

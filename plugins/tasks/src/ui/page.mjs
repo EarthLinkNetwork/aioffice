@@ -3,13 +3,14 @@
 // 主な入口は「秘書に話す」の欄（タスクボードの部品をそのまま使う）。手での追加は一覧の下の 1 行だけ。絞り込みはたたんで置く。
 // 見え方・範囲・絞り込み・開いている物は URL に入れ、再読み込みと戻るで保つ。30 秒ごとに読み直す（板を開いている間は休む）
 import { createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useHostContext } from '@paperclipai/plugin-sdk/ui';
+import { useHostContext, usePluginData } from '@paperclipai/plugin-sdk/ui';
 import { translator, pickLang, DICT } from '../../../office/src/i18n.mjs';
 import { createApi } from '../../../office/src/api.mjs';
 import { Button, Link, OFFICE_CSS } from '../../../office/src/controls.mjs';
 import { AskBox, ASK_CSS } from '../../../board/src/ask.mjs';
 import { secretaryStateOf, askGate, makeAskStore, sendAsk, newAskKey } from '../../../board/src/ask-lib.mjs';
 import { browserLang } from '../../../board/src/board-lib.mjs';
+import { sidebarHidden } from '../../../sidebar-gate.mjs';
 import { TASKS_ROUTE } from '../manifest.mjs';
 import { indexItems, subtreeIds } from '../lib/tree.mjs';
 import { facets as facetsOf, normalizeFilter, DUE_PRESETS, SORTS, ASSIGNEE_NONE, ASSIGNEE_AI } from '../lib/filter.mjs';
@@ -42,7 +43,7 @@ export function TasksPage() {
   const setVs = useCallback((next, push = true) => {
     const v = typeof next === 'function' ? next(vsRef.current) : next;
     setVsRaw(v);
-    try { const url = `${window.location.pathname}${viewSearch(v)}`; if (url !== `${window.location.pathname}${window.location.search}`) window.history[push ? 'pushState' : 'replaceState'](window.history.state, '', url); } catch { /* URL を直せなくても画面は変わる */ }
+    try { const url = `${window.location.pathname}${viewSearch(v)}${window.location.hash}`; if (url !== `${window.location.pathname}${window.location.search}${window.location.hash}`) window.history[push ? 'pushState' : 'replaceState'](window.history.state, '', url); } catch { /* URL を直せなくても画面は変わる */ }
   }, []);
   useEffect(() => { const pop = () => setVsRaw(readView(window.location.search)); window.addEventListener('popstate', pop); return () => window.removeEventListener('popstate', pop); }, []);
 
@@ -355,7 +356,8 @@ export function TasksSidebarLink({ context }) {
   const prefix = context?.companyPrefix || '';
   const [lang, setLang] = useState(() => browserLang(typeof navigator === 'undefined' ? null : navigator));
   useEffect(() => { let on = true; createApi().launcherState().then(s => { if (on && s?.lang) setLang(pickLang(s.lang)); }, () => {}); return () => { on = false; }; }, []);
-  if (!prefix) return null;
+  const gate = usePluginData('sidebar', { companyId: context?.companyId });
+  if (!prefix || sidebarHidden(gate)) return null;
   const t = translator(lang);
   const mark = h('span', { 'aria-hidden': 'true', style: { display: 'inline-block', width: 10, height: 10, borderRadius: 2, border: '2px solid var(--aio-accent)', transform: 'rotate(45deg) scale(.85)' } });
   return h('div', { className: 'aio', 'data-tasks-sidebar': '1' }, h('style', null, OFFICE_CSS),

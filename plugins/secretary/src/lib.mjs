@@ -209,10 +209,15 @@ const DICT = {
     agents: '## 担当の一覧（who に書ける名前）',
   },
 };
+// 声かけ（1 日 1 つの話に載せる文）の決まり。課題に載せるのは plugin で、秘書は返事の json に書くだけ（daily.mjs）
+export const TALK_RULE = {
+  en: 'This round also carries a word to the owner. Add "talk":"<what you want to tell the owner>" next to "proposals" in the json block above. Do not post it on another task yourself: the office puts it once in today\'s talk. Write 1 to 8 lines: the situation now in the first line, then what changed. Do not repeat the proposals in full. If there is nothing to tell, leave "talk":"".',
+  ja: 'この回は、持ち主への声かけも書いてください。上の json の囲みの "proposals" と並べて "talk":"<持ち主に伝える文>" を足します。ほかの課題に自分で書き込まないでください（オフィスが今日の話に 1 回だけ載せます）。1〜8 行で、最初の 1 行は今の状況、続けて変わった事を書きます。提案の中身を繰り返さないでください。伝える事が無ければ "talk":"" にしてください。',
+};
 export const roundTitle = lang => DICT[LANGS.includes(lang) ? lang : 'en'].title;
 
 // 見回りの課題の本文: 固定の指示（英語は常に・日本語の時は日本語も）→ 反応 → 出来事（1 回ごとの乱数の境界で囲み、中の境界らしい列は伏せる）
-export function roundBody({ lines, prefs = [], deepLeft = 0, violations = 0, lang = 'en', agents = [], boundary = randomBytes(8).toString('hex') }) {
+export function roundBody({ lines, prefs = [], deepLeft = 0, violations = 0, lang = 'en', agents = [], talk = null, boundary = randomBytes(8).toString('hex') }) {
   const L = LANGS.includes(lang) ? lang : 'en';
   const fence = `=====SECRETARY-DATA-${boundary}=====`;
   const FENCE_LIKE = /=+\s*SECRETARY[\s_-]*DATA[\w-]*=*/gi;
@@ -223,7 +228,9 @@ export function roundBody({ lines, prefs = [], deepLeft = 0, violations = 0, lan
   const prefText = prefs.length ? prefs.map(p => `- ${hide(str(p.note).replace(/\s+/g, ' ').trim().slice(0, 300))}`).join('\n') : d.noPrefs;
   const ev = lines.map((l, i) => `${i + 1}. ${hide(l)}`).join('\n');
   const who = agentLines(agents);
-  return `${fixed.join('\n')}\n\n${d.prefs}\n${fence}\n${prefText}\n${fence}\n\n${who ? `${d.agents}\n${fence}\n${hide(who)}\n${fence}\n\n` : ''}${d.events}\n${fence}\n${ev}\n${fence}\n`;
+  // 声かけを頼む回だけの段。talk: { how, list }（朝の回は「昨日からの続き」の案内。list の題は人の書いた data なので囲みに入れる）
+  const talkText = talk ? `\n\n${TALK_RULE[L]}${talk.how ? `\n${talk.how}` : ''}${talk.list ? `\n${fence}\n${hide(talk.list)}\n${fence}` : ''}` : '';
+  return `${fixed.join('\n')}${talkText}\n\n${d.prefs}\n${fence}\n${prefText}\n${fence}\n\n${who ? `${d.agents}\n${fence}\n${hide(who)}\n${fence}\n\n` : ''}${d.events}\n${fence}\n${ev}\n${fence}\n`;
 }
 
 // 秘書のコメントから提案を取り出す: 最後の ```json の囲み → {proposals:[…]}。形が違う物は捨てる。取れなければ null

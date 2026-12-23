@@ -1,6 +1,6 @@
 {
   "name": "@aioffice/plugin-mobile",
-  "version": "0.22.1",
+  "version": "0.23.2",
   "type": "module",
   "private": true,
   "license": "Apache-2.0",

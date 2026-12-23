@@ -4,6 +4,7 @@
 // 見回りの順: 秘書を確かめる → これまでの見回りの片付け（取り込み・止まった回・起こし直し・古い in_review を閉じる）→ たまった出来事を読み直す → 見回りを作る → 古い行を片付ける
 import { mailParent } from './mail-parent.mjs';
 import { gateRoute, fromOwnerOrAssignee } from '../../owner-gate.mjs';
+import { deliverTalks, handleHandoff, rememberTalk, talkPlan } from './daily.mjs';
 import { definePlugin, runWorker } from '@paperclipai/plugin-sdk';
 import { makeBudget, singleFlight, serialQueue, validTimeZone } from '../../notify/src/lib.mjs';
 import { EVENT_TYPES, ROUND, ROUND_ORIGIN, roundEveryOf, ANSWERED, OPEN_ROUND, LANGS, eventRow, eventLine, isRoundIssue, isReaction, isHumanComment, pickRound, fitLines, shouldStartRound, isStalled, roundBody, roundTitle, proposalsFrom, proposalQuestion, proposalQuestionState, refreshHow, dayOf, PROPOSAL_ORIGIN, proposalBody, NOTICE_ORIGIN, shouldNotice, noticeText, REMIND, REMIND_ORIGIN, askedAtOf, proposalBacklog, shouldRemind, remindText, remindQuestion, REWRITE, isRewriteRound, rootOriginOf, rewriteCountOf, unauthoredQuestion, returnedReason, proposalProblems, bodyProblems, problemText, rewriteTitle, rewriteBody, rewritesFrom, rewriteNote, firstAskedOf, WORK_ORIGIN, pickAgent, workText, oldWithdrawReason, JUDGE_ORIGIN, JUDGE_OPEN, isOpenJudge } from './lib.mjs';
@@ -83,7 +84,7 @@ async function secretaryOf(deps, companyId, body) {
   return a;
 }
 
-const freshRounds = r => ({ day: null, roundsToday: 0, deepUsed: 0, lastRoundAt: null, imported: [], woke: [], closedReview: [], toReview: [], toChildren: {}, children: 0, toCancel: [], closeTries: {}, stalls: 0, stallStreak: 0, lastNoticeAt: null, noticeError: null, lastRemindAt: null, remindError: null, lastRewriteAt: null, rewrites: {}, rwSent: {}, rewritten: 0, withdrawn: 0, routed: 0, refused: 0, rwBack: {}, wdReview: null, held: 0, dropped: 0, violations: 0, lastViolations: 0, proposals: 0, errors: 0, lastError: null, ...(r || {}) });
+const freshRounds = r => ({ day: null, roundsToday: 0, deepUsed: 0, lastRoundAt: null, imported: [], woke: [], closedReview: [], toReview: [], toChildren: {}, children: 0, toCancel: [], closeTries: {}, stalls: 0, stallStreak: 0, lastNoticeAt: null, noticeError: null, lastRemindAt: null, remindError: null, lastRewriteAt: null, rewrites: {}, rwSent: {}, rewritten: 0, withdrawn: 0, routed: 0, refused: 0, rwBack: {}, wdReview: null, daily: null, dailyError: null, held: 0, dropped: 0, violations: 0, lastViolations: 0, proposals: 0, errors: 0, lastError: null, ...(r || {}) });
 
 // 見回りの run が作った課題を数える（保証 4）: その回の run（取り込みまでに始まった物）が作った課題と、見回りの子孫で秘書が作った課題を合わせる
 async function countViolations(deps, companyId, round, secretaryId, importedAt) {
@@ -448,6 +449,13 @@ export async function handleTick(deps, companyId, body) {
         }
       } catch (e) { st.errors++; st.lastError = errText(e); await save().catch(() => {}); }
     }
+    // 答えの返った回の声かけを、今日の秘書の課題に 1 回だけ載せる（daily.mjs）。失敗しても見回りは続け、次の見回りで同じ所からやり直す
+    if (st.daily) {
+      st.dailyError = await Promise.resolve().then(async () => deliverTalks(deps, companyId, { st, cfg: await cfgOf(), sec, rounds, now, tz, lang, answered: ANSWERED, open: OPEN_ROUND, save, over: budget.over })).then(() => null, errText);
+      if (st.dailyError) { st.errors++; st.lastError = st.dailyError; out.partial = true; }
+      await save();
+    }
+
     // 提案の課題は自動では閉じない。持ち主が決める（進める・取り下げる）まで確認待ちに残す
     // （前は 2 日で done にしていたが、知らせも無く「いま決めてほしい件」から消えて取りこぼしになる）
 
@@ -692,9 +700,13 @@ export async function handleTick(deps, companyId, body) {
     if (startable && lines.length) {
       const prefs = await deps.store.prefs(companyId);
       const deepLeft = Math.max(0, ROUND.deepPerDay - st.deepUsed);
-      const description = roundBody({ lines: lines.map(x => x.line), prefs, deepLeft, violations: st.lastViolations, lang, agents: await agentsOf() });
+      // 声かけを頼む回か（朝の最初の声かけには、前日の話の案内も渡す）。見回りの回そのものは増やさない
+      const plan = await talkPlan(deps, companyId, { st, cfg: await cfgOf(), sec, now, tz, day, lang, over: () => budget.left() < 6000 });
+      const talk = plan && { how: plan.handoff?.how || '', list: plan.handoff?.list || '' };
+      const description = roundBody({ lines: lines.map(x => x.line), prefs, deepLeft, violations: st.lastViolations, lang, agents: await agentsOf(), talk });
       const issue = await deps.issues.create({ companyId, title: `${roundTitle(lang)} (${lines.length})`, description, status: 'todo', priority: 'medium', assigneeAgentId: sec.id, originKind: ROUND_ORIGIN, originId: `round:${day}:${st.roundsToday + 1}` });
       Object.assign(st, { lastRoundAt: now, roundsToday: st.roundsToday + 1, lastViolations: 0 });
+      rememberTalk(st, issue.id, plan, now);
       await save();
       await deps.store.send(companyId, lines.map(x => x.id), issue.id);
       out.created = { id: issue.id, identifier: issue.identifier ?? null, events: lines.length };
@@ -710,13 +722,20 @@ export async function handleTick(deps, companyId, body) {
 export async function handleStatus(deps, companyId) {
   const [st, counts, sec, last] = await Promise.all([deps.state.get(ROUNDS(companyId)), deps.store.counts(companyId), deps.state.get(SECRETARY(companyId)), deps.store.lastEvent ? deps.store.lastEvent(companyId) : null]);
   const s = freshRounds(st);
-  return { status: 200, body: { v: 1, secretary: !!sec?.id, pending: counts.pending || 0, sent: counts.sent || 0, done: counts.done || 0, echo: counts.echo || 0, dropped: counts.dropped || 0, prefs: counts.pref || 0, lastEventId: last ? last.id : null, lastEventAt: last ? last.at : null, day: s.day, roundsToday: s.roundsToday, deepUsed: s.deepUsed, deepPerDay: ROUND.deepPerDay, lastRoundAt: s.lastRoundAt ? new Date(s.lastRoundAt).toISOString() : null, stalls: s.stalls, stallStreak: s.stallStreak || 0, lastNoticeAt: s.lastNoticeAt ? new Date(s.lastNoticeAt).toISOString() : null, noticeError: s.noticeError || null, lastRemindAt: s.lastRemindAt ? new Date(s.lastRemindAt).toISOString() : null, remindError: s.remindError || null, lastRewriteAt: s.lastRewriteAt ? new Date(s.lastRewriteAt).toISOString() : null, rewritten: s.rewritten || 0, withdrawn: s.withdrawn || 0, routed: s.routed || 0, refused: s.refused || 0, review: { done: !!s.wdReview?.done, queued: Object.keys(s.wdReview?.queue || {}).length, seen: (s.wdReview?.seen || []).length }, held: s.held || 0, violations: s.violations, proposals: s.proposals, errors: s.errors, lastError: s.lastError } };
+  return { status: 200, body: { v: 1, secretary: !!sec?.id, pending: counts.pending || 0, sent: counts.sent || 0, done: counts.done || 0, echo: counts.echo || 0, dropped: counts.dropped || 0, prefs: counts.pref || 0, lastEventId: last ? last.id : null, lastEventAt: last ? last.at : null, day: s.day, roundsToday: s.roundsToday, deepUsed: s.deepUsed, deepPerDay: ROUND.deepPerDay, lastRoundAt: s.lastRoundAt ? new Date(s.lastRoundAt).toISOString() : null, stalls: s.stalls, stallStreak: s.stallStreak || 0, lastNoticeAt: s.lastNoticeAt ? new Date(s.lastNoticeAt).toISOString() : null, noticeError: s.noticeError || null, lastRemindAt: s.lastRemindAt ? new Date(s.lastRemindAt).toISOString() : null, remindError: s.remindError || null, lastRewriteAt: s.lastRewriteAt ? new Date(s.lastRewriteAt).toISOString() : null, rewritten: s.rewritten || 0, withdrawn: s.withdrawn || 0, routed: s.routed || 0, refused: s.refused || 0, review: { done: !!s.wdReview?.done, queued: Object.keys(s.wdReview?.queue || {}).length, seen: (s.wdReview?.seen || []).length }, held: s.held || 0, violations: s.violations, proposals: s.proposals, errors: s.errors, lastError: s.lastError,
+    // 今日の秘書: 朝の声かけを載せた日とその時の前日の読み（ok・empty・partial・failed）・外の仕組みが声をかけていたので休んだ日・載せ終えていない回の数
+    daily: s.daily ? { morning: s.daily.morning ? { day: s.daily.morning.day, handoff: s.daily.morning.handoff } : null, outside: s.daily.outside || null, waiting: Object.keys(s.daily.rounds || {}).length, error: s.dailyError || null } : null } };
 }
 
 export async function handleRoute(deps, input) {
   if (input.routeKey === 'mail-parent') return mailParent(deps,input,LIST_ALL_LIMIT);
   const companyId = input.companyId;
   if (input.routeKey === 'tick') return handleTick(deps, companyId, input.body);
+  if (input.routeKey === 'handoff') {
+    const b = input.body, budget = makeBudget(deps.now);
+    const a = typeof b?.secretaryAgentId === 'string' && ID.test(b.secretaryAgentId) ? await deps.agents.get(b.secretaryAgentId, companyId).catch(() => null) : null;
+    return handleHandoff(deps, companyId, { cfg: await deps.cfgOf(companyId), actorUserId: input.actor?.userId ?? null, sec: a && a.companyId === companyId && a.status !== 'terminated' ? a : null, now: deps.now(), tz: validTimeZone(b?.timeZone) || 'UTC', lang: LANGS.includes(b?.lang) ? b.lang : 'en', over: budget.over });
+  }
   if (input.routeKey === 'status') return handleStatus(deps, companyId);
   return { status: 404, body: { error: 'unknown route' } };
 }

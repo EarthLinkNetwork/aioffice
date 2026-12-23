@@ -1,6 +1,8 @@
 // 件のページの計算（担当の書いた文から「概要・決めてほしい事・私なら・なぜなら…」を取り出す・会話の並び）。画面も API も持たない。
 // 設計: docs/design/2026-11-24-secretary-conversation-kanban.md §4.1。見出しの語は i18n.mjs の case_h_*（英語と日本語のどちらで書かれていても読む）
 
+import { dailyDay } from './thread-lib.mjs';
+
 export const SECTIONS = ['summary', 'ask', 'options', 'rec', 'why', 'evidence', 'did', 'notdid', 'split'];
 
 // ── 選択肢（書いた担当が書く・仕様 2026-12-04「問いを出す前の判定」5 節）
@@ -136,10 +138,10 @@ export function chatItems(comments, myUserId = '') {
 }
 
 // 開いている人が自分で作った根の課題（秘書に話した時など）の本文を、会話の最初の発言として出す形にする。
-// 送った直後に「まだ会話はありません」と出て、頼んだ文が見えなくなるのを防ぐ。raw は書いたとおりに出す印（提案の JSON を隠さない）。それ以外の課題は空（本文は「概要」に出る）
+// 送った直後に「まだ会話はありません」と出て、頼んだ文が見えなくなるのを防ぐ。raw は書いたとおりに出す印（提案の JSON を隠さない）。それ以外の課題と、仕組みが本文を書く日別の話は空（本文は「概要」に出る）
 export function firstSay(issue, myUserId = '') {
   const body = String(issue?.description || '').trim();
-  if (!body || !myUserId || issue.parentId || issue.originKind !== 'manual' || String(issue.createdByUserId || '') !== String(myUserId)) return [];
+  if (!body || !myUserId || issue.parentId || issue.originKind !== 'manual' || dailyDay(issue) || String(issue.createdByUserId || '') !== String(myUserId)) return [];
   return [{ id: `first-${issue.id}`, who: 'me', agentId: '', userId: String(myUserId), body, raw: true, at: issue.createdAt || null }];
 }
 

@@ -27,7 +27,8 @@ export function useEffect(fn, deps) {
     inst.pending.push(() => { if (s.cleanup) s.cleanup(); const c = fn(); s.cleanup = typeof c === 'function' ? c : null; });
   }
 }
-export default { createElement, useState, useRef, useMemo, useCallback, useEffect, Fragment };
+export const useLayoutEffect = useEffect; // 描いた木に寸法は無いので、順番の違いだけの物として扱う
+export default { createElement, useState, useRef, useMemo, useCallback, useEffect, useLayoutEffect, Fragment };
 
 // 描く。返り値の tree は { type, props, children } と文字の木。update(el) で別の要素に描き直す（null で全部外す）
 export function render(element) {

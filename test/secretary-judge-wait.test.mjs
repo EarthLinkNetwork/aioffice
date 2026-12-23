@@ -92,11 +92,11 @@ test('閉じた束（done・cancelled）は数えない・束の一覧を読め�
   assert.ok((await tick(h, A, 'sec-a')).created, '読めないだけでは止めない');
 });
 
-test('束の課題そのものの出来事は、こだまとして見回りに渡さない・版は 0.3.1', async () => {
+test('束の課題そのものの出来事は、こだまとして見回りに渡さない・版は 0.4.0', async () => {
   const h = fakeHost(Date.parse('2026-12-04T00:00:00Z'));
   const judge = h.addIssue(A, { id: 'judge-1', title: 'カードの確かめ（3 枚）', originKind: JUDGE_ORIGIN, status: 'done', assigneeAgentId: 'sec-a', createdAt: new Date(h.now - 60 * MIN).toISOString() });
   h.deps.store.add(A, { kind: 'issue', entityId: judge.id, at: h.now });
   assert.equal((await tick(h, A, 'sec-a')).created, null, '束の出来事だけでは見回りを作らない');
   assert.equal(roundsOf(h).length, 0);
-  assert.equal(manifest.version, '0.3.1');
+  assert.equal(manifest.version, '0.4.0');
 });

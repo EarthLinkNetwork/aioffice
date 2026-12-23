@@ -1,9 +1,11 @@
 // タスクボードの worker。担当の名前と、「秘書に話す」の相手の状態だけを渡す（課題とラベルは画面が本体の /api から読む）。会社は本体が認可した params.companyId だけを使う
 import { definePlugin, runWorker } from '@paperclipai/plugin-sdk';
+import { sidebarData } from '../../sidebar-gate.mjs';
 import { secretaryStateOf } from './ask-lib.mjs';
 
 export function createHandlers(ctx) {
   return {
+    sidebar: sidebarData(ctx),
     async agents(p) {
       const companyId = String(p?.companyId || '');
       if (!companyId) throw new Error('companyId is required');
@@ -19,7 +21,8 @@ export function createHandlers(ctx) {
       const configured = cfg && typeof cfg === 'object' ? cfg.secretaryAgentId : undefined;
       // 設定が無い会社は担当の一覧を読まずに unset を返す
       if (configured === undefined || configured === null || configured === '') return secretaryStateOf(configured, []);
-      return secretaryStateOf(configured, await ctx.agents.list({ companyId }));
+      const word = k => (typeof cfg[k] === 'string' && cfg[k].trim() ? { [k]: cfg[k].trim() } : {});
+      return { ...secretaryStateOf(configured, await ctx.agents.list({ companyId })), ...word('timeZone'), ...word('dailyTitle') };
     },
   };
 }

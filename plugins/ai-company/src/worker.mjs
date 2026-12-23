@@ -9,8 +9,7 @@
 
 import { definePlugin, runWorker } from '@paperclipai/plugin-sdk';
 import { isActiveUserMember, trustedViewer } from './scope-lib.mjs';
-import { MENU } from './menu.mjs';
-import { BUILTIN_FRAMES } from './frames.mjs';
+import { publicSettings } from './settings.mjs';
 
 const NS = 'ai-company';
 const memberKey = userId => `member:${userId}`;
@@ -61,7 +60,7 @@ export function createHandlers(ctx) {
     const prefix = p && typeof p.prefix === 'string' && p.prefix ? p.prefix : null;
     const cur = await store.get(memberKey(who.userId));
     await store.set(memberKey(who.userId), upsertScope(cur, { companyId, name, prefix }));
-    return { ok: true, company: { id: companyId, name, prefix }, menu: MENU, frames: BUILTIN_FRAMES };
+    return { ok: true, company: { id: companyId, name, prefix } };
   }
 
   // scopes: 見る範囲（switcher）の一覧。その人が active member だと確かめ済みの会社だけ（覚え書きから）。
@@ -74,43 +73,16 @@ export function createHandlers(ctx) {
     return { me: who.userId, companies: list };
   }
 
-  // 枠（frame）の中身を出す data handler 群（params だけ・会社は本体が認可した companyId）。
-  // 段階的に中身を足す（仕様 §作る順 3）。まだ繋いでいない枠は { available: false } を返し、画面は「準備中」を出す。
-  function reqCompany(p) {
+  // settings: この会社の画面の設定（部署・差し込む枠・オフィスと日刊の置き場）。画面に要る形だけを返す。
+  // 中身のデータ（課題・担当・承認・判断・問い）は、画面が本体の公開の口を、開いている人の権限で読む（api.mjs）。
+  // worker で読むと、判断を読む口が SDK に無く、人ごとの権限も掛からないため
+  async function settings(p) {
     const companyId = String(p?.companyId || '');
     if (!companyId) throw new Error('companyId is required');
-    return companyId;
+    return publicSettings(await ctx.config.get(companyId));
   }
-  const frameData = {
-    // 決めてほしい事: 判断待ち（approvals）の件数
-    async 'frame.inbox'(p) {
-      const companyId = reqCompany(p);
-      try {
-        const list = await ctx.approvals.list({ companyId, status: 'pending' });
-        return { available: true, count: Array.isArray(list) ? list.length : 0 };
-      } catch { return { available: false }; }
-    },
-    // 担当の動き: 担当の人数（動きの詳細は step 3 で足す）
-    async 'frame.activity'(p) {
-      const companyId = reqCompany(p);
-      const list = await ctx.agents.list({ companyId });
-      return { available: true, agents: (Array.isArray(list) ? list : []).length };
-    },
-    // 秘書との話: board の desk（秘書）へ開く案内の枠（作る順 3）。
-    // 話の中身は board の plugin が自分の api/状態で持つ（別 plugin の data は SDK 越しに読めない）ので、
-    // この枠は「開く」導線だけを出す navigational な枠にする（画面は link で board の ?view=desk へ移る）。
-    async 'frame.secretary'(p) { reqCompany(p); return { available: true, nav: true }; },
-    // 自分のタスク: tasks の plugin（人ごと）へ開く案内の枠（作る順 3）。同様に navigational。
-    async 'frame.tasks'(p) { reqCompany(p); return { available: true, nav: true }; },
-    // 部署ごとの AI の仕事: 担当の数（部署分けは step 3 で mobile の設定から足す）
-    async 'frame.depts'(p) {
-      const companyId = reqCompany(p);
-      const list = await ctx.agents.list({ companyId });
-      return { available: true, agents: (Array.isArray(list) ? list : []).length };
-    },
-  };
 
-  return { actions: { enter, scopes }, data: frameData };
+  return { actions: { enter, scopes }, data: { settings } };
 }
 
 const plugin = definePlugin({
@@ -119,6 +91,8 @@ const plugin = definePlugin({
     for (const [key, fn] of Object.entries(h.data)) ctx.data.register(key, fn);
     for (const [key, fn] of Object.entries(h.actions)) ctx.actions.register(key, fn);
   },
+  // 設定を書いた時に worker を起こし直さない（読むたびに今の設定を読む）
+  async onConfigChanged() {},
   async onHealth() { return { status: 'ok' }; },
 });
 export default plugin;

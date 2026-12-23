@@ -1,5 +1,6 @@
 // office の画面のデータ（担当・仕事の掲示・課題の中身・担当の仕事）。会社は本体が認可した params.companyId だけを使う。
 // 承認・判断・出来事は SDK に口が無い・書く操作なので、画面から本体の /api を直に呼ぶ（src/api.mjs・範囲の「前提」）
+import { sidebarData } from '../../sidebar-gate.mjs';
 import { definePlugin, runWorker } from '@paperclipai/plugin-sdk';
 
 const BODY_MAX = 1500, COMMENTS = 3, TASKS_MAX = 30;
@@ -10,6 +11,7 @@ const newest = (a, b) => String(b.updatedAt || '').localeCompare(String(a.update
 export function createHandlers(ctx) {
   const need = p => { const companyId = String(p?.companyId || ''); if (!companyId) throw new Error('companyId is required'); return companyId; };
   return {
+    sidebar: sidebarData(ctx),
     async agents(p) {
       const companyId = need(p);
       const list = await ctx.agents.list({ companyId });

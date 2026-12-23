@@ -66,7 +66,8 @@ export function createApi(fetchFn = (...a) => fetch(...a)) {
     issue: issueId => call('GET', `/api/issues/${encodeURIComponent(issueId)}`),
     // 件のページの会話（課題のコメント）。書くのは開いている人の名義
     comments: issueId => call('GET', `/api/issues/${encodeURIComponent(issueId)}/comments`),
-    addComment: (issueId, body, opts) => call('POST', `/api/issues/${encodeURIComponent(issueId)}/comments`, { body }, opts),
+    // clientRequestId: 送りごとの UUID。同じ id の送り直しは、本体が前に書いた物を返して 2 つ目を書かない
+    addComment: (issueId, body, { clientRequestId, ...opts } = {}) => call('POST', `/api/issues/${encodeURIComponent(issueId)}/comments`, { body, ...(clientRequestId ? { clientRequestId } : {}) }, opts),
     // サブタスク: 子孫をまとめて読む（取り消し・定期の実行も本体の既定のまま）・子を作る（親の会社・親の下）
     subtasks: async (companyId, rootId) => { const r = await call('GET', `${co(companyId)}/issues?descendantOf=${encodeURIComponent(rootId)}&limit=500`); return Array.isArray(r) ? r : r?.items || []; },
     addChild: (parentId, { title, assigneeAgentId }) => call('POST', `/api/issues/${encodeURIComponent(parentId)}/children`, { title, status: 'todo', ...(assigneeAgentId ? { assigneeAgentId } : {}) }),
@@ -84,6 +85,8 @@ export function createApi(fetchFn = (...a) => fetch(...a)) {
     // 会社の課題を作る（秘書に話す・押した人の名義）。body は board の ask-lib の askPayload が作った物だけを渡す
     // （題・本文・todo・担当・idempotencyKey・allowDuplicate。出どころ originKind は本体が決める）
     createIssue: (companyId, body) => call('POST', `${co(companyId)}/issues`, body),
+    // 秘書の相手（タスクボードの plugin の data「secretary」・会社の権限は本体が確かめる）。タスクボードが無い会社は null
+    secretary: companyId => call('POST', '/api/plugins/aioffice.board/data/secretary', { companyId, params: { companyId } }).then(r => r?.data ?? null, e => { if (e.status === 404) return null; throw e; }),
     // 課題の状態・ラベルを変える（札を列へ動かした時）。patch は board-lib の movePatch と、case-lib の goPatch・dropPatch が作った物だけを渡す
     patchIssue: (issueId, patch) => call('PATCH', `/api/issues/${encodeURIComponent(issueId)}`, patch),
     // 自分に割り当てた課題（回覧が人に回した物など・受信箱の「自分宛て」・設計 2.7）。本体の attention は承認を人ごとに絞らないので使わない

@@ -209,8 +209,8 @@ test('連問は問いごとに見る', () => {
   assert.match(r.fails[0].detail, /問い 1: .*やらない/);
 });
 
-test('項目の名前は 19 個（12-10 に m〜s を足した）・形の表に無い項目は skipped に入る', () => {
-  assert.deepEqual(Object.values(CODES), ['no-premise', 'no-options', 'listed-answers-missing', 'hollow-option', 'target-closed', 'restated-field', 'nothing-to-decide', 'duplicate-ask', 'garbled-wording', 'too-dense', 'answer-set-missing', 'unsendable-target', 'no-open-url', 'multi-article', 'no-source-ask', 'permission-vs-done', 'later-after-deadline', 'truncated-ask', 'notice-needs-action']);
+test('項目の名前は 20 個（12-10 に m〜s、12-23 に t を足した）・形の表に無い項目は skipped に入る', () => {
+  assert.deepEqual(Object.values(CODES), ['no-premise', 'no-options', 'listed-answers-missing', 'hollow-option', 'target-closed', 'restated-field', 'nothing-to-decide', 'duplicate-ask', 'garbled-wording', 'too-dense', 'answer-set-missing', 'unsendable-target', 'no-open-url', 'multi-article', 'no-source-ask', 'permission-vs-done', 'later-after-deadline', 'truncated-ask', 'notice-needs-action', 'before-pickup']);
   const r = judgeCard({ form: 'approval', title: 't', ask: 't', premise: PREMISE, options: [] });
   assert.ok(['no-options', 'listed-answers-missing', 'hollow-option'].every(c => r.skipped.includes(c)));
   assert.ok(judgeCard({ form: 'question', title: 't', ask: 't', premise: PREMISE, options: [] }).skipped.includes('unsendable-target'), 'l は承認の形だけ');

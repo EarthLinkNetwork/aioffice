@@ -4,13 +4,15 @@
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react';
 import { DICT } from '../../office/src/i18n.mjs';
 import { Button, Link } from '../../office/src/controls.mjs';
-import { AskBox, TalksSection, ASK_CSS } from './ask.mjs';
+import { AskBox, PastTalks, TalksSection, ASK_CSS } from './ask.mjs';
+import { dayAt, loadThreads, threadList, todayThread } from './thread-lib.mjs';
 import { askGate, isTalk, talkRows, settleDesk, makeReads } from './ask-lib.mjs';
 import { headingTable, pickCase, excerptOf, proposalsOf, doComment, deskSplit, laterAfter, DESK_STEP, goPatch, goDone, isOpenAsk, canDrop, dropPatch, dropDone, caseChoices, pickComment } from './case-lib.mjs';
 
 const TABLE = headingTable(DICT);
 const LATER_KEY = 'aioffice.board.later';
 const DESK_WAIT_MS = 3000;
+const THREADS_MS = 60_000, PAST_ROWS = 30; // 話の記録の読み直しの間・出す数
 const CARD_ROWS = ['summary', 'ask', 'rec', 'why'];
 const readLater = () => { try { return laterAfter(JSON.parse(globalThis.localStorage?.getItem(LATER_KEY) || '{}')); } catch { return {}; } };
 const writeLater = v => { try { globalThis.localStorage?.setItem(LATER_KEY, JSON.stringify(v)); } catch { /* 覚えられなくても動く */ } };
@@ -47,7 +49,21 @@ export function DeskView({ api, t, rows, agents, hrefOf, openCase, onChanged, se
   const seen = useRef(null);
   if (settled) seen.current = companyId;
   const ready = settled || waited === companyId || seen.current === companyId;
-  const tctx = useMemo(() => ({ secretaryId: secretary?.data?.id || '', myUserId: myId || '' }), [secretary?.data?.id, myId]);
+  const tctx = useMemo(() => ({ secretaryId: secretary?.data?.id || '', myUserId: myId || '', dailyTitle: secretary?.data?.dailyTitle, timeZone: secretary?.data?.timeZone }), [secretary?.data?.id, secretary?.data?.dailyTitle, secretary?.data?.timeZone, myId]);
+  // 話の記録（今日の定期の話と、終わった話も）。会社か秘書が替わったら、前の答えは使わない（key で見分け、後から届いた古い答えも捨てる）
+  const threadKey = tctx.secretaryId && myId ? `${companyId}|${tctx.secretaryId}|${myId}` : '';
+  const [threads, setThreads] = useState({ key: null, list: [], failed: false });
+  const [threadTick, setThreadTick] = useState(0);
+  useEffect(() => {
+    if (!threadKey) return undefined;
+    let on = true;
+    const read = () => loadThreads({ companyId, secretaryId: tctx.secretaryId, fetchFn: (...args) => fetch(...args) }).then(list => { if (on) setThreads({ key: threadKey, list, failed: false }); }, () => { if (on) setThreads(s => (s.key === threadKey && !s.failed ? { ...s, stale: true } : { key: threadKey, list: [], failed: true })); });
+    read();
+    const id = setInterval(() => { if (globalThis.document?.visibilityState !== 'hidden') read(); }, THREADS_MS);
+    return () => { on = false; clearInterval(id); };
+  }, [threadKey, threadTick]);
+  const known = threads.key === threadKey && !!threadKey;
+  const thread = { status: known ? (threads.failed ? 'error' : 'ok') : myId === '' ? 'error' : 'loading', today: () => (known ? todayThread(threads.list, tctx) : null) };
   const [shown, setShown] = useState(DESK_STEP);
   const [cases, setCases] = useState({});   // 課題の id → { kase（件の中身・無ければ null）, at（読んだ時の課題の更新時刻） }
   const [busyId, setBusyId] = useState(null);
@@ -61,6 +77,7 @@ export function DeskView({ api, t, rows, agents, hrefOf, openCase, onChanged, se
   // 秘書との普通の話（件の形・提案の無い返事）は、決めてほしい物からも進めている物からも外し、話の欄にだけ出す
   const split = useMemo(() => settleDesk(base, tctx, cases), [base, tctx, cases]);
   const talks = useMemo(() => talkRows(rows, tctx), [rows, tctx]);
+  const past = useMemo(() => (known ? threadList(threads.list, tctx).filter(r => !talks.some(x => String(x.id) === r.id)).slice(0, PAST_ROWS) : []), [known, threads, tctx, talks]);
   const visible = split.decide.slice(0, shown);
   // 「止まっている」の件のうち、担当が件の形で書いた物（持ち主の番）だけを足す
   const heldShown = split.held.filter(r => cases[r.id]?.open);
@@ -143,7 +160,7 @@ export function DeskView({ api, t, rows, agents, hrefOf, openCase, onChanged, se
 
   // 入力欄「秘書に話す」は画面のいちばん上（「いま決めてほしいタスク」より前）。読み込み中も同じ場所に出し続け、
   // 読み終わっても作り直さない（根の div と最初の子の位置が変わらないので、入力中の文や focus が消えない）
-  const askBox = h(AskBox, { api, t, companyId, gate, onReload: () => onChanged?.(), onOpen: id => openCase(id)() });
+  const askBox = h(AskBox, { api, t, companyId, gate, thread, onReload: () => { setThreadTick(n => n + 1); return onChanged?.(); }, onOpen: id => openCase(id)() });
   // 開いている本人・秘書の状態・一覧を読んでいる間（本人・秘書は長くて DESK_WAIT_MS）は、一覧を出さずに読み込み中と出す（一度出した物が話の欄へ動かない）
   if (!ready || listLoading) return h('div', { 'data-board-desk': 'loading' }, askBox, h('p', { className: 'aiob-muted' }, t('loading')));
   const nDecide = split.decide.length + heldShown.length;
@@ -159,5 +176,6 @@ export function DeskView({ api, t, rows, agents, hrefOf, openCase, onChanged, se
       h('span', { className: 'aiob-muted' }, r.agentId ? agentName(r.agentId) : t('board_no_agent'))))
       : h('p', { className: 'aiob-muted' }, t('desk_going_none')),
     // 秘書との話（入力欄は上へ移した・2026-12-16 の決め）
-    h(TalksSection, { api, t, rows: talks, pending: !settled && !talks.length, unknownMe: !myId, unknownSec: !tctx.secretaryId, hrefOf, openCase, onChanged }));
+    h(TalksSection, { api, t, rows: talks, pending: !settled && !talks.length, unknownMe: !myId, unknownSec: !tctx.secretaryId, hrefOf, openCase, onChanged }),
+    h(PastTalks, { t, rows: past, failed: known && threads.failed, dayOf: at => (at ? dayAt(at, tctx.timeZone) : ''), hrefOf, openCase }));
 }

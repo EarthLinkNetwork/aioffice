@@ -1,54 +1,43 @@
-// AI カンパニーの左メニュー（8 項目・順番・href）と、ダッシュボードの枠の仕組みの単体テスト。
+// AI カンパニーの左メニュー（8 項目・順番・URL の #）と、ダッシュボードの枠の仕組みの単体テスト。
 // 仕様: docs/design/2026-12-19-ai-company-console.md §決まった事 4・6。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MENU, DEFAULT_MENU_ID, isMenuId, menuHref, menuAction } from '../plugins/ai-company/src/menu.mjs';
+import { MENU, DEFAULT_MENU_ID, isMenuId, hashOf, parseHash } from '../plugins/ai-company/src/menu.mjs';
 import { BUILTIN_FRAMES, collectFrames, isFrame } from '../plugins/ai-company/src/frames.mjs';
+import { frameOf, publicSettings, samePath } from '../plugins/ai-company/src/settings.mjs';
 
 test('メニューは 8 項目で、仕様の順番', () => {
   assert.deepEqual(MENU.map(m => m.label),
     ['ダッシュボード', 'AI オフィス', '受信箱', '秘書', 'タスクボード', 'Daily Times', '会社', '設定']);
-  assert.equal(MENU.length, 8);
   assert.equal(DEFAULT_MENU_ID, 'dashboard');
-  assert.ok(isMenuId('secretary'));
-  assert.ok(!isMenuId('nope'));
+  assert.ok(isMenuId('secretary') && !isMenuId('nope'));
 });
 
-test('nav 項目の href は会社の prefix を頭に付ける（既にある画面へ）', () => {
-  const office = MENU.find(m => m.id === 'office');
-  assert.equal(menuHref(office, 'PAP'), '/PAP/office');
-  const sec = MENU.find(m => m.id === 'secretary');
-  assert.equal(menuHref(sec, 'PAP'), '/PAP/board?view=desk'); // 秘書 = board の desk（同じ部品・同じ話）
-  const tasks = MENU.find(m => m.id === 'taskboard');
-  assert.equal(menuHref(tasks, 'PAP'), '/PAP/plans'); // 予定とタスクの画面（本体の取ってある道 tasks は避けた）
-  assert.equal(menuHref(MENU.find(m => m.id === 'dashboard'), 'PAP'), null); // section は href 無し
-  assert.equal(menuHref(office, ''), null); // prefix 無しは作れない
+test('開いている画面は URL の # に持ち、行き来で同じ物になる・知らない # はダッシュボード', () => {
+  for (const m of MENU) assert.deepEqual(parseHash(hashOf(m.id)), { id: m.id, arg: null });
+  assert.deepEqual(parseHash(hashOf('inbox', 'approval:a/b')), { id: 'inbox', arg: 'approval:a/b' });
+  for (const x of ['', '#', '#nope/1', null, undefined]) assert.deepEqual(parseHash(x), { id: 'dashboard', arg: null });
+  assert.deepEqual(parseHash('#secretary/%E0%A4%A'), { id: 'secretary', arg: null }, '壊れた % でも落ちない');
 });
 
-test('menuAction: section は in-page・nav は href・prefix 無しの nav は dashboard に落ちる', () => {
-  assert.deepEqual(menuAction(MENU.find(m => m.id === 'dashboard'), 'PAP'), { kind: 'section', id: 'dashboard' });
-  assert.deepEqual(menuAction(MENU.find(m => m.id === 'company'), 'PAP'), { kind: 'section', id: 'company' });
-  assert.deepEqual(menuAction(MENU.find(m => m.id === 'office'), 'PAP'), { kind: 'nav', href: '/PAP/office' });
-  assert.deepEqual(menuAction(MENU.find(m => m.id === 'office'), ''), { kind: 'section', id: 'dashboard' });
-});
-
-test('枠の仕組み: 最初の 5 つの枠（仕様 §作る順 2）', () => {
-  assert.deepEqual(BUILTIN_FRAMES.map(f => f.title),
-    ['決めてほしい事', '担当の動き', '秘書との話', '自分のタスク', '部署ごとの AI の仕事']);
+test('枠の並びはモックと同じ（会社に固有の費用と AIO は設定から間に入る）', () => {
   assert.ok(BUILTIN_FRAMES.every(isFrame));
-  assert.equal(BUILTIN_FRAMES.find(f => f.id === 'deptwork').size, 'wide');
+  const { frames } = publicSettings({ frames: [{ id: 'cost', title: '費用', order: 30, big: '$1' }, { id: 'aio', title: 'AIO', order: 80, big: '62' }] });
+  assert.deepEqual(collectFrames(BUILTIN_FRAMES, frames).map(f => f.id), ['decide', 'activity', 'x:cost', 'office', 'secretary', 'attention', 'mytasks', 'x:aio', 'deptwork']);
+  assert.deepEqual(BUILTIN_FRAMES.filter(f => f.size === 'wide').map(f => f.id), ['office', 'attention', 'deptwork']);
 });
 
-test('collectFrames: 別の plugin の枠を足せる・妥当でない物は捨てる・id 重複は builtin が勝つ', () => {
-  const extras = [
-    { id: 'cost', title: '費用', src: 'コスト', size: 'normal' }, // 会社特化の枠（別 plugin）
-    { id: 'decide', title: '乗っ取り', src: 'x' }, // builtin と同じ id → 捨てる
-    { id: '', title: '不正' }, // 妥当でない → 捨てる
-    { nope: true }, // 妥当でない → 捨てる
-  ];
-  const all = collectFrames(BUILTIN_FRAMES, extras);
-  assert.equal(all.length, BUILTIN_FRAMES.length + 1);
-  assert.equal(all.find(f => f.id === 'cost').title, '費用');
-  assert.equal(all.find(f => f.id === 'decide').title, '決めてほしい事'); // builtin のまま
-  assert.equal(collectFrames([], []).length, 0);
+test('collectFrames: 妥当でない物は捨てる・同じ id は先の物・設定で隠せる', () => {
+  const all = collectFrames(BUILTIN_FRAMES, [{ id: 'decide', title: '乗っ取り' }, { id: '', title: '不正' }, { nope: true }], ['office']);
+  assert.equal(all.length, BUILTIN_FRAMES.length - 1);
+  assert.equal(all.find(f => f.id === 'decide').title, '決めてほしい事');
+  assert.ok(!all.some(f => f.id === 'office'));
+});
+
+test('設定の URL は同じ origin の path だけ。枠の中身は決まった形だけを通す', () => {
+  assert.equal(samePath('/news/office/?co=a'), '/news/office/?co=a');
+  for (const x of ['//evil.example', '/\\evil.example', 'https://evil.example', 'javascript:alert(1)', '/a b', '', null]) assert.equal(samePath(x), null, String(x));
+  const f = frameOf({ id: 'cost', title: '費用', size: 'huge', big: 12, pill: { text: '52%', tone: 'pink' }, rows: [{ text: 'A' }, { nope: 1 }], url: 'https://evil.example', extra: 'x' });
+  assert.deepEqual(f, { id: 'x:cost', title: '費用', src: 'plugin', size: 'normal', order: 100, custom: true, url: null, body: { big: '12', pill: { text: '52%', tone: 'muted' }, rows: [{ text: 'A', pill: null }], note: null, at: null, href: null } });
+  assert.equal(frameOf({ id: 'x' }), null);
 });

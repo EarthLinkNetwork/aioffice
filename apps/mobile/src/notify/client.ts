@@ -177,7 +177,7 @@ export interface NotifyClient {
   createThread(bindingId: string, input: NewThread): Promise<CreateThreadResult>;
   listMessages(bindingId: string, threadId: string, after?: string): Promise<MessagePage>;
   sendMessage(bindingId: string, threadId: string, text: string): Promise<SendResult>;
-  overview(bindingId: string): Promise<Overview | null>; // まだ届いていない会社は null
+  overview(bindingId: string, onDenied?: () => void): Promise<Overview | null>; // まだ届いていない会社は null
   // タスクボード。サーバーに口がまだ無い時は null（画面は「まだ使えません」）。ほかの読む失敗は例外（前の画面を残す）
   listIssues(bindingId: string): Promise<BoardPage | null>;
   // 状態を変える。失敗は例外にせず画面に出す文で返す

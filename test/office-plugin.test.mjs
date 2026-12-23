@@ -338,12 +338,13 @@ test('sidebar の「Office」: manifest に slot と権限があり、prefix が
   assert.equal(typeof ui[slot.exportName], 'function', 'ui の束に sidebar の部品がある');
   const api404 = async () => ({ ok: false, status: 404, json: async () => null });
   const prev = globalThis.fetch; globalThis.fetch = api404;
+  globalThis.__paperclipPluginBridge__ = { sdkUi: { usePluginData: () => ({ data: { hidden: false }, loading: false, error: null }) } }; // 本体が渡す hook（会社の設定で隠していない）
   try {
     assert.equal(R.render(h(ui.OfficeSidebarLink, { context: { companyPrefix: null } })).tree, null, 'prefix が無い時は出さない');
     const root = R.render(h(ui.OfficeSidebarLink, { context: { companyPrefix: 'ACM' } })); await R.settle();
     const a = R.byAttr(root.tree, 'data-office-nav');
     assert.deepEqual([a.type, a.props.href, a.props.target, R.text(a)], ['a', '/ACM/office', undefined, tEn('sidebar_office')]);
-  } finally { globalThis.fetch = prev; }
+  } finally { globalThis.fetch = prev; delete globalThis.__paperclipPluginBridge__; }
 });
 
 test('中のリンクは同じ origin に解く path だけ: /\\example.com・//x は断る（独立レビュー r2 の 3）', () => {

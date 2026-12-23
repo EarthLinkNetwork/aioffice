@@ -12,6 +12,7 @@ import { registerHumanRoutes } from '../plugins/tasks/src/routes-human.mjs';
 import { TALK_ROUTES } from '../plugins/tasks/src/manifest.mjs';
 import { createBridge, bridgeRequestOf, actionCallOf, fitProjectDoc, projectCounts, BRIDGE_REQUEST_TYPE, APP_ACTIONS, projectDocId } from '../plugins/tasks/src/bridge.mjs';
 import { newOpener } from '../plugins/bridge-seal.mjs';
+import { parseMain, parseProject, todaySections, treeRows } from '../apps/mobile/src/tasks/logic.ts';
 import { fakeStore } from './tasks-fake-store.mjs';
 
 const NOW = Date.parse('2026-12-18T03:00:00.000Z');
@@ -45,8 +46,8 @@ const SEED = {
 };
 const SECRET = /secret(?!ary)|XXXX|labelSec|commX|evX0/i;
 
-function setup() {
-  const fake = fakeStore(SEED);
+function setup(seed = SEED) {
+  const fake = fakeStore(seed);
   const ctx = {
     agents: { list: async () => [], get: async () => null },
     issues: { list: async () => [], create: async x => x, createComment: async () => ({}) },
@@ -238,4 +239,43 @@ test('プロジェクトの数: しまった物は数えない・遅れと今日
     { kind: 'task', status: 'cancelled' }, { kind: 'task', status: 'todo', archived: true }, { kind: 'event' },
   ], { today: '2026-12-18', userId: 'u1' });
   assert.deepEqual(c, { tasks: 3, events: 1, dueToday: 1, late: 1, cancelled: 1, handoff: 0, mine: 1 });
+});
+
+test('iPhone の今日には自分の物だけ。共有詳細では他の担当の親・子・孫と進捗を残す', async () => {
+  const seed = structuredClone(SEED);
+  seed.items.push(
+    t('lateItem01', 'projShared1', 'Late', { assigneeUserId: 'mate2', dueDate: '2026-12-17' }),
+    t('doneItem01', 'projShared1', 'Done child', { parentId: 'itemAAAA01', status: 'done' }),
+    t('doneItem02', 'projShared1', 'Done grandchild', { parentId: 'doneItem01', status: 'done' }),
+    t('openItem01', 'projShared1', 'My child', { parentId: 'itemBBBB03', assigneeUserId: 'mate1', dueDate: '2026-12-18' }),
+    t('doneItem03', 'projShared1', 'Sibling', { parentId: 'itemBBBB03', status: 'done' }),
+  );
+  const { bridge } = setup(seed);
+  const read = async who => {
+    const { main, parts } = await bridge.read(who, 'c1');
+    const { today } = parseMain(main);
+    const ids = todaySections(today).flatMap(s => s.items.filter(x => x.kind === 'task').map(x => x.id));
+    return { ids, prompts: today.askComplete.map(a => a.itemId), parts };
+  };
+  const owner = await read('owner1');
+  const editor = await read('mate1');
+  const viewer = await read('mate2');
+  assert.deepEqual(editor.ids, ['openItem01']);
+  assert.deepEqual(viewer.ids.sort(), ['itemAAAA01', 'lateItem01']);
+  assert.ok(owner.ids.includes('itemXXXX01'));
+  assert.ok(!owner.ids.some(id => ['itemAAAA01', 'lateItem01', 'openItem01'].includes(id)));
+  assert.deepEqual(owner.prompts, []);
+  assert.deepEqual(editor.prompts, []);
+  assert.deepEqual(viewer.prompts, ['itemAAAA01']);
+  const doc = parseProject(editor.parts.find(p => p.docId === 'p-projShared1').body);
+  const rows = treeRows(doc.items, new Set());
+  assert.equal(rows.find(r => r.item.id === 'openItem01').depth, 2);
+  assert.ok(!treeRows(doc.items, new Set(['itemBBBB01'])).some(r => r.item.id === 'openItem01'));
+  const get = id => doc.items.find(x => x.id === id);
+  assert.equal(get('openItem01').parentId, 'itemBBBB03');
+  assert.equal(get('itemBBBB03').parentId, 'itemBBBB01');
+  assert.equal(get('itemBBBB03').progress.percent, 50);
+  assert.equal(get('itemBBBB01').progress.percent, 50);
+  assert.equal(get('itemAAAA01').progress.percent, 100);
+  assert.deepEqual((await read('stranger1')).ids, []);
 });

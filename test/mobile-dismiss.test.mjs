@@ -268,7 +268,7 @@ test('manifest と worker: POST /v1/dismiss（auth board・会社は query）を
     http: { fetch: async () => ({ status: 500, ok: false, json: async () => ({}) }) },
     companies: { list: async () => [{ id: CO }], get: async () => ({ id: CO }) },
     events: { on: () => {}, emit: async () => {} },
-    actions: { register: () => {} },
+    data: { register: () => {} }, actions: { register: () => {} },
     logger: { warn: () => {}, info: () => {} },
     state: { get: async x => structuredClone(state.get(k(x))), set: async (x, v) => { state.set(k(x), structuredClone(v)); } },
     access: { members: { list: async () => [{ principalType: 'user', principalId: 'u1', status: 'active', membershipRole: 'owner' }] } },

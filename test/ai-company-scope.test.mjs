@@ -18,8 +18,6 @@ function makeCtx({ members = {}, companies = {} } = {}) {
     },
     access: { members: { list: async ({ companyId }) => members[companyId] || [] } },
     companies: { get: async companyId => companies[companyId] || null },
-    agents: { list: async () => [] },
-    approvals: { list: async () => [] },
   };
 }
 const user = (uid, status = 'active') => ({ principalType: 'user', status, principalId: uid });
@@ -77,12 +75,13 @@ test('scopes: 複数の会社を開くと、見る範囲が会社をまたいで
   assert.deepEqual(sn.companies.map(c => c.name), ['会社B']);
 });
 
-test('frame.inbox: 判断待ちの件数を返す（会社が要る）', async () => {
+test('settings: 会社の設定を、画面に要る形だけにして返す（会社が要る）', async () => {
   const ctx = makeCtx();
-  ctx.approvals.list = async ({ companyId, status }) => { assert.equal(status, 'pending'); return companyId === 'CO1' ? [{}, {}, {}] : []; };
+  ctx.config = { get: async companyId => (companyId === 'CO1' ? { officeUrl: '/x/?co=a', secretThing: '出さない', departments: [{ name: '管理', agentIds: ['a1'] }] } : null) };
   const h = createHandlers(ctx);
-  assert.deepEqual(await h.data['frame.inbox']({ companyId: 'CO1' }), { available: true, count: 3 });
-  await assert.rejects(() => h.data['frame.inbox']({}), /companyId is required/);
+  assert.deepEqual(await h.data.settings({ companyId: 'CO1' }), { officeUrl: '/x/?co=a', dailyUrl: null, dailyEmbed: false, departments: [{ name: '管理', agentIds: ['a1'] }], frames: [], hiddenFrames: [] });
+  assert.deepEqual((await h.data.settings({ companyId: 'CO2' })).frames, [], '設定の無い会社は空の形');
+  await assert.rejects(() => h.data.settings({}), /companyId is required/);
 });
 
 test('scope-lib: isActiveUserMember は active な user だけを認める', () => {

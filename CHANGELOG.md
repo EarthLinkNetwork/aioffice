@@ -1,5 +1,21 @@
 # Changelog
 
+## 次の版（未公開・出す時に版の節へ移す）
+
+[図書室の接続サーバー](docs/library-mcp.md) を設定すると、外部 AI から自分の記録を検索・追加・訂正できます。書き込みを許可した接続では会話からの自動記録が既定で有効です。手動だけにする場合は `learning: false` を指定してください。食い違う候補は本人の確認まで保留します。
+
+With the [library gateway](docs/library-mcp.md), external assistants can search and update personal notes. Automatic capture defaults to on for writable connections. Set `learning: false` for manual writes only. Conflicting proposals await the owner's decision.
+
+**更新すると、秘書の声かけが始まります。** すでに使っている環境でも、更新後に起動係が秘書プラグインの設定へ `dailyThread: { "enabled": true }` を書きます。朝 8 時から夜 10 時まで（会社の時間帯）、秘書は見回りの結果を、その日の課題「今日の秘書 YYYY-MM-DD」に書きます。その日の最初の声かけには「昨日からの続き」を添えます。
+
+- 始めたくない場合・止める場合は、秘書プラグインの会社の設定で `dailyThread` を `{ "enabled": false }` にしてください。人が書いた値は上書きしません。
+- AI の起動の回数は増えません。見回り 1 回で読む量と書く量は増えます。
+- 「秘書に話す」で送った文は、その日の課題がある間はそこに続きます。別の話にする時は「新しい話」を選びます。
+
+### English
+
+**After this update the secretary starts speaking to you.** On existing installations too, the launcher writes `dailyThread: { "enabled": true }` to the secretary plugin settings. Between 08:00 and 22:00 (office time zone) the secretary posts what it found on its rounds to one task a day, "今日の秘書 YYYY-MM-DD", and the first message of the day carries over what was left from yesterday. To keep it off, or to stop it, set `dailyThread` to `{ "enabled": false }`; a value a person wrote is never overwritten. The number of AI runs does not change, but each round reads and writes more. What you send to the secretary continues today's talk unless you choose "A new talk".
+
 ## 0.4.1（2026-12-23）
 
 コンテナイメージの配布中にレジストリが `unknown blob` を返した場合に限り、試験済みのイメージを最大2回再送します。送信のたびに共通の版とCPU別の版を確認し、公開済みの場合や確認できない場合は停止します。プラグインの機能・設定は v0.4.0 と同じです。

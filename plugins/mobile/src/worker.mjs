@@ -5,6 +5,7 @@
 // - 結びつけの画面（本体の「AI Office」の page・ui.mjs）が呼ぶ操作: link.*・keys.*
 // - アプリの話（チャット）: 発言を課題・comment に書き、担当の返事・話の状態・担当の一覧を通知 API へ渡す（chat.mjs）
 // - GET /v1/inbox・POST /v1/decide（v0.1.0）は、本体の画面から card を作る・決める部品として残す
+import { sidebarData } from '../../sidebar-gate.mjs';
 import { createSecretCache } from './secret-cache.mjs';
 import { makeHostFetch, allowedHostHeaderName } from './host-fetch.mjs';
 import { definePlugin, runWorker } from '@paperclipai/plugin-sdk';
@@ -16,7 +17,10 @@ import manifest from './manifest.mjs';
 import { createRelay } from './relay.mjs';
 import { createChat } from './chat.mjs';
 import { createBoardSync } from './board-sync.mjs';
-import { createTasksBridge, TASKS_PLUGIN_KEY, RESULT_EVENT as TASKS_RESULT_EVENT } from './tasks-bridge.mjs';
+import {
+  createLibraryBridge, LIBRARY_PLUGIN_KEY, LIBRARY_RESULT_EVENT,
+  createTasksBridge, TASKS_PLUGIN_KEY, RESULT_EVENT as TASKS_RESULT_EVENT,
+} from './tasks-bridge.mjs';
 import { OQ_EVENTS, SOURCE_ID_RE, sourceOfEvent } from './outside-questions.mjs';
 
 
@@ -24,7 +28,7 @@ let C = null;
 let relay = null;
 let chat = null;
 let board = null;
-let tasks = null;
+let tasks = null, library = null;
 const sendKeysOf = cfg => (Array.isArray(cfg.sendKeys) && cfg.sendKeys.length ? cfg.sendKeys : DEFAULT_SEND_KEYS);
 const cfgOf = async companyId => (await C.config.get(companyId).catch(() => ({}))) || {};
 
@@ -163,6 +167,10 @@ const plugin = definePlugin({
     chat = createChat({ ctx, notifyFor, configFor: cfgOf });
     board = createBoardSync({ ctx, notifyFor, decisionsFor, urlBaseFor: issueUrlBaseFor });
     // 予定とタスク（tasks-bridge.mjs）: 結びつけの人の名義で tasks の plugin に読む・書くを頼み、答えを結びつけごとの画面の文書にする
+    library = createLibraryBridge({ ctx, notifyFor });
+    ctx.events.on('plugin.' + LIBRARY_PLUGIN_KEY + '.' + LIBRARY_RESULT_EVENT, async e => {
+      await library.onResult(e).catch(() => ctx.logger.warn('mobile: library review unavailable'));
+    });
     tasks = createTasksBridge({ ctx, notifyFor });
     ctx.events.on(`plugin.${TASKS_PLUGIN_KEY}.${TASKS_RESULT_EVENT}`, async e => { await tasks.onResult(e).catch(err => ctx.logger.warn('mobile: tasks result failed', { error: String(err?.message || err).slice(0, 200) })); });
     // 承認は出た時の出来事で 1 分以内に送る・決まったら消す
@@ -189,6 +197,7 @@ const plugin = definePlugin({
     // 本体の job は会社が付かないので、どちらも使えない。
     // 結びつけの画面の操作。人は本体のログインで決まる actor だけを使い、params の人は使わない
     const who = c => ({ companyId: c.companyId || c.actor?.companyId, userId: c.actor?.type === 'user' ? c.actor.userId : null });
+    ctx.data.register('sidebar', sidebarData(ctx)); // 左メニューの行を会社ごとに隠す設定（sidebar-gate.mjs）
     ctx.actions.register('link.start', async (_p, c) => { const w = who(c); return relay.bindings.start(w.companyId, w.userId); });
     ctx.actions.register('link.status', async (p, c) => { const w = who(c); return relay.bindings.status(w.companyId, w.userId, String(p.bindingId || '')); });
     ctx.actions.register('link.confirm', async (p, c) => { const w = who(c); const r = await relay.bindings.confirm(w.companyId, w.userId, String(p.bindingId || ''), p.accept === true); if (r.ok) relay.syncCompany(w.companyId).catch(() => {}); return r; });
@@ -226,21 +235,23 @@ const plugin = definePlugin({
         // タスクボード（board-sync.mjs）も別に回す: sync で写しを送り、poll でアプリが頼んだ状態の変更を反映する
         const boardFailed = label => e => { C.logger.warn(`mobile: board ${label} failed`, { error: String(e?.message || e).slice(0, 200) }); return { ok: false }; };
         const tasksFailed = label => e => { C.logger.warn(`mobile: tasks ${label} failed`, { error: String(e?.message || e).slice(0, 200) }); return { ok: false }; };
-        const [out, chatOut, boardOut, tasksOut] = what === 'sync'
+        const [out, chatOut, boardOut, libraryOut, tasksOut] = what === 'sync'
           ? await Promise.all([
             relay.syncCompany(input.companyId).then(() => ({ ok: true }), e => { C.logger.warn('mobile: sync failed', { error: String(e?.message || e) }); return { ok: false }; }),
             chat.sync(input.companyId).catch(chatFailed('sync')),
             // 写しの作成は人ごとに本体を読むので長くなりうる。tick は BOARD_TICK_WAIT_MS で返し、残りは会社の lock の中で続ける（30 秒の上限で tick が切れて見えないように）
             boardWithin(board.sync(input.companyId).catch(boardFailed('sync')), BOARD_TICK_WAIT_MS),
+            library.sync(input.companyId).catch(() => ({ ok: false })),
             tasks.sync(input.companyId).catch(tasksFailed('sync')),
           ])
           : await Promise.all([
             relay.pollActions(input.companyId).catch(e => { C.logger.warn('mobile: poll failed', { error: String(e?.message || e) }); return { ok: false }; }),
             chat.poll(input.companyId).catch(chatFailed('poll')),
             board.poll(input.companyId).catch(boardFailed('poll')),
+            library.poll(input.companyId).catch(() => ({ ok: false })),
             tasks.poll(input.companyId).catch(tasksFailed('poll')),
           ]);
-        return { status: 200, body: { v: 1, what, ...out, chat: chatOut, board: boardOut, tasks: tasksOut } };
+        return { status: 200, body: { v: 1, what, ...out, chat: chatOut, board: boardOut, tasks: tasksOut, library: libraryOut } };
       } finally { ticking.delete(lock); }
     }
     if (input.routeKey === 'dismiss') {

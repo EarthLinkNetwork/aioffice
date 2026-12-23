@@ -32,7 +32,7 @@ test('capability は仕様 6 の一覧どおり（後から足せないので最
   assert.ok(!manifest.jobs?.length && !manifest.webhooks?.length);
 });
 
-test('page の道: 自社の plugin のどの page の道も本体の取ってある道と重ならない・左の並びと AI カンパニーのメニューは同じ道へ行く', async () => {
+test('page の道: 自社の plugin のどの page の道も本体の取ってある道と重ならない・左の並びと AI カンパニーのメニューは同じ画面を出す', async () => {
   // 0.1.0 の 'tasks' は本体の取ってある道で、写しの一覧が捕まえる（直した後も、捕まえる力が落ちていないことを確かめる）
   assert.ok(HOST_RESERVED_ROUTES.has('tasks'));
   const routes = [];
@@ -44,8 +44,8 @@ test('page の道: 自社の plugin のどの page の道も本体の取って�
   assert.ok(routes.some(([n, r]) => n === 'tasks' && r === TASKS_ROUTE), 'tasks の page を読めた');
   for (const [name, r] of routes) assert.ok(!HOST_RESERVED_ROUTES.has(r), `${name} の page の道 ${r} が本体の取ってある道と重なる`);
   assert.equal(new Set(routes.map(([, r]) => r)).size, routes.length, 'plugin 同士の道も重ならない');
-  const { MENU, menuHref } = await import('../plugins/ai-company/src/menu.mjs');
-  assert.equal(menuHref(MENU.find(m => m.id === 'taskboard'), 'CMP'), `/CMP/${TASKS_ROUTE}`);
+  // AI カンパニーのメニューの「タスクボード」は、別の道へ移らず、この plugin の画面の部品をそのまま中に出す（0.2.0）
+  assert.match(readFileSync(new URL('../plugins/ai-company/src/sections.mjs', import.meta.url), 'utf8'), /import \{ TasksPage \} from '\.\.\/\.\.\/tasks\/src\/ui\/page\.mjs'/);
   const page = readFileSync(new URL('src/ui/page.mjs', dir), 'utf8');
   assert.match(page, /href: `\/\$\{encodeURIComponent\(prefix\)\}\/\$\{TASKS_ROUTE\}`/, '左の並びは TASKS_ROUTE で道を組む');
 });

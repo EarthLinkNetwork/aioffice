@@ -27,6 +27,8 @@ jobs:
         with: { node-version: 24 }
       - run: npm install --no-audit --no-fund
       - run: npm test
+      - run: npm ci --ignore-scripts --no-audit --no-fund && npm test
+        working-directory: packages/library-mcp
 
   package:
     uses: ./.github/workflows/container.yml

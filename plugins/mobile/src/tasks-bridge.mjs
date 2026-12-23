@@ -41,8 +41,8 @@ export function needsPut(prev, hash, now) {
 }
 
 // アプリの操作の行 → tasks に渡す形（値の形だけを揃える。中身の確かめと守りは tasks の側）
-export function actionRowOf(a) {
-  if (a?.kind !== 'screen' || a.pluginKey !== TASKS_PLUGIN_KEY) return null;
+export function actionRowOf(a, pluginKey = TASKS_PLUGIN_KEY) {
+  if (a?.kind !== 'screen' || a.pluginKey !== pluginKey) return null;
   if (!ID_RE.test(String(a.id ?? '')) || !ID_RE.test(String(a.bindingId ?? '')) || typeof a.actionId !== 'string') return null;
   const small = v => (isObj(v) && bytes(v) <= 20_000 ? v : {});
   return {
@@ -55,7 +55,16 @@ export function actionRowOf(a) {
 }
 
 // ctx: 本体（state・access.members・events・logger）。notifyFor: 会社 → 通知 API の client か null
-export function createTasksBridge({ ctx, notifyFor, now = Date.now, newId = () => randomUUID(), opener: givenOpener = null }) {
+export const LIBRARY_PLUGIN_KEY = 'aioffice.library';
+export const LIBRARY_RESULT_EVENT = 'library-bridge-result';
+export const createTasksBridge = options => createPrivateBridge({
+  ...options, pluginKey: TASKS_PLUGIN_KEY, sentKey: 'tasksSent', requestEvent: REQUEST_EVENT, resultEvent: RESULT_EVENT,
+});
+export const createLibraryBridge = options => createPrivateBridge({
+  ...options, pluginKey: LIBRARY_PLUGIN_KEY, sentKey: 'librarySent', requestEvent: 'library-bridge', resultEvent: LIBRARY_RESULT_EVENT,
+});
+
+function createPrivateBridge({ pluginKey, sentKey, requestEvent, resultEvent, ctx, notifyFor, now = Date.now, newId = () => randomUUID(), opener: givenOpener = null }) {
   const st = {
     get: async (companyId, key, dflt) => (await ctx.state.get({ scopeKind: 'company', scopeId: companyId, namespace: NS, stateKey: key })) ?? dflt,
     set: (companyId, key, v) => ctx.state.set({ scopeKind: 'company', scopeId: companyId, namespace: NS, stateKey: key }, v),
@@ -83,8 +92,8 @@ export function createTasksBridge({ ctx, notifyFor, now = Date.now, newId = () =
   };
   async function ask(companyId, bindingId, userId, op, extra = {}) {
     const requestId = `tb-${newId()}`;
-    pending.set(requestId, { companyId, bindingId, kind: op.kind, at: now(), ...extra });
-    try { await ctx.events.emit(REQUEST_EVENT, companyId, { v: 1, requestId, bindingId, userId, key: keyOf().pub, op }); }
+    pending.set(requestId, { companyId, bindingId, userId, kind: op.kind, at: now(), ...extra });
+    try { await ctx.events.emit(requestEvent, companyId, { v: 1, requestId, bindingId, userId, key: keyOf().pub, op }); }
     catch (e) { pending.delete(requestId); throw e; }
     return requestId;
   }
@@ -103,16 +112,16 @@ export function createTasksBridge({ ctx, notifyFor, now = Date.now, newId = () =
       catch (e) { reading.delete(bid); warn('mobile: tasks read could not be asked', { error: String(e?.message || e).slice(0, 200) }); }
     }
     await serial(companyId, async () => {
-      const sent = await st.get(companyId, 'tasksSent', {});
+      const sent = await st.get(companyId, sentKey, {});
       const keep = new Set(active.map(([bid]) => bid));
       let changed = false;
       for (const bid of Object.keys(sent)) {
         if (keep.has(bid)) continue;
-        try { await notify.deleteBindingScreen(bid, TASKS_PLUGIN_KEY); }
+        try { await notify.deleteBindingScreen(bid, pluginKey); }
         catch (e) { if (e?.status !== 404 && e?.status !== 403 && e?.status !== 409) { warn('mobile: tasks screen could not be removed', { status: e?.status ?? null }); continue; } }
         delete sent[bid]; changed = true; out.removed++;
       }
-      if (changed) await st.set(companyId, 'tasksSent', sent);
+      if (changed) await st.set(companyId, sentKey, sent);
     });
     return out;
   }
@@ -121,7 +130,7 @@ export function createTasksBridge({ ctx, notifyFor, now = Date.now, newId = () =
   async function poll(companyId) {
     sweep();
     const idle = { polled: false, asked: 0, refused: 0, skipped: 0 };
-    const sent = await st.get(companyId, 'tasksSent', {});
+    const sent = await st.get(companyId, sentKey, {});
     if (!Object.keys(sent).length) return idle; // この会社でまだ予定とタスクの画面を置いていない（押せる操作が無い）
     const notify = await notifyFor(companyId);
     if (!notify) return idle;
@@ -129,7 +138,7 @@ export function createTasksBridge({ ctx, notifyFor, now = Date.now, newId = () =
     const live = new Map(active);
     const out = { ...idle, polled: true };
     for (const a of await notify.pendingScreenActions()) {
-      const row = actionRowOf(a);
+      const row = actionRowOf(a, pluginKey);
       if (!row || !Object.hasOwn(bindings, row.bindingId)) { out.skipped++; continue; } // ほかの plugin の画面・ほかの会社の結びつけ
       if (acting.has(row.id)) continue;
       const t = Date.parse(row.pressedAt);
@@ -151,8 +160,8 @@ export function createTasksBridge({ ctx, notifyFor, now = Date.now, newId = () =
     const entry = (sent[bid] ||= { docs: {}, results: [] });
     entry.docs ||= {};
     if (!needsPut(entry.docs[docId], h, now())) return false;
-    if (docId === MAIN) await notify.putBindingScreen(bid, TASKS_PLUGIN_KEY, body);
-    else await notify.putBindingScreenDoc(bid, TASKS_PLUGIN_KEY, docId, body);
+    if (docId === MAIN) await notify.putBindingScreen(bid, pluginKey, body);
+    else await notify.putBindingScreenDoc(bid, pluginKey, docId, body);
     entry.docs[docId] = { h, at: now() };
     return true;
   }
@@ -160,13 +169,18 @@ export function createTasksBridge({ ctx, notifyFor, now = Date.now, newId = () =
 
   // tasks の plugin が返した出来事
   async function onResult(e) {
-    const from = sourceOfEvent(e, RESULT_EVENT);
-    if (from !== TASKS_PLUGIN_KEY) return { ok: false, reason: from ? 'not-tasks' : 'not-result' };
+    const from = sourceOfEvent(e, resultEvent);
+    if (from !== pluginKey) return { ok: false, reason: from ? 'not-tasks' : 'not-result' };
     const p = e.payload;
     if (!isObj(p) || p.v !== 1 || typeof p.requestId !== 'string') return { ok: false, reason: 'bad-result' };
     const req = pending.get(p.requestId);
     if (!req) return { ok: false, reason: 'unknown-request' };
     if (req.bindingId !== p.bindingId || (e.companyId && e.companyId !== req.companyId)) return { ok: false, reason: 'spoofed' };
+    if (pluginKey === LIBRARY_PLUGIN_KEY) {
+      if (e.companyId !== req.companyId || (req.kind === 'read' ? !['main', 'error'].includes(p.kind) : p.kind !== 'action')) return { ok: false, reason: 'spoofed' };
+      const { active } = await activeOf(req.companyId);
+      if (!active.some(([id, b]) => id === req.bindingId && b.userId === req.userId)) return { ok: false, reason: 'binding-inactive' };
+    }
     const value = keyOf().open(p.sealed, p.requestId);
     if (!isObj(value)) return { ok: false, reason: 'unsealed' };
     const { companyId, bindingId: bid } = req;
@@ -180,10 +194,10 @@ export function createTasksBridge({ ctx, notifyFor, now = Date.now, newId = () =
       await notify.reportAction(req.rowId, result).catch(err => warn('mobile: tasks result could not be returned', { status: err?.status ?? null }));
       acting.delete(req.rowId);
       await serial(companyId, async () => {
-        const sent = await st.get(companyId, 'tasksSent', {});
+        const sent = await st.get(companyId, sentKey, {});
         const entry = (sent[bid] ||= { docs: {}, results: [] });
         entry.results = [...resultsOf(entry, now()), { clientActionId: typeof value.clientActionId === 'string' ? value.clientActionId : null, ok: result.ok, reason: result.reason ?? null, t: now(), at: new Date(now()).toISOString() }].slice(-RESULTS_KEEP);
-        await st.set(companyId, 'tasksSent', sent);
+        await st.set(companyId, sentKey, sent);
       });
       // 変えた物をすぐ写し直す（「送りました」を早く消す・断られた行を元に戻す）
       const { active } = await activeOf(companyId);
@@ -194,8 +208,8 @@ export function createTasksBridge({ ctx, notifyFor, now = Date.now, newId = () =
     if (p.kind === 'doc') {
       if (!DOC_ID_RE.test(String(value.docId ?? '')) || !isObj(value.body)) return { ok: false, reason: 'bad-doc' };
       return serial(companyId, async () => {
-        const sent = await st.get(companyId, 'tasksSent', {});
-        try { const put = await putDoc(notify, sent, bid, value.docId, value.body); if (put) await st.set(companyId, 'tasksSent', sent); return { ok: true, kind: 'doc', put }; }
+        const sent = await st.get(companyId, sentKey, {});
+        try { const put = await putDoc(notify, sent, bid, value.docId, value.body); if (put) await st.set(companyId, sentKey, sent); return { ok: true, kind: 'doc', put }; }
         catch (err) { warn('mobile: tasks document could not be sent', { status: err?.status ?? null, code: err?.code ?? null }); return { ok: false, reason: 'put-failed' }; }
       });
     }
@@ -205,7 +219,9 @@ export function createTasksBridge({ ctx, notifyFor, now = Date.now, newId = () =
       if (!isObj(value.body) || !Array.isArray(value.docIds)) return { ok: false, reason: 'bad-doc' };
       const docIds = new Set(value.docIds.filter(d => DOC_ID_RE.test(String(d))));
       return serial(companyId, async () => {
-        const sent = await st.get(companyId, 'tasksSent', {});
+        const sent = await st.get(companyId, sentKey, {});
+        // まだ提案がない人には空の画面を作らない。最後の判断後は前の画面を片付ける。
+        if (pluginKey === LIBRARY_PLUGIN_KEY && !value.body.tab && !sent[bid]) return { ok: true, kind: 'main', put: false, removed: 0 };
         const entry = (sent[bid] ||= { docs: {}, results: [] });
         entry.results = resultsOf(entry, now());
         const body = { ...value.body, results: entry.results.map(r => ({ clientActionId: r.clientActionId, ok: r.ok, reason: r.reason, at: r.at })) };
@@ -215,10 +231,10 @@ export function createTasksBridge({ ctx, notifyFor, now = Date.now, newId = () =
           let removed = 0;
           for (const d of Object.keys(entry.docs || {})) {
             if (d === MAIN || docIds.has(d)) continue;
-            try { await notify.deleteBindingScreenDoc(bid, TASKS_PLUGIN_KEY, d); } catch (err) { if (err?.status !== 404) { warn('mobile: tasks document could not be removed', { status: err?.status ?? null }); continue; } }
+            try { await notify.deleteBindingScreenDoc(bid, pluginKey, d); } catch (err) { if (err?.status !== 404) { warn('mobile: tasks document could not be removed', { status: err?.status ?? null }); continue; } }
             delete entry.docs[d]; removed++;
           }
-          await st.set(companyId, 'tasksSent', sent);
+          await st.set(companyId, sentKey, sent);
           return { ok: true, kind: 'main', put, removed };
         } catch (err) { warn('mobile: tasks screen could not be sent', { status: err?.status ?? null, code: err?.code ?? null }); return { ok: false, reason: 'put-failed' }; }
       });

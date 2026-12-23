@@ -908,6 +908,17 @@ test('件カード: 件の形で書かれた確認待ちの課題を、key を�
   assert.deepEqual(srv.s.puts.filter(p => p.cid === 'interaction:co1:case.c4').map(p => p.push), [true], '後から出た件は push する');
 });
 
+// Tier A: 2026-12-23 の実物。「12/24 18:00 に見直す・それまで聞かない」と決めて確認待ちで待つ課題が、問いとして作られ、差し戻しで担当が起こされた
+test('件カード: 見直しの時刻がまだ先の課題は出さない・過ぎた物と時刻の無い物は出す・明示の問いは時刻が先でも出す', async () => {
+  await caseSetup(['u1']);
+  h.issues.push(caseIssue('w1', { monitorNextCheckAt: '2099-01-01T00:00:00Z' }), caseIssue('w2', { monitorNextCheckAt: '2020-01-01T00:00:00Z' }), caseIssue('w3', { monitorNextCheckAt: null }), caseIssue('w4', { monitorNextCheckAt: '2099-01-01T00:00:00Z' }));
+  for (const id of ['w1', 'w2', 'w3', 'w4']) h.comments[id] = [agentSays(`m-${id}`, CASE_BODY)];
+  h.interactions.push({ id: 'q4', issueId: 'w4', kind: 'request_confirmation', status: 'pending', title: '確認', payload: { prompt: '進めてよいですか' }, createdAt: '2026-11-10T00:00:00Z' });
+  await relay.syncCompany(CO);
+  assert.deepEqual(caseCards().map(([k]) => k.split(':case.')[1]).sort(), ['w2', 'w3']);
+  assert.ok([...srv.s.cards.keys()].some(k => k.endsWith(':q4')), '明示の問いは出る');
+});
+
 test('件カード: お金の件は要約と推奨に中身を入れない・版に時刻を入れない', async () => {
   await caseSetup(['u1']);
   h.issues.push(caseIssue('c1'));

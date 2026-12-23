@@ -38,6 +38,7 @@ export interface HttpClient extends NotifyClient {
 
 class Unauthorized extends Error {}
 class ListFailed extends Error { constructor(status: number) { super(`list failed: ${status}`); } }
+export const READ_TIMEOUT_MS = 20_000;
 
 const fail = (message: string): { ok: false; message: string } => ({ ok: false, message });
 const MESSAGES: Record<string, string> = {
@@ -201,26 +202,36 @@ export function createHttpClient(opts: HttpClientOptions): HttpClient {
 
   type Res = { status: number; body: any };
   // onSend: 通信を始める直前に呼ぶ（送る口が「送る前の失敗」か「送った後の失敗」かを見分ける）
-  const call = async (method: string, path: string, body?: unknown, auth = true, signal?: AbortSignal, onSend?: () => void): Promise<Res> => {
+  const call = async (method: string, path: string, body?: unknown, auth = true, signal?: AbortSignal, onSend?: () => void, onDenied?: () => void): Promise<Res> => {
     const headers: Record<string, string> = { accept: 'application/json' };
     if (body !== undefined) headers['content-type'] = 'application/json';
     if (auth) {
       const t = await opts.store.get();
-      if (!t) throw new Unauthorized();
+      if (!t) { onDenied?.(); throw new Unauthorized(); }
       headers.authorization = `Bearer ${t}`;
     }
     onSend?.();
     const r = await doFetch(`${api}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), ...(signal ? { signal } : {}) });
-    const json = await r.json().catch(() => ({}));
+    // 応答本文や端末登録の解除を待つ前に、保護された表示を消す。
+    if (auth && (r.status === 401 || r.status === 403)) onDenied?.();
     if (auth && r.status === 401) throw new Unauthorized();
+    const json = await r.json().catch(() => ({}));
     return { status: r.status, body: json };
   };
   // 401 は token を消してサインイン画面へ戻す。ほかの失敗（通信など）は呼び元に返す
   // 401 を受けた時点で、持っている最後の端末 token の DELETE を試みる（token が無効で失敗してもよい。古い sub に登録が残るのを減らす）
+  const within = async <T,>(p: Promise<T>): Promise<T | undefined> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<undefined>(resolve => {
+      timer = setTimeout(() => resolve(undefined), opts.signOutWaitMs ?? 5000);
+    });
+    try { return await Promise.race([p.catch(() => undefined), deadline]); }
+    finally { clearTimeout(timer); }
+  };
   const dropDevice = async () => {
     if (!lastDevice) return;
     const t = lastDevice; lastDevice = null;
-    try { await call('DELETE', '/devices', { token: t }); } catch { /* 失敗してよい */ }
+    await within(call('DELETE', '/devices', { token: t }));
   };
   const guarded = async <T>(f: () => Promise<T>): Promise<T> => {
     try { return await f(); } catch (e) {
@@ -290,10 +301,10 @@ export function createHttpClient(opts: HttpClientOptions): HttpClient {
   const findMine = (ms: ChatMessage[], text: string, since: number): ChatMessage | null =>
     [...ms].reverse().find(m => m.role === 'me' && m.text === text && isFresh(m.at, since)) ?? null;
   // 読む口: 200 でなければ失敗にする（呼び元は前の画面を残す）。応答が無い時も同じ期限で止める
-  const read = async (path: string): Promise<Res> => {
+  const read = async (path: string, onDenied?: () => void): Promise<Res> => {
     const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), opts.actTimeoutMs ?? 20_000);
-    try { return await guarded(() => call('GET', path, undefined, true, ac.signal)); } finally { clearTimeout(timer); }
+    const timer = setTimeout(() => ac.abort(), opts.actTimeoutMs ?? READ_TIMEOUT_MS);
+    try { return await guarded(() => call('GET', path, undefined, true, ac.signal, undefined, onDenied)); } finally { clearTimeout(timer); }
   };
   const chatBase = (b: string) => `/bindings/${bid(b)}`;
   // 業務ルールの書く口: 失敗は例外にせず画面に出す文で返す（act と同じ 20 秒の期限）。409 は開いた後にほかの人が直した印
@@ -351,9 +362,6 @@ export function createHttpClient(opts: HttpClientOptions): HttpClient {
     },
     async signOut() {
       // 待つ所はどれも期限つき（電波が無いと通信も getDevicePushTokenAsync も返らないことがある）。期限を過ぎたら諦めて進み、token は必ず消す
-      const wait = opts.signOutWaitMs ?? 5000;
-      const within = <T,>(p: Promise<T>): Promise<T | undefined> =>
-        Promise.race([p.catch(() => undefined), new Promise<undefined>(res => setTimeout(() => res(undefined), wait))]);
       signingOut = true; // 最初に立てる。以後の registerDevice は送らない
       await within(Promise.allSettled([...pendingRegs])); // 応答待ちの登録があれば、成否どちらでも待つ（成功すれば lastDevice に残る）
       // 記録が無い（前の起動で登録・今回の登録が失敗など）時は端末 token を取り直す。印が立っているので、そこで出る event の登録は送られない
@@ -499,9 +507,12 @@ export function createHttpClient(opts: HttpClientOptions): HttpClient {
           return sent ? { ok: true as const, sent } : null;
         });
     },
-    async overview(bindingId): Promise<Overview | null> {
-      const r = await read(`${chatBase(bindingId)}/overview`);
-      if (r.status === 404) return null;
+    async overview(bindingId, onDenied): Promise<Overview | null> {
+      const r = await read(`${chatBase(bindingId)}/overview`, onDenied);
+      if (r.status === 404) {
+        if (!KNOWN_404.has(r.body?.code)) return null;
+        onDenied?.();
+      }
       if (r.status !== 200 || !r.body?.whole) throw new ListFailed(r.status);
       return r.body as Overview;
     },

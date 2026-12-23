@@ -40,8 +40,8 @@ const HITS = [
   { id: 'issue:i1#0', title: 'Logo color', text: 'We chose forest green.' },
 ];
 
-test('manifest: 聞くの口と 5 つの capability・版 0.2.0・口は board で会社を query から（作り方 1・3）', () => {
-  assert.equal(manifest.version, '0.2.1');
+test('manifest: 聞くの口と 5 つの capability・版 0.4.0・口は board で会社を query から（作り方 1・3）', () => {
+  assert.equal(manifest.version, '0.4.0');
   for (const c of ['issues.create', 'issues.wakeup', 'issues.orchestration.read', 'issue.subtree.read']) assert.ok(manifest.capabilities.includes(c), c);
   assert.ok(!manifest.capabilities.includes('issues.update'), '使わない権限は持たない（実装レビュー P3-e）');
   for (const k of ['ask', 'ask-answer']) {

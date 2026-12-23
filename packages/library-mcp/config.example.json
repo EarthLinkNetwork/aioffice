@@ -1,0 +1,13 @@
+{
+  "origin": "https://library.example.org",
+  "port": 43175,
+  "container": "aioffice",
+  "clients": [
+    {
+      "label": "dot",
+      "write": true,
+      "learning": true,
+      "callback": "https://chatgpt.com/connector_platform_oauth_redirect"
+    }
+  ]
+}

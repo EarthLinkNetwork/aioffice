@@ -4,7 +4,8 @@
 import { createElement as h, useCallback, useEffect, useRef, useState } from 'react';
 import { linkView } from './link-view.mjs';
 import { bindLinkOf, qrDataUrlOf } from './bind-link.mjs';
-import { usePluginAction, useHostContext } from '@paperclipai/plugin-sdk/ui';
+import { sidebarHidden } from '../../sidebar-gate.mjs';
+import { usePluginAction, usePluginData, useHostContext } from '@paperclipai/plugin-sdk/ui';
 
 export const PAGE_ROUTE = 'ai-office';
 const S = {
@@ -179,7 +180,8 @@ export function AiOfficePage() {
 // 本体の左の並びの入口
 export function AiOfficeSidebar() {
   const ctx = useHostContext();
-  if (!ctx?.companyPrefix) return null;
+  const gate = usePluginData('sidebar', { companyId: ctx?.companyId });
+  if (!ctx?.companyPrefix || sidebarHidden(gate)) return null;
   return h('a', { href: `/${encodeURIComponent(ctx.companyPrefix)}/${PAGE_ROUTE}`, style: { display: 'block', padding: '6px 12px', color: 'inherit', textDecoration: 'none' } }, 'AI Office');
 }
 

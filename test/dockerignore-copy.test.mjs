@@ -66,3 +66,8 @@ test('image に入れる plugin が読む外の file は、どれも Dockerfile 
   }
   assert.deepEqual(missing, []);
 });
+
+test('秘書が使うボードの共通部品が読む話の判定も image に入る', () => {
+  const copied = copySources(lines('packages/aioffice/Dockerfile'));
+  assert.ok(covered('plugins/board/src/thread-lib.mjs', copied));
+});
