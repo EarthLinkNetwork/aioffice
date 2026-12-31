@@ -17,6 +17,7 @@
 | `test/e2e/ci-isolated.sh`（2 箇所） | `node:24-trixie` | `node:26.15.1-trixie` | e2e の使い捨て sandbox container（可変タグを避け patch まで固定） |
 | `test/e2e/stubs/claude-quota-cli` | コメント「node 24 の getBuiltinModule」 | 「node 26 の…」 | コメントの版の整合 |
 | `package-lock.json` | — | npm 11（Node 26 同梱）で再生成（`license` フィールドの正規化のみ） | lockfile 再生成 |
+| `docs/library-mcp.md`（起動の節） | 「Node.js 24 で…実行する」 | 「Node.js 26.15.1（repo 全体で統一した長期サポート版）で…実行する」 | 運用手順の版の整合（library-mcp の test は `package.yml` の unit job が 26.15.1 で回す） |
 
 ### base image の digest
 `node:26.15.1-bookworm` の manifest list（OCI image index）digest を Docker Hub registry から解決して固定した。amd64・arm64 の両方を含むことを確認済み:
