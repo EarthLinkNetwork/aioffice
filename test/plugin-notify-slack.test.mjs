@@ -473,7 +473,7 @@ test('lint: 本体の http.fetch を呼ぶ所は 1 か所（postSlack）・Node 
   assert.ok(postAt > 0 && hostAt - postAt < 1200, 'http.fetch は postSlack の中だけ');
   for (const [f, s] of notifySrc) assert.ok(!/https?\.request|undici|WebSocket|from\s*['"](?:node:)?(?:http|https|http2|net|tls|dgram|child_process)['"]/.test(s), f);
   // 束ねた worker にも、自前の分は 2 か所だけ（SDK の既知の http の口を除く）
-  const r = await build({ entryPoints: [new URL('../plugins/notify/src/worker.mjs', import.meta.url).pathname], bundle: true, platform: 'node', format: 'esm', target: 'node22', write: false, metafile: true, logLevel: 'silent' });
+  const r = await build({ entryPoints: [new URL('../plugins/notify/src/worker.mjs', import.meta.url).pathname], bundle: true, platform: 'node', format: 'esm', target: 'node26', write: false, metafile: true, logLevel: 'silent' });
   const own = Object.keys(r.metafile.inputs).filter(p => !p.includes('node_modules'));
   assert.ok(own.some(p => p.endsWith('slack-url.mjs')), '起動係と同じ形の確かめを取り込む');
 });

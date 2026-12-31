@@ -9,7 +9,7 @@ const name = process.argv[2];
 if (!name) { console.error('使い方: node plugins/build.mjs <name>'); process.exit(2); }
 const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), name);
 for (const entry of ['manifest', 'worker']) {
-  await build({ entryPoints: [path.join(dir, 'src', `${entry}.mjs`)], outfile: path.join(dir, 'dist', `${entry}.js`), bundle: true, platform: 'node', format: 'esm', target: 'node22', legalComments: 'none', logLevel: 'warning' });
+  await build({ entryPoints: [path.join(dir, 'src', `${entry}.mjs`)], outfile: path.join(dir, 'dist', `${entry}.js`), bundle: true, platform: 'node', format: 'esm', target: 'node26', legalComments: 'none', logLevel: 'warning' });
 }
 const ui = path.join(dir, 'src', 'ui.mjs');
 if (existsSync(ui)) {

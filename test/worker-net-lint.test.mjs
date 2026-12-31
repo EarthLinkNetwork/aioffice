@@ -34,7 +34,7 @@ test('notify は外へ送る宣言を持ち、この lint の外（Slack の lin
 
 for (const name of PLUGINS) {
   test(`${name}: worker から届く自前の src と束ねた worker に、外へ送る口が無い`, async () => {
-    const r = await build({ entryPoints: [path.join(root, 'plugins', name, 'src', 'worker.mjs')], bundle: true, platform: 'node', format: 'esm', target: 'node22', write: false, metafile: true, logLevel: 'silent', legalComments: 'none' });
+    const r = await build({ entryPoints: [path.join(root, 'plugins', name, 'src', 'worker.mjs')], bundle: true, platform: 'node', format: 'esm', target: 'node26', write: false, metafile: true, logLevel: 'silent', legalComments: 'none' });
     const own = Object.keys(r.metafile.inputs).filter(p => !p.includes('node_modules'));
     assert.ok(own.length >= 1);
     for (const p of own) {
