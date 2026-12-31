@@ -14,7 +14,7 @@
 | `.github/workflows/embed-bench.yml` | `node-version: 24` | `node-version: '26.15.1'` | CI toolchain（埋め込み bench） |
 | `.github/workflows/release.yml` | `node-version: 24` | `node-version: '26.15.1'` | CI toolchain（release smoke） |
 | `packages/aioffice/Dockerfile` | `node:24-bookworm@sha256:9d2667…7496` | `node:26.15.1-bookworm@sha256:46b1474…84be` | 配る container の base image |
-| `test/e2e/ci-isolated.sh`（2 箇所） | `node:24-trixie` | `node:26-trixie` | e2e の使い捨て sandbox container |
+| `test/e2e/ci-isolated.sh`（2 箇所） | `node:24-trixie` | `node:26.15.1-trixie` | e2e の使い捨て sandbox container（可変タグを避け patch まで固定） |
 | `test/e2e/stubs/claude-quota-cli` | コメント「node 24 の getBuiltinModule」 | 「node 26 の…」 | コメントの版の整合 |
 | `package-lock.json` | — | npm 11（Node 26 同梱）で再生成（`license` フィールドの正規化のみ） | lockfile 再生成 |
 
@@ -26,7 +26,7 @@ sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be
 ```
 
 - `node:26-slim` の既定の土台は Debian 13（trixie）に変わったため、ネイティブ依存の土台を変えないよう **bookworm（Debian 12）を名指し**で維持した。
-- `test/e2e/ci-isolated.sh` の sandbox は元から trixie（Debian 13）の使い捨て container で、OS は変わらず node バイナリだけ 24→26 になる（apt で入れる docker.io・iptables 等の差は無い）。
+- `test/e2e/ci-isolated.sh` の sandbox は元から trixie（Debian 13）の使い捨て container で、OS は変わらず node バイナリだけ 24→26 になる（apt で入れる docker.io・iptables 等の差は無い）。可変タグの `node:26-trixie` だと patch が勝手に動いて指定の 26.15.1 と乖離し得るため、`node:26.15.1-trixie` に固定して CI の toolchain・Dockerfile の base image と版をそろえた。
 
 ## 24 のまま残した場所／上げなかった場所と理由
 

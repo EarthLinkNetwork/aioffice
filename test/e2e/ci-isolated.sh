@@ -53,7 +53,7 @@ host_id=$(docker info --format '{{.ID}}')
 # 前提: host は cgroup v2 で、container の cgroupns は private（中の dockerd の孫が外側の cgroup の下にできる）。v1 か host の cgroupns だと cpuset も memory も孫に届かない
 # core は daemon から見た online の一覧から、性能の目安（cpu_capacity・無ければ 1024）の高い順に選ぶ（番号の飛び・大小の core の混在に備える）
 ncpu=$(docker info --format '{{.NCPU}}'); cpus=$(( ncpu - 2 )); if [ "$cpus" -gt 8 ]; then cpus=8; fi; if [ "$cpus" -lt 2 ]; then cpus=2; fi; if [ "$cpus" -gt "$ncpu" ]; then cpus=$ncpu; fi
-cpuset=$(docker run --rm --network none node:26-trixie node -e '
+cpuset=$(docker run --rm --network none node:26.15.1-trixie node -e '
 const fs = require("fs"), rd = p => { try { return fs.readFileSync(p, "utf8").trim(); } catch { return null; } };
 const ids = [];
 for (const part of (rd("/sys/devices/system/cpu/online") || "").split(",").filter(Boolean)) { const [a, b = a] = part.split("-").map(Number); for (let i = a; i <= b; i++) ids.push(i); }
@@ -63,7 +63,7 @@ console.log(ids.map(i => [cap(i), i]).sort((x, y) => y[0] - x[0] || y[1] - x[1])
 if [ -z "$cpuset" ]; then echo "::error::online の CPU の一覧が読めない"; exit 1; fi
 echo "隔てた container の CPU: $cpuset（$cpus 個）"
 docker run -d --rm --init --name "$NAME" --label aioffice-ci=1 --privileged --cpuset-cpus "$cpuset" --memory 12g -v /var/lib/docker \
-  -e TAG -e SHOTS=/w/shots -e PW_DIR=/pw -e RUNNER_TEMP=/rt -e GITHUB_STEP_SUMMARY=/rt/summary.md node:26-trixie sleep 15000 >/dev/null
+  -e TAG -e SHOTS=/w/shots -e PW_DIR=/pw -e RUNNER_TEMP=/rt -e GITHUB_STEP_SUMMARY=/rt/summary.md node:26.15.1-trixie sleep 15000 >/dev/null
 # image・build の cache・docker save の tar・埋め込みの部品で 1 回に十数 GB を使う。host の disk の空きが 40GB を切っていたら始めない
 free_kb=$(docker exec "$NAME" df -Pk /var/lib/docker | awk 'NR==2{print $4}')
 if [ "$free_kb" -lt 41943040 ]; then echo "::error::host の disk の空きが 40GB を切っている（$((free_kb / 1048576))GB）"; exit 1; fi
