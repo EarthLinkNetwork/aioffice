@@ -361,11 +361,15 @@ export function createLauncher({ roleWriter = null, relayMailKeep = 5000, dataDi
     return changed;
   }
   // plugin の会社ごとの設定をそろえる（変わった時だけ書く）: 全部の plugin に持ち主の ownerUserIds（設計 2.2b・2.7）、relay に人と承認の列（2.5）
-  const OWNER_PLUGINS = ['aioffice.library', 'aioffice.notify', 'aioffice.secretary', 'aioffice.design', 'aioffice.relay', 'aioffice.rules', 'aioffice.question-intake'];
+  const OWNER_PLUGINS = ['aioffice.tasks', 'aioffice.mobile', 'aioffice.watch', 'aioffice.library', 'aioffice.notify', 'aioffice.secretary', 'aioffice.design', 'aioffice.relay', 'aioffice.rules', 'aioffice.question-intake'];
   // 会社ごとに、持ち主を書き終えた時の「入れ終わった plugin の組」。組が変わったら（後から plugin が入り終えた）書き直す。
   // 入れ始めていない plugin を数えずに「書き終えた」と覚えると、後から入った plugin に持ち主が書かれない（2026-11-24 e2e の notify の owner_only）
   const syncedCompanies = new Map();
-  const readyKey = () => OWNER_PLUGINS.filter(k => pluginStatus()[k]?.status === 'ready').join(',');
+  const syncTargets = status => OWNER_PLUGINS.filter(k => status[k]?.status === 'ready' || status[k]?.revokeOnly);
+  const readyKey = () => {
+    const status = pluginStatus();
+    return syncTargets(status).map(k => status[k].revokeOnly ? '-' + k : k).join(',');
+  };
   const preSyncAt = new Map(); // plugin の口の前にそろえた時刻（会社ごと）
   // plugin の設定は丸ごと置き換えなので、読んでから書くまでを plugin と会社ごとの 1 本の順番待ちに入れる（設計 2.8・独立レビュー 3）
   // fn(今の設定) が次の設定を返す。null なら書かない。返り値は fn の返り値か、書いたかどうか
@@ -412,7 +416,8 @@ export function createLauncher({ roleWriter = null, relayMailKeep = 5000, dataDi
     if (!force && lastSyncFail && Date.now() - lastSyncFail < 30_000) return { skipped: 'recent_failure' }; // 失敗の直後は持ち主の要求ごとに回さない（独立レビュー 8）
     const owners = [...new Set([...(await currentOwners()), 'local-board'])];
     const s = store.get(); // currentOwners が ownerUserId を替えた後の state を読む（古い持ち主で defaultRequester を書かない・2 回目のレビュー 低 11）
-    const ready = OWNER_PLUGINS.filter(k => pluginStatus()[k]?.status === 'ready'); // 入れる途中は設定の口が 404。次の分の見回りで書く
+    const status = pluginStatus();
+    const ready = syncTargets(status); // 入れる途中は設定の口が 404。次の分の見回りで書く
     if (!ready.length) return { skipped: 'plugins_not_ready' };
     let { index, companies, byCo } = await peopleNow();
     if (await ensureOwnerMemberships(owners, byCo)) ({ index, companies } = await peopleNow());
@@ -423,6 +428,11 @@ export function createLauncher({ roleWriter = null, relayMailKeep = 5000, dataDi
         for (const cid of companies) {
           try {
             const did = await withPluginConfig(key, cid, cur => {
+              // 旧版が動く間も降格を反映する。選択外・更新失敗時は新たな権限を与えない。
+              if (status[key].revokeOnly) {
+                if (!Array.isArray(cur.ownerUserIds)) return null;
+                return { ...cur, ownerUserIds: cur.ownerUserIds.filter(id => owners.includes(id)) };
+              }
               const next = { ...cur, ownerUserIds: owners, ...(key === 'aioffice.relay' ? relay : {}),
                 // 今日の秘書（1 日 1 つの話）は公開版では秘書の plugin が作る。人が書いた設定があれば変えない
                 ...(key === 'aioffice.secretary' && cur.dailyThread === undefined ? { dailyThread: { enabled: true } } : {}) };
@@ -435,7 +445,7 @@ export function createLauncher({ roleWriter = null, relayMailKeep = 5000, dataDi
       }
     } catch (e) { lastSyncFail = Date.now(); throw e; }
     if (failed.size) lastSyncFail = Date.now(); else lastSyncFail = 0;
-    for (const cid of companies) if (!failed.has(cid)) syncedCompanies.set(cid, ready.join(','));
+    for (const cid of companies) if (!failed.has(cid)) syncedCompanies.set(cid, ready.map(k => status[k].revokeOnly ? '-' + k : k).join(','));
     return { wrote };
   }
   // 鍵がまだ使えるか（見回りが毎分呼ぶ・設計 2.3）。401・403・admin でない時は keyBad にし、true を返す（呼び手が本体を scheduler を止めて起こし直す）

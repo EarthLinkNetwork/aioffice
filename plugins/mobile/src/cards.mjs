@@ -175,7 +175,8 @@ function questionToCard(i) {
   const synth = own.length === 1 && free && !Object.hasOwn(QUESTION_SYNTH_ANSWERS, free.id);
   const opts = synth ? [...QUESTION_SYNTH, ...own] : own;
   // 推奨の印: ラベルの終わりの「（推奨）」（担当・見張りが付ける）。その選択肢を推奨の形（primary）で出し、推奨の欄にも書く
-  const rec = opts.find(o => RECOMMENDED_RE.test(o.label)) || null;
+  const selected = recommendationFor(q,raw);
+  const rec = opts.find(o => o.id === selected?.id);
   const sections = [];
   if (str(q.prompt) && str(q.prompt) !== title) sections.push({ kind: 'body', label: 'Question', text: str(q.prompt, 4000) });
   if (str(q.helpText).trim()) sections.push({ kind: 'body', label: 'Details', text: str(q.helpText, 4000) });
@@ -185,6 +186,7 @@ function questionToCard(i) {
     v: 1, id: i.id, kind: 'interaction',
     risk: moneyIn([title, opts.map(o => o.label).join(' ')], [q.prompt, q.helpText]) ? 'money' : 'internal',
     title, summary: str(i.summary, 2000), recommendation: rec ? rec.label.replace(RECOMMENDED_RE, '') : '',
+    ...(reasonOf(q,selected) ? { recommendationReason: reasonOf(q,selected) } : {}),
     options: opts.map(o => ({ id: o.id, label: o.label, style: o === rec ? 'primary' : 'default' })),
     // 自由に書く選択肢があれば入力欄を 1 つ付ける（選択肢がそれだけなら必須）。見出しは選択肢の文をそのまま使わない（freeInputOf）
     inputs: free ? [{ id: QUESTION_OTHER, ...freeInputOf(free, opts.length === 1), required: opts.length === 1, maxLength: 20000 }] : [],
@@ -224,6 +226,14 @@ const QUESTION_OPTIONS_MAX = 20;
 const QUESTION_INPUT_MAX = 5000; // 通知 API の inputs の値の上限
 const recommendedOf = o => o?.recommended === true || RECOMMENDED_RE.test(str(o?.label));
 
+// 明示された一意な候補だけを表示。先頭の選択肢や別の設問から推測しない。
+function recommendationFor(q, options) {
+  const id = typeof q.recommended==='string' ? q.recommended.trim() : '';
+  if (id && !options.some(o=>o.id===id)) return null;
+  const matches = options.filter(o=>recommendedOf(o) || (!!id && o.id===id));
+  return matches.length===1 ? matches[0] : null;
+}
+const reasonOf = (q,rec) => rec ? str(q.recommendationReason,600).trim() || str(rec.recommendationReason,600).trim() : '';
 export const standalone = id => /^(?:none|none_of_above|not_started)$/i.test(id);
 export function questionsOf(i) {
   const qs = Array.isArray(i?.payload?.questions) ? i.payload.questions : [];
@@ -241,7 +251,8 @@ export function questionsOf(i) {
     const opts = raw.filter(o => !o?.freeText);
     // 選んだ物の JSON の配列が通知 API の inputs の値に収まる形だけ
     if (JSON.stringify(opts.map(o => o.id)).length > QUESTION_INPUT_MAX) return null;
-    const rec = opts.find(recommendedOf) || null;
+    const rec = recommendationFor(q,raw);
+    const reason = reasonOf(q,rec) || (rec && rec===free ? str(free.description,600).trim() : '');
     const fi = free ? freeInputOf(free, !opts.length) : null;
     const exclusiveIds = opts.filter(o => o.exclusive === true || standalone(o.id) || /^(?:まだ何もしていない|該当なし|どれもない)(?:$|[。 　])/.test(o.label)).map(o=>o.id);
     const optional = q.required === false || (!!free && !opts.length && /[（(]任意[）)]/.test(q.prompt));
@@ -255,7 +266,9 @@ export function questionsOf(i) {
       options: opts.map(o => ({ id: o.id, label: str(o.label, 200).replace(RECOMMENDED_RE, '').trim(), ...(str(o?.description).trim() ? { description: clipDesc(o.description) } : {}) })),
       multiSelect: q.selectionMode === 'multi', allowFreeText: !!free,
       ...(free ? { freeLabel: fi.label, freePlaceholder: fi.placeholder, ...(q.selectionMode === 'single' ? { freeIsChoice: true } : {}) } : {}),
-      ...(rec ? { recommended: rec.id } : {}),
+      ...(rec && rec!==free ? { recommended: rec.id } : {}),
+      ...(rec && rec===free ? { recommendFree: true } : {}),
+      ...(reason ? { recommendationReason: reason } : {}),
       free: free ? free.id : null,
     });
   }

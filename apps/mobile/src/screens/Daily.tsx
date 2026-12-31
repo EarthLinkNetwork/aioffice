@@ -7,6 +7,7 @@ import {
 import type { createDailyReader, DailyState } from '../chat/daily';
 import { DAILY_TITLE } from '../chat/labels';
 import { editionDate, filterTasks, makePaper, type DeadlineFilter, type PaperTask } from '../chat/paper';
+import { useLinkedText } from '../InlineLinks';
 import { font } from '../theme';
 
 type Page = 'front' | 'fresh' | 'carried' | 'events';
@@ -78,12 +79,17 @@ function Section({ title, children }: { title: string; children?: ReactNode }) {
   );
 }
 
+function ArticleText({children, ...props}: React.ComponentProps<typeof Text>) {
+  const {content,linked,copy} = useLinkedText(children,true);
+  return <Text {...props} selectable={props.selectable && !linked}>{content}{props.selectable ? copy : null}</Text>;
+}
+
 function Item({ index, title, task }: { index: number; title: string; task?: PaperTask }) {
   const c = usePaper();
   const alert = task?.kind === 'late' || task?.kind === 'today';
   const color = alert ? c.accent : task?.kind === 'future' ? c.green : c.muted;
   return (
-    <View accessible style={[s.article, { borderColor: c.line }]}>
+    <View style={[s.article, { borderColor: c.line }]}>
       <Text style={[s.number, { color: task ? c.muted : c.accent }]}>{String(index + 1).padStart(2, '0')}</Text>
       <View style={{ flex: 1, gap: 6 }}>
         {task ? (
@@ -92,7 +98,7 @@ function Item({ index, title, task }: { index: number; title: string; task?: Pap
             {task.source ? <Text style={[s.note, { color: c.muted }]}>{task.source} の号から</Text> : null}
           </View>
         ) : null}
-        <Text selectable style={[s.body, { color: c.ink }]}>{title}</Text>
+        <ArticleText selectable style={[s.body, { color: c.ink }]}>{title}</ArticleText>
       </View>
     </View>
   );
@@ -110,10 +116,10 @@ function Front({ issue, go }: { issue: Issue; go: (page: Page) => void }) {
             <Text style={[s.small, { color: c.accent, letterSpacing: 1 }]}>きょうのトップ</Text>
             <View style={{ height: 1, flex: 1, backgroundColor: c.line }} />
           </View>
-          <Text accessibilityRole="header" selectable style={[s.headline, { color: c.ink }]}>{lead}</Text>
+          <ArticleText accessibilityRole="header" selectable style={[s.headline, { color: c.ink }]}>{lead}</ArticleText>
         </>
       ) : <Text style={[s.body, { color: c.muted }]}>新着記事はまだありません</Text>}
-      {issue.notice ? <Text style={[s.note, s.notice, { color: c.muted, backgroundColor: c.tint }]}>{issue.notice}</Text> : null}
+      {issue.notice ? <ArticleText style={[s.note, s.notice, { color: c.muted, backgroundColor: c.tint }]}>{issue.notice}</ArticleText> : null}
       <Section title="やること">
         <Text style={[s.small, { color: c.accent }]}>期限あり {issue.dated} 件</Text>
       </Section>

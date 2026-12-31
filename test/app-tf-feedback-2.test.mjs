@@ -49,8 +49,13 @@ test('G1: アプリの連問の画面は、問いの説明・選択肢の説明�
   assert.match(body, /q\.help/);
   assert.match(body, /o\.description/);
   assert.match(body, /q\.freeLabel/);
-  assert.ok(src.includes('<Questions key={revision} card={card} onAct={onAct} onBack={onBack}/>'));
-  assert.ok(src.includes("['chat','会話履歴']") && src.includes("<CardTalk talk={talk} cardId={card.id} visible={pane==='chat'}"));
+  assert.match(src, /<Questions key=\{revision\}[^>]+onEdit=\{setWritingAnswer\}[^>]+card=\{card\}/);
+  assert.ok(src.includes("['chat','会話履歴']"));
+  assert.match(src, /<CardTalk talk=\{talk\} cardId=\{card.id\}[^>]+hideComposer=\{writingAnswer[^}]+\} visible=\{pane==='chat'\}/);
+  assert.ok(body.indexOf('label="次へ"')>0 && body.indexOf('label="次へ"')<body.indexOf('</ScrollView>'));
+  assert.match(body,/onBlur=\{\(\)=>onEdit\(false\)\}/);
+  assert.match(src, /<Choice key=\{revision\} onEdit=\{setWritingAnswer\}/);
+  assert.match(src, /<Composer [^>]+visible=\{!hideComposer\}/);
   assert.doesNotMatch(body, /<TalkButton/);
 });
 

@@ -29,7 +29,8 @@ export function Voice({onText,disabled,busy,report}:{onText:(v:string)=>void;dis
  useEffect(()=>{
    alive.current=true;
    const sub=AppState.addEventListener('change',v=>{if(v==='background'&&!current.current?.asking)cancel()});
-   return ()=>{alive.current=false;sub.remove();cancel()};
+   // 回答編集中はマイクを隠す。入力欄が残る場合にも録音ロックを引き継がない。
+   return ()=>{alive.current=false;sub.remove();cancel();busy(false)};
  },[]);
  const finish=async()=>{
    const s=current.current;

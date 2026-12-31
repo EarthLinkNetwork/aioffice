@@ -2,7 +2,8 @@
 // Kanban（列を横に送る）とリストは右上で切り替える（切り替えの状態は App が持つ）。上の絞り込みは 1 行にたたみ、選んだ物だけチップで残す。
 // 札を押すと課題が開き、長押しで「状態を変える」が下から出る。中身は通知 API の課題の一覧（口が無いサーバーでは「まだ使えません」）。
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Linking, Pressable, RefreshControl, ScrollView, View, useWindowDimensions } from 'react-native';
+import { IssuePage, useOpenLink } from '../InlineLinks';
+import { Pressable, RefreshControl, ScrollView, View, useWindowDimensions } from 'react-native';
 import type { BoardColumn, BoardIssue, NotifyClient } from '../notify/client';
 import {
   BOARD_UNAVAILABLE, EMPTY, FILTER_NOTE, GROUPS, HINT_KANBAN, HINT_LIST, TODAY_BADGE, applyMove, closeLabel, columnCount, columnLabel, columns, doneText, dueText,
@@ -229,8 +230,10 @@ export function Issue({ client, bindingId, issue, onChanged, onTalk, onToast }: 
   const row = (k: string, v: ReactNode) => (
     <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}><T style={{ width: 52, fontSize: 12, color: c.sub }}>{k}</T><View style={{ flex: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>{v}</View></View>
   );
+  const openLink = useOpenLink();
   const due = issue.due ? dueText(issue)?.replace('期限 ', '') : null;
   return (
+    <IssuePage.Provider value={issue.url}>
     <ScrollView contentContainerStyle={{ paddingHorizontal: 12, paddingBottom: 24, gap: 8 }}>
       <Sec>
         <T weight="heavy" style={{ fontSize: 16 }}>{issue.title}</T>
@@ -252,10 +255,11 @@ export function Issue({ client, bindingId, issue, onChanged, onTalk, onToast }: 
           ))}
         </Sec>
       ) : null}
-      {issue.url ? <Btn label={hasIssueText(issue) ? 'Web の課題のページで全部を見る' : 'Web の課題のページで開く'} onPress={() => { Linking.openURL(issue.url!).catch(() => onToast('開けませんでした')); }} /> : null}
+      {issue.url ? <Btn label={hasIssueText(issue) ? 'Web の課題のページで全部を見る' : 'Web の課題のページで開く'} onPress={() => openLink(issue.url!)} /> : null}
       {onTalk ? <Btn label={`${issue.agentName}と話す`} onPress={onTalk} /> : null}
       <StatusSheet issue={sheet ? issue : null} onClose={() => setSheet(false)}
         onPick={async to => { setSheet(false); const x = await moveIssue(client, bindingId, issue, to, onToast); if (x) onChanged(x); }} />
     </ScrollView>
+    </IssuePage.Provider>
   );
 }

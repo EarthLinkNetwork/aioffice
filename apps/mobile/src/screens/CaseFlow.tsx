@@ -51,6 +51,7 @@ function Checks({scope,labels}:{scope:string;labels:string[]}){
   const c=useColors();
   const [saved,setSaved]=useState<number[]>([]);
   const [key,setKey]=useState('');
+  const count=labels.length;
   const [saving,busy]=useState(false);
   const [failed,fail]=useState(false);
   useEffect(()=>{
@@ -60,12 +61,12 @@ function Checks({scope,labels}:{scope:string;labels:string[]}){
       const raw=Platform.OS==='web'?localStorage.getItem(k):await SecureStore.getItemAsync(k);
       if(!active) return;
       const indexes=JSON.parse(raw??'[]');
-      if(Array.isArray(indexes)) setSaved(labels.map((_,i)=>i).filter(i=>indexes.includes(i)));
+      if(Array.isArray(indexes)) setSaved(Array.from({length:count},(_,i)=>i).filter(i=>indexes.includes(i)));
       setKey(k);
     }
     load().catch(()=>{if(active) fail(true)});
     return ()=>{active=false};
-  },[scope]);
+  },[scope,count]);
   async function toggle(i:number){
     if(!key||saving) return;
     busy(true);
@@ -108,7 +109,7 @@ export function CaseFlow({root,items,user,nav,refreshing,pull,details}:{root:TIt
   const scope=JSON.stringify([user,root.id,active?.issueId,target?.id,p.current,checks]);
   const files=[...(target?.detail?.files??[]),...(root.detail?.files??[])];
   const note=target?.detail?.note||target?.note||root.detail?.note||root.note;
-  const issue=target?.work?.issueId??root.work?.issueId;
+  const issue=target?.work?.issueId??active?.issueId??root.work?.issueId;
   const demo=issue==='demo-review';
   const steps=<>
       <T style={{color:c.green}}>{p.done} / {p.rows.length} 完了</T>
@@ -156,9 +157,15 @@ export function CaseFlow({root,items,user,nav,refreshing,pull,details}:{root:TIt
           <T style={{color:c.green,fontSize:14}}>{p.sequential?`工程 ${p.current+1} / ${p.rows.length}`:`${p.done} / ${p.rows.length} 完了`}</T>
           {p.sequential?<T weight="bold" style={{fontSize:19,lineHeight:28}}>{active.title}</T>:null}
           {target && p.sequential&&target.title!==active.title&&target.title!==root.title?<T style={{color:c.sub,lineHeight:23}}>{target.title}</T>:null}
+          {active.owner?<T style={{color:c.sub}}>担当　{active.owner}</T>:null}
+          {active.deadline?<T style={{color:c.accent}}>期限　{timeLabel(active.deadline)}（日本時間）</T>:null}
+          {active.reason?<T style={{lineHeight:24}}>{active.reason}</T>:null}
+          {active.material?<T style={{color:c.green,lineHeight:22}}>資料　{active.material}</T>:null}
+          {p.sequential&&!target&&!receipt&&!active.choices.length?<><T style={{color:c.sub,lineHeight:22}}>この工程の完了は未確認です。担当の記録と次の依頼を待っています。</T>
+            <T style={{color:c.green,lineHeight:22}}>{p.done} / {p.rows.length} 工程完了</T></>:null}
           {note&&note!==active.title&&note!==root.title?<T numberOfLines={3} style={{lineHeight:24}}>{note}</T>:null}
           {!p.sequential?p.rows.map((r,i)=>r.target?<Btn key={i} label={r.title+' ›'} onPress={()=>r.target&&open(r.target)}/>:null):null}
-        </View>:<T>すべての工程を確認しました。</T>}
+        </View>:<T>各工程の記録がそろいました。親タスクの結果は会社の記録で確認してください。</T>}
         {checks?.length?<Checks key={scope} scope={scope} labels={checks}/>:null}
         {p.rows.filter(r=>r.choices.length>1).map(r=><View key={r.issueId} style={{gap:10}}>
           <T weight="bold">{r.title} · 確認する項目を選んでください</T>
@@ -184,7 +191,7 @@ export function CaseFlow({root,items,user,nav,refreshing,pull,details}:{root:TIt
       </>:null}
     </ScrollView>
     {pane==='now' && !receipt && (p.sequential?target||issue:!target&&issue)?<View style={{paddingHorizontal:18,paddingVertical:12,borderTopWidth:1,borderColor:c.line}}>
-      <Btn variant="primary" style={{backgroundColor:c.action,borderColor:c.action,borderRadius:26,paddingVertical:14}} label={target?'確認依頼を開く　→':'会社の進捗を見る　→'} onPress={()=>target?open(target):issue&&nav.openIssue(issue)}/>
+      <Btn variant="primary" style={{backgroundColor:c.action,borderColor:c.action,borderRadius:26,paddingVertical:14}} label={target?'確認依頼を開く　→':'担当の記録と資料を開く　→'} onPress={()=>target?open(target):issue&&nav.openIssue(issue)}/>
     </View>:null}
     {nav.taskTalk(root,pane==='chat',()=>setPane('chat'))}
   </ConversationArea>;

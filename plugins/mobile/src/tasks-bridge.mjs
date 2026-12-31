@@ -24,6 +24,8 @@ export const ACTION_TTL_MS = 24 * 60 * 60 * 1000; // 通知 API の操作の有�
 export const REQUEST_TTL_MS = 5 * 60 * 1000;
 export const RESULTS_KEEP = 20;
 export const RESULTS_KEEP_MS = 60 * 60 * 1000;
+// 既存の通知サービスの理由欄の長さ。操作結果の保存と報告で同じ値を使う。
+const RESULT_REASON_LENGTH = 200;
 const NS = 'mobile';
 const DOC_ID_RE = /^p-[A-Za-z0-9_-]{8,64}$/;
 const ID_RE = /^[A-Za-z0-9_.:-]{1,200}$/;
@@ -75,6 +77,7 @@ function createPrivateBridge({ work, pluginKey, sentKey, requestEvent, resultEve
   const workKeys = new Map();
   const pending = new Map(); // requestId → { companyId, bindingId, kind, at, rowId? }
   const reading = new Map(); // bindingId → 頼んだ時刻
+  const readAgain = new Set();
   const acting = new Map(); // 操作の行の id → 頼んだ時刻
   const locks = new Map();
   const serial = (companyId, fn) => { const p = (locks.get(companyId) || Promise.resolve()).then(fn, fn); locks.set(companyId, p.catch(() => {})); return p; };
@@ -136,17 +139,19 @@ function createPrivateBridge({ work, pluginKey, sentKey, requestEvent, resultEve
   }
 
   // 15 秒ごと: アプリが押した操作を取り、結びつけの人の名義で tasks に書くを頼む
-  async function poll(companyId) {
+  async function poll(companyId, signal) {
     sweep();
     const idle = { polled: false, asked: 0, refused: 0, skipped: 0 };
     const sent = await st.get(companyId, sentKey, {});
-    if (!Object.keys(sent).length) return idle; // この会社でまだ予定とタスクの画面を置いていない（押せる操作が無い）
+    if (signal?.aborted || !Object.keys(sent).length) return idle; // この会社でまだ予定とタスクの画面を置いていない（押せる操作が無い）
     const notify = await notifyFor(companyId);
-    if (!notify) return idle;
+    if (signal?.aborted || !notify) return idle;
     const { bindings, active } = await activeOf(companyId);
     const live = new Map(active);
     const out = { ...idle, polled: true };
+    if (signal?.aborted) return idle;
     for (const a of await notify.pendingScreenActions()) {
+      if (signal?.aborted) break;
       const row = actionRowOf(a, pluginKey);
       if (!row || !Object.hasOwn(bindings, row.bindingId)) { out.skipped++; continue; } // ほかの plugin の画面・ほかの会社の結びつけ
       if (acting.has(row.id)) continue;
@@ -156,14 +161,40 @@ function createPrivateBridge({ work, pluginKey, sentKey, requestEvent, resultEve
       const b = live.get(row.bindingId);
       if (!b) { await report('binding-inactive'); continue; }
       acting.set(row.id, now());
-      try { await ask(companyId, row.bindingId, b.userId, { kind: 'action', row }, { rowId: row.id }); out.asked++; }
+      try {
+        // 取得中にも応答が届くため、取得開始前の sent で判定しない。
+        const entry = (await st.get(companyId, sentKey, {}))[row.bindingId];
+        if (signal?.aborted) { acting.delete(row.id); break; }
+        const saved = receipts(entry).find(r => r.rowId === row.id);
+        if (saved) { await reportOnce(notify, row.id, saved); continue; }
+        await ask(companyId, row.bindingId, b.userId, { kind: 'action', row }, { rowId: row.id, clientActionId: row.clientActionId });
+        out.asked++;
+      }
       catch (e) { acting.delete(row.id); warn('mobile: tasks action could not be asked', { error: String(e?.message || e).slice(0, 200) }); }
     }
     return out;
   }
 
+  // PostgreSQL の空白区切り・時差の時間だけの表記を iOS でも読める形式にする。
+  // 復号した写しの表示専用欄だけを変更し、競合判定用の updatedAt は保つ。
+  function normalizeRecordTimes(body) {
+    if (!Array.isArray(body?.items)) return;
+    for (const item of body.items) {
+      for (const rows of [item?.detail?.comments, item?.detail?.history]) {
+        if (!Array.isArray(rows)) continue;
+        for (const row of rows) {
+          if (!isObj(row) || !Object.hasOwn(row,'at')) continue;
+          const at = String(row.at ?? '').replace(' ','T').replace(/([+-]\d{2})$/, '$1:00');
+          const ms = /T.*(?:Z|[+-]\d{2}:?\d{2})$/.test(at) ? Date.parse(at) : NaN;
+          row.at = Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+        }
+      }
+    }
+  }
+
   // 1 つの文書を置く（覚えの hash と比べる）。docId が MAIN なら画面の文書
   async function putDoc(notify, sent, bid, docId, body) {
+    if (pluginKey === TASKS_PLUGIN_KEY && docId !== MAIN) normalizeRecordTimes(body);
     if (bytes(body) > DOC_MAX_BYTES) { warn('mobile: tasks document too large', { bytes: bytes(body) }); return false; }
     const h = tasksDocHash(body);
     const entry = (sent[bid] ||= { docs: {}, results: [] });
@@ -174,7 +205,32 @@ function createPrivateBridge({ work, pluginKey, sentKey, requestEvent, resultEve
     entry.docs[docId] = { h, at: now() };
     return true;
   }
-  const resultsOf = (entry, t) => (Array.isArray(entry?.results) ? entry.results : []).filter(r => r && t - (Number(r.t) || 0) < RESULTS_KEEP_MS && t >= (Number(r.t) || 0)).slice(-RESULTS_KEEP);
+  function resultsOf(entry, t) {
+    const seen = new Set();
+    return (Array.isArray(entry?.results) ? entry.results : []).filter(r => {
+      if (!r || !(t >= r.t && t - r.t < RESULTS_KEEP_MS)) return false;
+      const key = r.clientActionId ? 'client:' + r.clientActionId : r.rowId && 'row:' + r.rowId;
+      if (!key) return true;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }).slice(-RESULTS_KEEP);
+  }
+
+  // 表示用の直近20件とは別に、操作行の有効期間中は再実行を防ぐ。
+  const receipts = entry => (entry?.receipts ?? []).filter(r => now() - r.t < ACTION_TTL_MS);
+  async function reportOnce(notify, id, r) {
+    try { await notify.reportAction(id, r.ok ? {ok:true} : {ok:false,reason:r.reason}); }
+    catch (err) { warn('mobile: tasks result could not be returned', { status: err?.status ?? null }); }
+    finally { acting.delete(id); }
+  }
+  async function refresh(companyId, bid, userId) {
+    if (reading.has(bid)) { readAgain.add(bid); return; }
+    readAgain.delete(bid);
+    reading.set(bid, now());
+    await ask(companyId, bid, userId, {kind:'read'}).catch(() => reading.delete(bid));
+  }
+
 
   // tasks の plugin が返した出来事
   async function onResult(e) {
@@ -197,21 +253,32 @@ function createPrivateBridge({ work, pluginKey, sentKey, requestEvent, resultEve
     if (!notify) return { ok: false, reason: 'not-configured' };
     if (p.kind === 'error') { pending.delete(p.requestId); reading.delete(bid); warn('mobile: tasks read refused', { reason: String(value.reason || '').slice(0, 100) }); return { ok: true, kind: 'error' }; }
     if (p.kind === 'action') {
-      pending.delete(p.requestId);
-      const r = isObj(value.result) ? value.result : { ok: false, reason: 'unavailable' };
-      const result = r.ok ? { ok: true } : { ok: false, reason: String(r.reason || 'refused').slice(0, 200) };
-      await notify.reportAction(req.rowId, result).catch(err => warn('mobile: tasks result could not be returned', { status: err?.status ?? null }));
-      acting.delete(req.rowId);
-      await serial(companyId, async () => {
+      // 図書室の入力形式エラーだけは署名済み応答に操作IDがない。
+      const invalidLibrary = pluginKey === LIBRARY_PLUGIN_KEY && value.clientActionId == null
+        && value.result?.ok === false && value.result.reason === 'invalid';
+      if (req.kind !== 'action' || (value.actionRowId && value.actionRowId !== req.rowId)
+          || (!invalidLibrary && req.clientActionId && value.clientActionId !== req.clientActionId)) return {ok:false,reason:'spoofed'};
+      // activeOf / notifyFor の await 中に同じ応答が来てもここを通るのは一つ。
+      if (!pending.delete(p.requestId)) return {ok:false,reason:'unknown-request'};
+      const r = isObj(value.result) ? value.result : {ok:false,reason:'unavailable'};
+      const saved = await serial(companyId, async () => {
         const sent = await st.get(companyId, sentKey, {});
         const entry = (sent[bid] ||= { docs: {}, results: [] });
-        entry.results = [...resultsOf(entry, now()), { clientActionId: typeof value.clientActionId === 'string' ? value.clientActionId : null, ok: result.ok, reason: result.reason ?? null, t: now(), at: new Date(now()).toISOString() }].slice(-RESULTS_KEEP);
+        const previous = receipts(entry);
+        if (previous.some(x => x.rowId === req.rowId)) return null;
+        const t = now();
+        const record = { rowId:req.rowId, clientActionId:req.clientActionId, ok:!!r.ok,
+          reason:r.ok ? null : String(r.reason || 'refused').slice(0,RESULT_REASON_LENGTH), t, at:new Date(t).toISOString() };
+        entry.receipts = [...previous,record];
+        entry.results = resultsOf({results:[...resultsOf(entry,t),record]},t);
         await st.set(companyId, sentKey, sent);
+        return record;
       });
-      // 変えた物をすぐ写し直す（「送りました」を早く消す・断られた行を元に戻す）
-      const { active } = await activeOf(companyId);
-      const b = active.find(([id]) => id === bid)?.[1];
-      if (b && !reading.has(bid)) { reading.set(bid, now()); await ask(companyId, bid, b.userId, { kind: 'read' }).catch(() => reading.delete(bid)); }
+      if (!saved) return {ok:true,kind:'duplicate'};
+      await Promise.all([reportOnce(notify, req.rowId, saved), (async () => {
+        const { active } = await activeOf(companyId);
+        if (active.some(([id,b]) => id === bid && b.userId === req.userId)) await refresh(companyId,bid,req.userId);
+      })()]);
       return { ok: true, kind: 'action' };
     }
     if (p.kind === 'doc') {
@@ -223,8 +290,7 @@ function createPrivateBridge({ work, pluginKey, sentKey, requestEvent, resultEve
       });
     }
     if (p.kind === 'main') {
-      pending.delete(p.requestId);
-      reading.delete(bid);
+      if (req.kind !== 'read' || !pending.delete(p.requestId)) return {ok:false,reason:'unknown-request'};
       if (!isObj(value.body) || !Array.isArray(value.docIds)) return { ok: false, reason: 'bad-doc' };
       if (work && pluginKey === TASKS_PLUGIN_KEY) {
         const { workPub, workAck } = value.body;
@@ -236,12 +302,18 @@ function createPrivateBridge({ work, pluginKey, sentKey, requestEvent, resultEve
         await work.ack(companyId, bid, req.userId, req.batch, workAck);
         if (req.batch?.some(row => !Array.isArray(workAck) || !workAck.includes(row.key))) value.body.workFailed = true;
       }
+      reading.delete(bid);
+      if (readAgain.delete(bid)) {
+        await refresh(companyId,bid,req.userId);
+        return {ok:true,kind:'refresh'};
+      }
       const docIds = new Set(value.docIds.filter(d => DOC_ID_RE.test(String(d))));
       return serial(companyId, async () => {
         const sent = await st.get(companyId, sentKey, {});
         // まだ提案がない人には空の画面を作らない。最後の判断後は前の画面を片付ける。
         if (pluginKey === LIBRARY_PLUGIN_KEY && !value.body.tab && !sent[bid]) return { ok: true, kind: 'main', put: false, removed: 0 };
         const entry = (sent[bid] ||= { docs: {}, results: [] });
+        if (entry.receipts) entry.receipts = receipts(entry);
         entry.results = resultsOf(entry, now());
         const body = { ...value.body, results: entry.results.map(r => ({ clientActionId: r.clientActionId, ok: r.ok, reason: r.reason, at: r.at })) };
         try {

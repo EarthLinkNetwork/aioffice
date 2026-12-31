@@ -1,3 +1,4 @@
+import { OWNER_SCHEMA } from '../../owner-gate.mjs';
 import {fileTool} from './chat-files.mjs';
 // スマホアプリ向けの受信箱（汎用）。判断待ちを通知 API へ送り、押された操作を押した人の名義で反映する。設計: README.md
 // 結びつけの画面（/:会社の prefix/ai-office）と左の並びの入口。mock: docs/mocks/plugin-link-page-mock.html
@@ -12,7 +13,7 @@ const secretRef = { type: 'object', properties: { type: { const: 'secret_ref' },
 export default {
   id: 'aioffice.mobile',
   apiVersion: 1,
-  version: '0.27.8',
+  version: '0.27.12',
   displayName: 'Mobile inbox',
   description: 'Sends the decisions that need a human to the mobile app through the notification API, applies the button a linked member pressed in their own name, and relays app chats with agents through issues.',
   author: 'AI Office',
@@ -32,6 +33,7 @@ export default {
   instanceConfigSchema: {
     type: 'object',
     properties: {
+      ownerUserIds: OWNER_SCHEMA,
       hideSidebarLink: SIDEBAR_SCHEMA,
       sendKeys: { type: 'array', items: { type: 'string' }, title: 'Payload keys that mean the approval sends something outside', default: ['replyBody', 'body', 'to', 'targetUrl', 'channel'] },
       notifyUrl: { type: 'string', title: 'Notification API URL' },

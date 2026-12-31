@@ -37,7 +37,19 @@ export type TProject = {
   audience: { userId: string; name: string | null; role: string }[]; progress: Progress | null; counts: Counts; docId: string; trimmed: boolean;
 };
 export type ActionResult = { clientActionId: string | null; ok: boolean; reason: string | null; at: string };
+export type Assigned={id:string;title:string;status:string;ref?:string;project?:string;due?:string;ai?:boolean};
+export type AssignmentBoard={current:string;incomplete:boolean;personal:Assigned[];companies:{id:string;name:string;expires:number;items:Assigned[]}[]};
+function parseAssignments(v:unknown): AssignmentBoard|undefined {
+  if(!isObj(v)||!sn(v.current)||!Array.isArray(v.companies))return undefined;
+  const row=(i:any):Assigned|null=>isObj(i)&&sn(i.id)&&sn(i.title)&&sn(i.status)?{
+    id:i.id,title:i.title,status:i.status,ref:s(i.ref),project:s(i.project),due:s(i.due),ai:i.ai===true
+  }:null;
+  return {current:v.current,incomplete:v.incomplete===true,personal:arr(v.personal,row),
+    companies:arr(v.companies,c=>isObj(c)&&sn(c.id)&&sn(c.name)&&Number.isFinite(c.expires)&&Array.isArray(c.items)?
+      {id:c.id,name:c.name,expires:c.expires,items:arr(c.items,row)}:null)};
+}
 export type MainDoc = {
+  assignments?:AssignmentBoard;
   workFailed?: boolean;
   me: { userId: string; name: string | null; inboxProjectId: string | null };
   today: { carry?: TItem[]; ai?: TItem[]; date: string; events: TItem[]; due: TItem[]; doing: TItem[]; mine: TItem[]; askComplete: { itemId: string; projectId: string; title: string; done: number; total: number }[] };
@@ -89,13 +101,23 @@ function itemOf(x: any): TItem | null {
 export function parseMain(body: unknown): MainDoc | null {
   if (!isObj(body) || body.kind !== 'aioffice.tasks' || !isObj(body.me) || typeof body.me.userId !== 'string') return null;
   const t = isObj(body.today) ? body.today : {};
+  // 旧同期の完了候補も照合する。一覧の上限を超えた親は、通常親と判定済みの場合だけ表示。
+  const local = new Map<string,string>();
+  const linked = new Set<string>();
+  for (const list of [t.carry,t.ai,t.due,t.doing,t.mine]) {
+    for (const item of arr(list,itemOf)) {
+      if (item.work) linked.add(item.id);
+      else if (item.can.status && !item.archived && item.progress?.askComplete) local.set(item.id,item.projectId);
+    }
+  }
   const counts = (c: any): Counts => ({ tasks: Number(c?.tasks) || 0, events: Number(c?.events) || 0, dueToday: Number(c?.dueToday) || 0, late: Number(c?.late) || 0, cancelled: Number(c?.cancelled) || 0, handoff: Number(c?.handoff) || 0, mine: Number(c?.mine) || 0 });
   return {
+    assignments:parseAssignments(body.assignments),
     workFailed: body.workFailed === true,
     me: { userId: body.me.userId, name: sn(body.me.name), inboxProjectId: sn(body.me.inboxProjectId) },
     today: {
       carry: arr(t.carry, itemOf), ai: arr(t.ai, itemOf), date: s(t.date), events: arr(t.events, itemOf), due: arr(t.due, itemOf), doing: arr(t.doing, itemOf), mine: arr(t.mine, itemOf),
-      askComplete: arr(t.askComplete, a => (isObj(a) && typeof a.itemId === 'string' ? { itemId: a.itemId, projectId: s(a.projectId), title: s(a.title), done: Number(a.done) || 0, total: Number(a.total) || 0 } : null)),
+      askComplete: arr(t.askComplete, a => (isObj(a) && typeof a.itemId === 'string' && !linked.has(a.itemId) && (a.localOnly===true || local.get(a.itemId)===s(a.projectId)) ? { itemId: a.itemId, projectId: s(a.projectId), title: s(a.title), done: Number(a.done) || 0, total: Number(a.total) || 0 } : null)),
     },
     projects: arr(body.projects, p => (isObj(p) && typeof p.id === 'string' && typeof p.docId === 'string' ? {
       id: p.id, name: s(p.name), color: s(p.color), ownerUserId: s(p.ownerUserId), ownerName: sn(p.ownerName), role: p.role === 'owner' || p.role === 'edit' ? p.role : 'view', isInbox: !!p.isInbox,
@@ -237,9 +259,19 @@ export function parentPath(items: TItem[], x: TItem, projectName: string): strin
   return names.length ? names.join(' › ') : projectName;
 }
 // カンバン: 列は状態の 4 つ。予定と取りやめ・しまった物は出さない（仕様 3・10）
-export function kanbanColumns(items: TItem[]): { status: Status; label: string; items: TItem[] }[] {
+export function kanbanColumns(items: TItem[], tree:TItem[]=items): { status: Status; label: string; items: TItem[] }[] {
   const tasks = items.filter(i => i.kind === 'task' && !i.archived && i.status !== 'cancelled');
-  return KANBAN_COLUMNS.map(st => ({ status: st, label: STATUS_LABEL[st], items: tasks.filter(i => i.status === st).sort((a, b) => a.sortKey - b.sortKey) }));
+  const lane=(x:TItem)=>{
+    if(x.status==='done'||!x.work)return x.status;
+    if(x.work.state==='review'||x.work.state==='failed')return 'waiting';
+    if(isWithAI(x))return 'doing';
+    const plan=planView(x,tree);
+    if(plan?.rows.some(r=>r.choices.some(t=>t.work?.state==='review')))return 'waiting';
+    if(plan?.done && x.status==='todo')return 'doing';
+    return x.status;
+  };
+  const lanes=new Map(tasks.map(x=>[x.id,lane(x)]));
+  return KANBAN_COLUMNS.map(st => ({ status: st, label: STATUS_LABEL[st], items: tasks.filter(i => lanes.get(i.id) === st).sort((a, b) => a.sortKey - b.sortKey) }));
 }
 
 // ---- カレンダー（月） ----
@@ -279,11 +311,18 @@ export function dayDots(entries: CalEntry[], today: string, date: string): ('e' 
 }
 
 // ---- 押した操作（送りました・断られた理由） ----
-export type Pending = { clientActionId: string; itemId: string | null; patch: Partial<TItem>; title?: string; at: number };
-export type Denied = { itemId: string; message: string; at: number };
+export type Pending = { clientActionId: string; itemId: string | null; patch: Partial<TItem>; comment?: string; sending?: boolean; title?: string; at: number };
+export const COMMENT_CHECK_MS = [1000, 2400, 4200, 7000, 11000, 18000, 30000, 60000, 130000, 300000, 600000];
+export function commentRows(rows: Pending[], itemId: string) {
+  return rows.filter(p => p.itemId === itemId && !!p.comment);
+}
+export function checkComment(binding: string, current: string | null, rows: Pending[], id: string) {
+  return binding === current && rows.some(p => p.clientActionId === id && !!p.comment);
+}
+export type Denied = { comment?: string; clientActionId?: string; itemId: string; message: string; at: number };
 // 手元の重ね: 送った変更を先に見せる（確定までの 1〜2 分）
 export function overlay(items: TItem[], pend: Pending[]): (TItem & { sent?: boolean })[] {
-  return items.map(i => { const ps = pend.filter(p => p.itemId === i.id); return ps.length ? { ...i, ...Object.assign({}, ...ps.map(p => p.patch)), sent: true } : i; });
+  return items.map(i => { const ps = pend.filter(p => !p.comment && p.itemId === i.id); return ps.length ? { ...i, ...Object.assign({}, ...ps.map(p => p.patch)), sent: true } : i; });
 }
 // 主の文書の結果で、送った物を片付ける: 通った物と断られた物は外す（断られた物は行に理由を出す）。10 分たっても結果が無い物も外す
 export function settle(pend: Pending[], results: ActionResult[], now: number): { pending: Pending[]; denied: Denied[] } {
@@ -291,7 +330,10 @@ export function settle(pend: Pending[], results: ActionResult[], now: number): {
   const denied: Denied[] = [];
   const keep = pend.filter(p => {
     const r = byId.get(p.clientActionId);
-    if (r && !r.ok && p.itemId) denied.push({ itemId: p.itemId, message: reasonText(r.reason), at: now });
+    if (p.comment && p.itemId && !r?.ok && (r || now - p.at >= 600000)) {
+      denied.push({ itemId: p.itemId, clientActionId: p.clientActionId, comment: p.comment, at: now,
+        message: r ? reasonText(r.reason) : '保存を確認できません。再送前に履歴を確認してください' });
+    } else if (r && !r.ok && p.itemId) denied.push({ itemId: p.itemId, message: reasonText(r.reason), at: now });
     if (r) return false;
     return now - p.at < 10 * 60 * 1000;
   });
@@ -306,6 +348,7 @@ export function reasonText(reason: string | null): string {
   if (code === 'forbidden' && why === 'view_only_not_assignee') return `${head}見るだけで、担当でもないため。元に戻しました`;
   if (code === 'forbidden' && why === 'view_only') return `${head}見るだけのプロジェクトのため。元に戻しました`;
   if (code === 'forbidden' && why === 'owner_only') return `${head}持ち主だけができる操作のため`;
+  if (code === 'forbidden' && why === 'linked_work') return `${head}この仕事は確認依頼や工程の完了に合わせて進みます。元に戻しました`;
   if (code === 'forbidden') return `${head}この操作は iPhone ではできません。秘書に話してください`;
   if (code === 'not_found') return `${head}見えなくなったため（公開をやめられたか、しまわれた）`;
   if (code === 'assignee_cannot_see') return `${head}その人にはプロジェクトが見えません。持ち主が公開してから振ってください`;
@@ -413,14 +456,15 @@ export function linkedCardTask(m:MainDoc|null, id:string, project:TItem[]=[]) {
   return plannedParent(x,new Map(all.map(i=>[i.id,i]))) ?? x;
 }
 
-export type PlanStep = {title:string; issueId?:string; done?:boolean; checks?:string[]};
+export type PlanStep = {owner?:string;material?:string;reason?:string;deadline?:string;title:string; issueId?:string; done?:boolean; checks?:string[]};
 export type WorkPlan = {mode:'flow'|'checklist'; steps:PlanStep[]};
 function parsePlan(v:unknown):WorkPlan|undefined {
   if (!isObj(v) || !['flow','checklist'].includes(v.mode) || !Array.isArray(v.steps) || !v.steps.length || v.steps.length>20) return;
   const steps:PlanStep[]=[];
   for (const r of v.steps) {
     if (!isObj(r) || !sn(r.title) || r.title.length>80) return;
-    steps.push({title:r.title,done:r.done===true,issueId:sn(r.issueId)??undefined,
+    steps.push({title:r.title,owner:sn(r.owner)??undefined,material:sn(r.material)??undefined,
+      reason:sn(r.reason)??undefined,deadline:sn(r.deadline)&&Number.isFinite(Date.parse(r.deadline))?r.deadline:undefined,done:r.done===true,issueId:sn(r.issueId)??undefined,
       checks:arr(r.checks,sn).slice(0,12)});
   }
   return {mode:v.mode,steps};
@@ -452,9 +496,10 @@ export function planView(root:TItem, items:TItem[]) {
 }
 
 // プロジェクト横断でも本人の範囲を保つ。共有予定は今日と同じく閲覧可能な分を含める。
-export function personalItems(items:TItem[], m:MainDoc) {
+export function personalItems(items:TItem[], m:MainDoc,board=false) {
   const assigned = new Map(personalWork(m).all.map(x=>[x.id,x]));
-  return items.filter(x=>!x.archived && x.status!=='done' && x.status!=='cancelled' &&
+  return items.filter(x=>!x.archived && x.status!=='cancelled' &&
+    (x.status!=='done' || (board && !x.work && !!x.completedAt && jstDate(Date.parse(x.completedAt))===m.today.date)) &&
     (x.kind==='event' || (x.assigneeUserId ? x.assigneeUserId===m.me.userId : x.role==='owner' || assigned.has(x.id))))
     .map(x=>withPersonalPlan(x,assigned.get(x.id)));
 }

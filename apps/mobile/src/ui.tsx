@@ -1,16 +1,17 @@
 // 画面に共通の部品（mock の .appbar・.sec・.btn・.pill・.sheet・.toast）
-import { createContext, useContext, useEffect, useRef, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Animated, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions, type TextStyle, type ViewStyle } from 'react-native';
+import { LinkNotice, useLinkedText } from './InlineLinks';
 import { font, tone, useColors } from './theme';
 import type { CardTag } from './card';
 
 export const FontsReady = createContext(false);
 
-export function T({ style, children, weight = 'ui', numberOfLines, selectable, onPress, href }: { style?: TextStyle | TextStyle[]; children: ReactNode; weight?: keyof typeof font; numberOfLines?: number; selectable?: boolean; onPress?: () => void; href?: string }) {
+export function T({ style, children, weight = 'ui', numberOfLines, selectable, onPress, plain }: { style?: TextStyle | TextStyle[]; children: ReactNode; weight?: keyof typeof font; numberOfLines?: number; selectable?: boolean; onPress?: () => void; plain?: boolean }) {
   const c = useColors();
-  const web = href && Platform.OS === 'web' ? { href, hrefAttrs: { target: '_blank', rel: 'noopener noreferrer' } } : { onPress }; // web は本物のリンク（Enter で開く）
+  const {content,linked,copy} = useLinkedText(children,!onPress && !plain);
   const ready = useContext(FontsReady);
-  return <Text {...web} accessibilityRole={onPress ? 'link' : undefined} selectable={selectable} numberOfLines={numberOfLines} style={[{ color: c.ink, fontFamily: ready ? font[weight] : undefined, fontWeight: !ready && (weight === 'bold' || weight === 'heavy') ? '700' : undefined, fontSize: 14, lineHeight: 21 }, style as TextStyle]}>{children}</Text>;
+  return <Text onPress={onPress} accessibilityRole={onPress ? 'link' : undefined} selectable={selectable && !linked} numberOfLines={numberOfLines} style={[{ color: c.ink, fontFamily: ready ? font[weight] : undefined, fontWeight: !ready && (weight === 'bold' || weight === 'heavy') ? '700' : undefined, fontSize: 14, lineHeight: 21 }, style as TextStyle]}>{content}{selectable ? copy : null}</Text>;
 }
 
 // 上の帯（mock の .bar）: 戻る・題・右の小さい文字（「履歴 ›」「会社の名前 ▾」「⚙️」など）
@@ -74,7 +75,7 @@ export function Btn({ label, onPress, variant, disabled, style, small }: { label
   return (
     <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityState={{ disabled: !!disabled }}
       style={({ pressed }) => [{ borderRadius: 12, paddingVertical: small ? 4 : 11, paddingHorizontal: small ? 10 : 0, alignItems: 'center', borderWidth: 1, borderColor: primary ? c.accent : c.line, backgroundColor: primary ? c.accent : c.card, opacity: disabled ? 0.45 : pressed ? 0.8 : 1 }, style]}>
-      <T weight="bold" style={{ fontSize: small ? 12 : 14, color: primary ? c.accentInk : variant === 'danger' ? c.urgent : c.ink }}>{label}</T>
+      <T plain weight="bold" style={{ fontSize: small ? 12 : 14, color: primary ? c.accentInk : variant === 'danger' ? c.urgent : c.ink }}>{label}</T>
     </Pressable>
   );
 }
@@ -139,8 +140,10 @@ export function Opt({ label, note, selected, onPress, disabled, emphasis, multi 
 
 export function Sheet({ visible, onClose, onDismiss, children }: { onDismiss?:()=>void; visible: boolean; onClose: () => void; children: ReactNode }) {
   const c = useColors();
+  const [notice,setNotice] = useState<string|null>(null);
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose} onDismiss={onDismiss}>
+      <LinkNotice.Provider value={setNotice}>
       {/* 小窓の中の文字の欄（却下の理由など）がキーボードに隠れないよう、キーボードの分だけ小窓を押し上げる（2026-11-16 実機で理由が書けなかった） */}
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
         <Pressable accessible={false} style={{ flex: 1, backgroundColor: '#0007', justifyContent: 'flex-end' }} onPress={onClose}>
@@ -149,6 +152,8 @@ export function Sheet({ visible, onClose, onDismiss, children }: { onDismiss?:()
           </Pressable>
         </Pressable>
       </KeyboardAvoidingView>
+      <Toast message={notice} onDone={()=>setNotice(null)} />
+      </LinkNotice.Provider>
     </Modal>
   );
 }

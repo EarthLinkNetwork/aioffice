@@ -172,9 +172,19 @@ export function createStore(db) {
     async ownLabelByName(scope, name) {
       return mapLabel((await q(`SELECT l.id, l.owner_user_id, l.name, l.color, l.archived_at FROM ${T('labels')} l WHERE l.name = $2 AND l.owner_user_id = $1`, [scope.userId, name]))[0]) || null;
     },
-    async comments(scope, itemId, { offset = 0, limit = 100 } = {}) {
+    // コメントは追記のみ。本体の更新日時や編集の競合判定には影響させない。
+    async commentStats(scope, itemIds) {
+      const ids = csvIds(itemIds); if (!ids.length) return new Map();
       const P = params(scope.params);
-      return (await q(`SELECT c.id, c.item_id, c.author_user_id, c.via, c.body, c.mentions, c.created_at FROM ${T('item_comments')} c JOIN ${ITEM_FROM} ON i.id = c.item_id WHERE c.item_id = ${P.p(itemId)} AND ${W(scope)} ORDER BY c.created_at, c.id OFFSET ${P.p(offset, 'int')} LIMIT ${P.p(limit, 'int')}`, P.vals)).map(mapComment);
+      const rows = await q(`SELECT c.item_id, count(*) AS n, max(c.created_at) AS latest,
+        (SELECT count(*) FROM ${T('item_events')} e WHERE e.item_id = c.item_id AND e.project_id = p.id AND e.action = 'comment') AS recorded
+        FROM ${T('item_comments')} c JOIN ${ITEM_FROM} ON i.id = c.item_id WHERE c.item_id = ANY(string_to_array(${P.p(ids.join(','))}, ',')) AND ${W(scope)} GROUP BY c.item_id, p.id`, P.vals);
+      return new Map(rows.map(r => [r.item_id, { revision: String(r.n) + "/" + String(r.recorded), latest: iso(r.latest) }]));
+    },
+    async comments(scope, itemId, { offset = 0, limit = 100, newest = false } = {}) {
+      const P = params(scope.params);
+      const events = newest ? `LEFT JOIN ${T('item_events')} e ON e.project_id = p.id AND e.item_id = i.id AND e.action = 'comment' AND e.new_value->>'commentId' = c.id` : '';
+      return (await q(`SELECT c.id, c.item_id, c.author_user_id, c.via, c.body, c.mentions, c.created_at FROM ${T('item_comments')} c JOIN ${ITEM_FROM} ON i.id = c.item_id ${events} WHERE c.item_id = ${P.p(itemId)} AND ${W(scope)} ORDER BY ${newest ? 'c.created_at DESC, e.seq DESC NULLS LAST, c.id DESC' : 'c.created_at, c.id'} OFFSET ${P.p(offset, 'int')} LIMIT ${P.p(limit, 'int')}`, P.vals)).map(mapComment);
     },
     // 全部の切れが届いた・外していない添付
     async files(scope, itemId) {
@@ -259,6 +269,18 @@ export function createStore(db) {
       return mapOp((await q(`SELECT * FROM ${T('ops')} WHERE user_id = $1 AND op_id = $2`, [userId, opId]))[0]) || null;
     },
     // 人ごとの覚え。連携元の識別子と状態だけを残し、本文は置かない。
+    // 会社単位のスナップショット。遅れて終わった前回の処理は新版を上書きしない。
+    saveAssignments: (id, value) => x(`INSERT INTO ${T('tick_state')} AS prev (user_id,key,value)
+      VALUES ($1,'assignments',$2::jsonb) ON CONFLICT (user_id,key) DO UPDATE
+      SET value=EXCLUDED.value,updated_at=now()
+      WHERE (prev.value->>'at')::bigint <= (EXCLUDED.value->>'at')::bigint`, [id,JSON.stringify(value)]),
+    async itemPlaces(userId) {
+      const rows=await q(`SELECT key,value FROM ${T('tick_state')} WHERE user_id=$1 AND key LIKE 'place:%'`,[userId]);
+      return new Map(rows.map(r=>[r.key.slice(6),js(r.value)?.companyId]));
+    },
+    async assignmentSnapshots() {
+      return (await q(`SELECT value FROM ${T('tick_state')} WHERE key='assignments'`,[])).map(r=>js(r.value));
+    },
     async workLinks(userId) {
       return (await q(`SELECT value FROM ${T('tick_state')} WHERE user_id = $1 AND key LIKE 'work:%'`, [userId])).map(r => js(r.value));
     },

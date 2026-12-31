@@ -2,7 +2,7 @@
 // 見える・書けるは、本物の文と同じく scope の行の判定（scope.role）で決める。呼ばれた時の人（scope.userId）を全部記録する。
 import { changesItem } from '../plugins/tasks/src/lib/history.mjs';
 const clone = v => (v == null ? v : structuredClone(v));
-const SCOPE_FIRST = new Set(['insertNote', 'getNote', 'decideNote', 'fireReminder', 'reminderFires', 'eventsFor', 'listProjects', 'getProject', 'getInbox', 'projectShares', 'projectTree', 'listItems', 'getItem', 'getItems', 'getOccurrence', 'labelsOfOwners', 'itemLabels', 'ownLabel', 'ownLabelByName', 'comments', 'files', 'fileRow', 'fileChunk', 'history', 'notes', 'handoffs', 'handoffRow', 'openHandoff', 'reminders', 'lastOps', 'eventsAfter', 'insertProject', 'patchProject', 'putShare', 'endShare', 'unassignUser', 'insertItems', 'patchItem', 'moveTree', 'addLabels', 'removeLabels', 'setLabels', 'dropForeignLabels', 'insertComment', 'insertFile', 'putChunk', 'completeFile', 'removeFile', 'markUndone', 'insertLabel', 'patchLabel', 'putReminder', 'removeReminder', 'claimHandoff', 'setHandoff']);
+const SCOPE_FIRST = new Set(['insertNote', 'getNote', 'decideNote', 'fireReminder', 'reminderFires', 'eventsFor', 'listProjects', 'getProject', 'getInbox', 'projectShares', 'projectTree', 'listItems', 'getItem', 'getItems', 'getOccurrence', 'labelsOfOwners', 'itemLabels', 'ownLabel', 'ownLabelByName', 'commentStats', 'comments', 'files', 'fileRow', 'fileChunk', 'history', 'notes', 'handoffs', 'handoffRow', 'openHandoff', 'reminders', 'lastOps', 'eventsAfter', 'insertProject', 'patchProject', 'putShare', 'endShare', 'unassignUser', 'insertItems', 'patchItem', 'moveTree', 'addLabels', 'removeLabels', 'setLabels', 'dropForeignLabels', 'insertComment', 'insertFile', 'putChunk', 'completeFile', 'removeFile', 'markUndone', 'insertLabel', 'patchLabel', 'putReminder', 'removeReminder', 'claimHandoff', 'setHandoff']);
 const USER_FIRST = new Set(['openConfirm', 'getConfirm', 'decideConfirm', 'tickState', 'setTickState', 'usedBytes', 'savedFilters', 'savedFilterByName', 'getOp', 'claimOp', 'retakeOp', 'finishOp', 'releaseOp', 'planOp', 'ensureInbox', 'saveFilter', 'removeFilter']);
 
 SCOPE_FIRST.add('sentHandoffs');
@@ -53,7 +53,18 @@ export function fakeStore(seed = {}) {
     itemLabels: async (scope, ids) => D.itemLabels.filter(l => ids.includes(l.itemId) && sees(scope, I(l.itemId).projectId)).map(clone),
     ownLabel: async (scope, id) => clone(D.labels.find(l => l.id === id && l.ownerUserId === scope.userId)) || null,
     ownLabelByName: async (scope, name) => clone(D.labels.find(l => l.name === name && l.ownerUserId === scope.userId)) || null,
-    comments: async (scope, itemId, { offset = 0, limit = 100 } = {}) => (I(itemId) && sees(scope, I(itemId).projectId) ? D.comments.filter(c => c.itemId === itemId).slice(offset, offset + limit).map(clone) : []),
+    commentStats: async (scope, ids) => new Map(ids.filter(id => I(id) && sees(scope, I(id).projectId)).map(id => {
+      const comments = D.comments.filter(c => c.itemId === id);
+      const recorded = D.events.filter(e => e.itemId === id && e.action === 'comment').length;
+      return [id, { revision: comments.length + '/' + recorded, latest: comments.map(c => c.createdAt).sort().at(-1) }];
+    })),
+    comments: async (scope, itemId, { offset = 0, limit = 100, newest = false } = {}) => {
+      if (!I(itemId) || !sees(scope, I(itemId).projectId)) return [];
+      const rows = D.comments.filter(c => c.itemId === itemId);
+      const seq = c => D.events.find(e => e.itemId === itemId && e.newValue?.commentId === c.id)?.seq ?? -1;
+      if (newest) rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || seq(b) - seq(a) || b.id.localeCompare(a.id));
+      return rows.slice(offset, offset + limit).map(clone);
+    },
     files: async (scope, itemId) => (I(itemId) && sees(scope, I(itemId).projectId) ? D.files.filter(f => f.itemId === itemId && f.completeAt && !f.removedAt).map(clone) : []),
     fileRow: async (scope, id) => { const f = D.files.find(x => x.id === id); return f && sees(scope, I(f.itemId).projectId) ? fileView(scope, f) : null; },
     fileChunk: async (scope, id, seqNo) => { const f = D.files.find(x => x.id === id); if (!f || !f.completeAt || f.removedAt || !sees(scope, I(f.itemId).projectId)) return null; const c = D.chunks.find(x => x.fileId === id && x.seq === seqNo); return c ? { seq: c.seq, bytes: c.bytes, body: c.body } : null; },

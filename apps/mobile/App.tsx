@@ -9,6 +9,7 @@ import * as Crypto from 'expo-crypto';
 // 下のタブは 受信箱・秘書・予定とタスク・号・会社（src/chat/labels.ts）。今のタスクボードは会社のタブの中の行から開く。設定は右上の ⚙️ から開く。
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
 import { StatusBar } from 'expo-status-bar';
+import { LinkNotice } from './src/InlineLinks';
 import { AppState, Linking, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { useFonts, MPLUS1p_400Regular, MPLUS1p_700Bold, MPLUS1p_800ExtraBold } from '@expo-google-fonts/m-plus-1p';
@@ -656,6 +657,7 @@ function Main({ client, demo, setDemo, previous, restart }: SessionProps & { cli
   };
 
   return (
+    <LinkNotice.Provider value={setToast}>
     <Receipts.Provider value={{
       read:x=>receipt(x,received,marks,officeId),
       history:localHistory(marks),
@@ -687,5 +689,6 @@ function Main({ client, demo, setDemo, previous, restart }: SessionProps & { cli
       <Toast message={toast} onDone={() => setToast(null)} />
     </SafeAreaView>
     </Receipts.Provider>
+    </LinkNotice.Provider>
   );
 }

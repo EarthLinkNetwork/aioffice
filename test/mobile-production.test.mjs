@@ -19,9 +19,9 @@ function device(old) {
 test('一般版の新規利用は本番。旧版とは別の保存先を使う', async () => {
   assert.equal(new URL(extra.notifyBaseUrl).protocol, "https:");
   assert.notEqual(extra.notifyBaseUrl,extra.previousNotifyBaseUrl);
-  assert.equal(version,'1.1.28');
-  assert.equal(ios.buildNumber, '49');
-  assert.equal(android.versionCode,1001027);
+  assert.equal(version,'1.1.34');
+  assert.equal(ios.buildNumber, '56');
+  assert.equal(android.versionCode,1001034);
   const {resolveConnection} = await connection();
   const storage=device();
   const prod=await resolveConnection(extra,storage);

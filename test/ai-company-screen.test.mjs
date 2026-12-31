@@ -168,12 +168,12 @@ test('見る範囲: member の会社だけが並び、押すとその会社の�
   } finally { t.close(); }
 });
 
-test('左上に、どの会社の AI カンパニーかを出す。タスクボードには個人の物だと書く', async () => {
+test('左上に、どの会社の AI カンパニーかを出す。タスクボードには会社と個人の切り替え方を出す', async () => {
   const s = await open('#taskboard');
   try {
     assert.equal(R.text(R.find(s.root.tree, n => n.props.className === 'ac-brand')).startsWith('🏢 花子の会社の AI カンパニー'), true);
-    assert.match(s.text(), /あなた個人のタスクです/);
-    assert.match(s.text(), /自分で足したタスクは、どの会社を開いても出ます。AI の担当の仕事の写しは、その会社を開いた時に出ます/);
+    assert.match(s.text(), /右上で会社を切り替えられます/);
+    assert.match(s.text(), /個人の用事と各社の担当をまとめて見るには「自分のすべて」/);
     assert.doesNotMatch(s.text(), /見る範囲を変えても変わりません/);
   } finally { s.close(); }
 });
@@ -257,4 +257,21 @@ test('会社の業務ルール: 1 つのファイルの失敗はその行だけ�
     return { content: RULE('題', [], 'always', '本文') };
   }, 'CO');
   assert.equal(rows.length, 12); assert.deepEqual(rows.filter(r => r.failed).map(r => r.path), ['rules/routing/r3.md']); assert.equal(peak, 5);
+});
+
+test('タスクボードで個人と別会社の担当を切り替えられる', async()=>{
+  const assignments={current:'CO',personal:[{id:'i',title:'個人の例',status:'todo'}],companies:[
+    {id:'CO',name:'会社一',expires:Date.now()+60000,items:[{id:'q',title:'担当一',status:'todo'}]},
+    {id:'other',name:'会社二',expires:Date.now()+60000,items:[{id:'w',title:'担当二',status:'in_review'}]},
+  ]};
+  const s=await open('#taskboard',{routes:[[/tasks\/api\/v1\/me/,{ok:true,userId:'me',assignments}],[/tasks\/api\/v1\/projects/,{ok:true,projects:[]}],[/tasks\/api\/v1\/items/,{ok:true,items:[]}]]});
+  try {
+    assert.match(s.text(),/担当一/);
+    assert.doesNotMatch(s.text(),/担当二|個人の例/);
+    await s.press('Personal');
+    assert.match(s.text(),/個人の例/);
+    assert.doesNotMatch(s.text(),/担当一|担当二/);
+    await s.press('All my tasks');
+    for(const title of ['担当一','担当二','個人の例'])assert.ok(s.text().includes(title));
+  }finally{s.close()}
 });

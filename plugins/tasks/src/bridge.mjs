@@ -27,7 +27,7 @@ export const ITEMS_PAGE = 500;
 export const ITEMS_PAGES = 20;
 export const DETAIL_MAX = 60; // 中身（メモの全文・コメント・履歴）を載せる物の数（プロジェクトごと）
 export const DETAIL_ROWS = 20; // コメント・履歴の行の数（1 件ごと・新しい物から）
-export const DETAIL_TTL_MS = 5 * 60 * 1000; // 中身の覚えの長さ（コメントは物の更新の時刻を動かさないことがあるので、5 分で読み直す）
+export const DETAIL_TTL_MS = 5 * 60 * 1000; // 中身の覚えの長さ（変更印のない情報も定期的に読み直す）
 const DETAIL_CACHE_MAX = 5000;
 export const TODAY_MAX = 100;
 export const KEEP_DONE_DAYS = 30; // 入りきらない時に残す完了の日数（仕様 5 の 4 行目）
@@ -71,6 +71,7 @@ export function occurrencesOf(items, today) {
   }
   return out;
 }
+const activity = item => [item.updatedAt, item.latestComment, item.detail?.comments?.[0]?.at].filter(Boolean).sort().at(-1) || '';
 const commentOut = c => ({ by: c.authorName ?? null, at: c.createdAt ?? null, body: str(c.body, 2000), via: c.via ?? 'screen' });
 const eventOut = e => ({ by: e.actorName ?? null, at: e.createdAt ?? null, action: e.action, via: e.via ?? 'screen', oldValue: e.oldValue ?? null, newValue: e.newValue ?? null });
 
@@ -89,7 +90,7 @@ export function fitProjectDoc(doc, { now, budget = DOC_BUDGET } = {}) {
   if (bytes(doc) <= budget) return doc;
   let d = { ...doc, items: doc.items.map(i => ({ ...i })) };
   // 1) 中身（メモの全文・コメント・履歴）を、動いた時刻の古い物から外す
-  const withDetail = d.items.filter(i => i.detail).sort((a, b) => String(a.updatedAt).localeCompare(String(b.updatedAt)));
+  const withDetail = d.items.filter(i => i.detail).sort((a, b) => activity(a).localeCompare(activity(b)));
   for (const i of withDetail) { if (bytes(d) <= budget) return d; delete i.detail; d.detailTrimmed = true; }
   // 2) 30 日より前の完了・取りやめ 3) 完了・取りやめの全部
   const since = new Date(now - KEEP_DONE_DAYS * 86400000).toISOString();
@@ -124,8 +125,9 @@ export function projectCounts(items, { today, userId }) {
 // 主の文書。screens はアプリの操作を通知 API に受けさせる宣言（tab は付けない = 汎用の plugin のタブにしない）
 export function mainDocOf({ me, projects, today, archived, at }) {
   const cut = list => (list || []).slice(0, TODAY_MAX);
-  return {
+  const doc = {
     v: 1, kind: 'aioffice.tasks', at,
+    ...(me.assignments ? {assignments:me.assignments} : {}),
     screens: [{ id: 'tasks', title: 'Plans and tasks', components: [], actions: APP_ACTIONS.map(id => ({ id, risk: 'internal' })) }],
     me: { userId: me.userId, name: me.name ?? null, inboxProjectId: me.inboxProjectId ?? null },
     today: {
@@ -138,6 +140,21 @@ export function mainDocOf({ me, projects, today, archived, at }) {
     projects,
     archived: { items: cut(archived?.items).map(o => ({ id: o.id, projectId: o.projectId, kind: o.kind, title: str(o.title, 500), canRestore: !!o.my?.can?.item_archive })) },
   };
+  if (!doc.assignments || bytes(doc)<=DOC_BUDGET) return doc;
+  // 結果と工程の余白を確保。担当課題を優先し、会社ごとに同じ件数まで返す。
+  const board=doc.assignments;
+  const companies=board.companies.map(c=>({...c,items:[...c.items].sort((a,b)=>Number(!!a.local)-Number(!!b.local))}));
+  let lo=0, hi=Math.max(board.personal?.length||0,...companies.map(c=>c.items.length));
+  const slice=n=>({...board,incomplete:true,personal:(board.personal||[]).slice(0,n),
+    companies:companies.map(c=>({...c,items:c.items.slice(0,n)}))});
+  while(lo<hi){
+    const mid=Math.ceil((lo+hi)/2);
+    if(bytes({...doc,assignments:slice(mid)})<=DOC_BUDGET)lo=mid;
+    else hi=mid-1;
+  }
+  doc.assignments=slice(lo);
+  if(bytes(doc)>DOC_BUDGET) delete doc.assignments;
+  return doc;
 }
 
 // ---- 操作（アプリが押した物 → 人の口の本文） ----
@@ -153,6 +170,7 @@ export function actionCallOf(row, hash) {
   if (actionId === 'create') {
     const kind = input.kind === 'event' ? 'event' : 'task';
     const body = { opId, kind, title: typeof input.title === 'string' ? input.title : '' };
+    if (input.placeCompanyId != null) body.placeCompanyId=input.placeCompanyId;
     if (input.projectId != null) { if (!isId(input.projectId)) return refuse('bad_input', 'projectId'); body.projectId = input.projectId; }
     if (kind === 'task') {
       if (input.dueDate != null) { if (!isDate(input.dueDate)) return refuse('bad_input', 'dueDate'); body.dueDate = input.dueDate; }
@@ -207,27 +225,30 @@ export function createBridge({ runAs, store, now = Date.now, hash = s => createH
     }
     return out;
   }
-  // 中身の覚え（人 × 物）。物が動いていなければ DETAIL_TTL_MS の間は読み直さない（毎回の写しで 1 件ずつ読まないため）
+  // 中身の覚え（会社 × 人 × 物）。本体とコメント・履歴の件数が変わらなければ DETAIL_TTL_MS の間は読み直さない（毎回の写しで 1 件ずつ読まないため）
   const cache = new Map();
-  async function detailsOf(call, userId, outs) {
-    const pick = outs.filter(o => !o.archivedAt).sort((a, b) => Number(closed(appItem(a))) - Number(closed(appItem(b))) || String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, DETAIL_MAX);
+  async function detailsOf(call, companyId, userId, outs) {
+    // 終了後の返信も詳細に含める。コメントのない終了分だけ後回しにする。
+    const defer = o => Number(!o.latestComment && closed(appItem(o)));
+    const pick = outs.filter(o => !o.archivedAt).sort((a, b) => defer(a) - defer(b) || activity(b).localeCompare(activity(a))).slice(0, DETAIL_MAX);
     const map = new Map();
     for (const o of pick) {
-      const key = `${userId}|${o.id}`;
+      const key = JSON.stringify([companyId, userId, o.id]);
       const hit = cache.get(key);
-      if (hit && hit.updatedAt === o.updatedAt && now() - hit.at < DETAIL_TTL_MS && now() >= hit.at) { map.set(o.id, hit.detail); continue; }
+      if (hit && typeof o.commentRevision === 'string' && hit.commentRevision === o.commentRevision && hit.updatedAt === o.updatedAt && now() - hit.at < DETAIL_TTL_MS && now() >= hit.at) { map.set(o.id, hit.detail); continue; }
       const [one, cm, hi] = await Promise.all([call('item', { params: { itemId: o.id } }), call('comments', { params: { itemId: o.id } }), call('history', { params: { itemId: o.id } })]);
       if (one.status !== 200) continue;
       const detail = {
         note: str(one.body.item?.note, 4000),
-        comments: (cm.status === 200 ? cm.body.comments || [] : []).slice(-DETAIL_ROWS).reverse().map(commentOut),
-        // 履歴の口は新しい順で返す（コメントの口は古い順）。どちらも新しい DETAIL_ROWS 行を、新しい順に載せる
+        comments: (cm.status === 200 ? cm.body.comments || [] : []).slice(0, DETAIL_ROWS).map(commentOut),
+        // 同期用のコメントと履歴は新しい順で返す。どちらも新しい DETAIL_ROWS 行を、新しい順に載せる
         history: (hi.status === 200 ? hi.body.events || [] : []).slice(0, DETAIL_ROWS).map(eventOut),
         files: (one.body.files || []).slice(0, 50).map(f => ({ name: str(f.name, 200), size: Number(f.size) || 0, kind: f.kind === 'url' ? 'url' : 'file' })),
       };
       map.set(o.id, detail);
+      if (cm.status !== 200 || hi.status !== 200) continue;
       if (cache.size >= DETAIL_CACHE_MAX) cache.delete(cache.keys().next().value);
-      cache.set(key, { updatedAt: o.updatedAt, at: now(), detail });
+      cache.set(key, { commentRevision: o.commentRevision, updatedAt: o.updatedAt, at: now(), detail });
     }
     return map;
   }
@@ -258,7 +279,7 @@ export function createBridge({ runAs, store, now = Date.now, hash = s => createH
       all.push(...outs);
       const lr = await call('labels', { query: { projectId: p.id } });
       const labelsBody = lr.status === 200 ? lr.body : { labels: [], mine: [], owners: {} };
-      const details = await detailsOf(call, userId, outs);
+      const details = await detailsOf(call, companyId, userId, outs);
       const occ = occurrencesOf(outs, today);
       const items = outs.map(o => ({ ...appItem(o), ...(occ.has(o.id) ? { occ: occ.get(o.id) } : {}), ...(details.has(o.id) ? { detail: details.get(o.id) } : {}) }));
       askComplete.push(...askCompleteOf(items, { userId, ownProjectIds: own }));
@@ -304,6 +325,20 @@ export function createBridge({ runAs, store, now = Date.now, hash = s => createH
     const c = actionCallOf(row, hash);
     if (!c.ok) return { ok: false, reason: `${c.code}:${c.reason}`.slice(0, 200) };
     if (c.routeKey === 'item-patch') {
+      // 端末からの直接操作だけを制約。同期による確定結果の記録は syncWork で行う。
+      if (Object.hasOwn(c.body,'status')) {
+        const one = await call('item', { params: { itemId: c.itemId } });
+        if (one.status !== 200) return resultOf(one);
+        const { item, children = [] } = one.body;
+        const links = store ? await store.workLinks(userId) : [];
+        // カードのない単独の依頼を本人が完了する従来の操作は維持する。
+        const protectedIds = new Set(links.filter(r=>r.work?.cardId ||
+          r.ownerOnly || r.pending || r.inactive).map(r=>r.itemId));
+        if (item?.work || ['claimed','open'].includes(item?.handoff?.state) || protectedIds.has(c.itemId) ||
+            children.some(x=>x.work || links.some(r=>r.itemId===x.id && !r.inactive))) {
+          return { ok:false, reason:'forbidden:linked_work' };
+        }
+      }
       const other = await changedByOther(call, userId, c.itemId, row.rowVersion);
       if (other) return other;
     }

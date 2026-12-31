@@ -22,10 +22,10 @@ export function appItem(o) {
     handoff: h ? { state: h.state, agentName: h.agentName ?? null } : null,
     ...(o.work ? { work: o.work } : {}),
     reminder: o.reminder ? { remindAt: o.reminder.remindAt ?? null, minutesBefore: o.reminder.minutesBefore ?? null } : null,
-    progress: progressOut(o.progress), role: o.my?.role ?? 'view', assignee: !!o.my?.assignee, can: canOut(o.my),
+    progress: progressOut(o.work && o.progress ? { ...o.progress, askComplete: false } : o.progress), role: o.my?.role ?? 'view', assignee: !!o.my?.assignee, can: canOut(o.my),
   };
 }
 // 子が全部終わったので「完了にしますか」を聞く物。自分の物で、状態を変えられ、AI の作業待ちでない物だけ。items は appItem の形
 export const askCompleteOf = (items, { userId, ownProjectIds }) => items
-  .filter(i => i.progress?.askComplete && i.can.status && !i.archived && !aiWaiting(i) && isMine(i, userId, ownProjectIds))
-  .map(i => ({ itemId: i.id, projectId: i.projectId, title: i.title, done: i.progress.done, total: i.progress.total }));
+  .filter(i => !i.work && i.progress?.askComplete && i.can.status && !i.archived && !aiWaiting(i) && isMine(i, userId, ownProjectIds))
+  .map(i => ({ localOnly: true, itemId: i.id, projectId: i.projectId, title: i.title, done: i.progress.done, total: i.progress.total }));

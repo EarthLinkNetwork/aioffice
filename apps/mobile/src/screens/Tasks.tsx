@@ -1,3 +1,5 @@
+import {Assignments} from './Assignments';
+import {TaskBoard} from './TaskBoard';
 import {activeTasks} from '../tasks/receipt';
 import {readable} from '../card';
 import {useReceipts} from '../tasks/ReceiptContext';
@@ -15,7 +17,7 @@ import { Btn, Opt, Sheet, T } from '../ui';
 import { FChip } from './Board';
 import {
   PRIORITY_LABEL, STATUS_LABEL, addDays, countsLine, dateLabel, dayDots, dayEntries, draftFor, dueChoices, dueText, eventWhen, historyLine, jstDate, jstIso,
-  kanbanColumns, personalItems, caseItems, withPersonalPlan, lockedStep, parentPending, leafText, monthGrid, monthOf, overlay, parentDoneText, parentPath, progressText, projectGroups, recurText, shareText, shiftEvent, shiftMonth,
+  personalItems, caseItems, withPersonalPlan, lockedStep, parentPending, leafText, monthGrid, monthOf, commentRows, overlay, parentDoneText, parentPath, progressText, projectGroups, recurText, shareText, shiftEvent, shiftMonth,
   sizeText, statusChoices, timeLabel, todaySections, todaySummary, treeRows, undated,
   type Denied, type Label, type MainDoc, type ProjectDoc, type Status, type TItem, type TProject,
 } from '../tasks/logic';
@@ -187,12 +189,20 @@ export function TasksHome({ desk,tasks, nav, seg, onSeg, onAdd, onSend, menu, cl
   const [filter,search]=useState('');
   const [notNow, setNotNow] = useState<Set<string>>(new Set());
   const pull = async () => { setRefreshing(true); await tasks.reload(); setRefreshing(false); };
+  const [advanced,setAdvanced]=useState(false);
+  useEffect(()=>{
+    if (!tasks.main?.assignments || advanced) return;
+    const id=setInterval(()=>{void tasks.reload()},60000);
+    return ()=>clearInterval(id);
+  },[tasks.reload,advanced,!!tasks.main?.assignments]);
   const m = tasks.main;
   if (!m) return <Empty state={tasks.state} onRetry={() => tasks.reload()} refreshing={refreshing} onPull={pull} />;
+  if (m.assignments && !advanced && !menu && seg!=='projects') return <Assignments board={m.assignments} refresh={pull} refreshing={refreshing} add={onAdd} advanced={()=>setAdvanced(true)}/>;
   const today = m.today.date || jstDate(Date.now());
   return (
     <View style={{ flex: 1 }}>
       <View style={{paddingHorizontal:16,paddingBottom:10}}>
+        {m.assignments&&<Btn small label="担当タスクに戻る" onPress={()=>{onSeg('today');setAdvanced(false)}}/>}
         <Seg items={[['today','今日'],['list','タスク'],['cal','カレンダー'],['kanban','カンバン']]}
           value={seg} onPick={v=>onSeg(v as TaskView)}/>
       </View>
@@ -219,10 +229,10 @@ export function TasksHome({ desk,tasks, nav, seg, onSeg, onAdd, onSend, menu, cl
       </ScrollView>}
       <Sheet visible={menu} onClose={closeMenu}>
         <T style={{fontSize:13,color:c.sub}}>人の予定と仕事。AI の担当が進める仕事は「会社」のタブの「会社のタスクボード」。</T>
-        <Opt label={seg!=='projects'?'プロジェクト':'今日'} selected={false} onPress={()=>{closeMenu();onSeg(seg!=='projects'?'projects':'today')}}/>
-        <Opt label="今日の予定とタスクを検索" selected={false} onPress={()=>{closeMenu();onSeg('today');setSearching(true)}}/>
+        <Opt label={seg!=='projects'?'プロジェクト':'今日'} selected={false} onPress={()=>{closeMenu();setAdvanced(true);onSeg(seg!=='projects'?'projects':'today')}}/>
+        <Opt label="今日の予定とタスクを検索" selected={false} onPress={()=>{closeMenu();setAdvanced(true);onSeg('today');setSearching(true)}}/>
         <Opt label="しまったもの" selected={false} onPress={()=>{closeMenu();nav.openArchived()}}/>
-        {desk?<Opt label={suggestions?'提案を隠す':'秘書の提案を表示'} selected={false} onPress={()=>{closeMenu();onSeg('today');setSuggestions(v=>!v)}}/>:null}
+        {desk?<Opt label={suggestions?'提案を隠す':'秘書の提案を表示'} selected={false} onPress={()=>{closeMenu();setAdvanced(true);onSeg('today');setSuggestions(v=>!v)}}/>:null}
         <Opt label="秘書に話す" selected={false} onPress={()=>{closeMenu();nav.talk('予定とタスクについて: ')}}/>
         <Btn label="閉じる" onPress={closeMenu}/>
       </Sheet>
@@ -231,7 +241,7 @@ export function TasksHome({ desk,tasks, nav, seg, onSeg, onAdd, onSend, menu, cl
     </View>
   );
 }
-const denyOf = (d: Denied[]) => new Map(d.map(x => [x.itemId, x.message]));
+const denyOf = (d: Denied[]) => new Map(d.filter(x => !x.comment).map(x => [x.itemId, x.message]));
 function Empty({ state, onRetry, refreshing, onPull }: { state: string; onRetry: () => void; refreshing: boolean; onPull: () => void }) {
   const c = useColors();
   if (state === 'loading') return null;
@@ -297,6 +307,7 @@ export function TasksProject({ tasks, nav, projectId, onAdd, onSend, personal }:
   const {read}=useReceipts();
   const c = useColors();
   const m = tasks.main;
+  const [dragging,setDragging]=useState(false);
   const [projectView, setView] = useState<'list' | 'kanban' | 'cal'>('list');
   const view = personal ?? projectView;
   const [closed, setClosed] = useState<Set<string>>(new Set());
@@ -319,10 +330,14 @@ export function TasksProject({ tasks, nav, projectId, onAdd, onSend, personal }:
   if (!m) return <Empty state={tasks.state} onRetry={() => tasks.reload()} refreshing={refreshing} onPull={pull} />;
   if (project === null && projectId !== 'all') return <T style={{ padding: 24, textAlign: 'center', color: c.sub }}>このプロジェクトは見えなくなりました（公開をやめられたか、しまわれた）</T>;
   const loading = docs.length < ids.length;
-  const scoped = personal ? activeTasks(personalItems(all,m),read) : all;
+  const scoped = personal ? activeTasks(personalItems(all,m,view==='kanban'),read) : all;
   const plans = new Map(personalItems(all,m).filter(x=>x.work?.plan).map(x=>[x.id,x]));
   const tree = all.map(x=>withPersonalPlan(x,plans.get(x.id)));
-  const items = overlay(applyFilter(scoped, filter), tasks.pending).filter(i=>!personal || view==='cal' || i.kind==='task');
+  const boardTree=personal?scoped:tree;
+  const matching=applyFilter(scoped,filter);
+  const grouped=new Set(matching.filter(x=>plans.has(x.id)).map(x=>x.id));
+  const visible=matching.filter(x=>view!=='kanban'||!x.parentId||!grouped.has(x.parentId));
+  const items = overlay(visible.map(x=>withPersonalPlan(x,plans.get(x.id))), tasks.pending).filter(i=>!personal || view==='cal' || i.kind==='task');
   const deny = denyOf(tasks.denied);
   const nameOf = (pid: string) => m.projects.find(p => p.id === pid)?.name ?? '';
   const canAdd = projectId === 'all' ? true : !!project && project.role !== 'view';
@@ -338,7 +353,7 @@ export function TasksProject({ tasks, nav, projectId, onAdd, onSend, personal }:
   }
   return (
     <View style={{ flex: 1 }}>
-      <ScrollView key={view} automaticallyAdjustKeyboardInsets contentContainerStyle={{ paddingHorizontal: personal?19:12, paddingBottom: 16, gap: 10 }} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={pull} />}>
+      <ScrollView scrollEnabled={view!=='kanban'||!dragging} key={view} automaticallyAdjustKeyboardInsets contentContainerStyle={{ paddingHorizontal: personal?19:12, paddingBottom: 16, gap: 10 }} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={pull} />}>
         {project ? <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
           <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: project.color || c.sub }} />
           <T style={{ fontSize: 11.5, color: c.sub }}>{project.ownerUserId === m.me.userId ? '予定とタスク › プロジェクト' : '予定とタスク › 公開された物'}</T>
@@ -372,22 +387,14 @@ export function TasksProject({ tasks, nav, projectId, onAdd, onSend, personal }:
           </View>)}
           <T style={{ fontSize: 11.5, color: c.sub, textAlign: 'center' }}>▾ で開く・閉じる／長押しで 状態・期日 を変える（担当・優先度・ラベルは中身で）／並べ替えは PC で</T>
         </> : null}
-        {view === 'kanban' ? <>
-          <View style={{gap:22}}>
-            {kanbanColumns(items).filter(col=>col.items.length).map(col => (
-              <View key={col.status} style={{ gap: 9 }}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}><T weight="bold" style={{ fontSize: 12.5 }}>{col.label}</T><T style={{ fontSize: 12, color: c.sub }}>{col.items.length}</T></View>
-                {col.items.map(x => (
-                  <View key={x.id} style={{ gap: 2 }}>
-                    <T style={{ fontSize: 10.5, color: c.sub }} numberOfLines={1}>{parentPath(scoped, x, nameOf(x.projectId))}</T>
-                    <ItemRow x={x} today={today} labels={labels} flat={!!personal} compact deny={deny.get(x.id)} onOpen={() => nav.openItem(x)} onLong={openLong(x)} locked={lockedStep(x,tree)} />
-                  </View>
-                ))}
-              </View>
-            ))}
-          </View>
-          {!items.length&&!loading?<T>表示できる項目はありません</T>:null}
-        </> : null}
+        {view === 'kanban' ? <TaskBoard items={items} tree={boardTree} onDrag={setDragging} onSend={onSend} quick={setQuick}
+          renderCard={x=>x.work?.plan?
+            <View style={{paddingHorizontal:12}}><CaseSummary root={x} items={boardTree} open={nav.openItem}/></View>:
+            <View>
+              {x.parentId?<T style={{fontSize:12,color:c.sub,padding:9}} numberOfLines={2}>{parentPath(scoped,x,nameOf(x.projectId))}</T>:null}
+              <ItemRow x={x} today={today} labels={labels} compact deny={deny.get(x.id)} onOpen={()=>nav.openItem(x)}
+                onLong={x.work?undefined:openLong(x)} locked={lockedStep(x,tree)||parentPending(x,tree)}/>
+            </View>}/> : null}
         {view === 'cal' ? <>
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
             <Pressable onPress={() => setYm(y => shiftMonth(y, -1))} accessibilityRole="button" accessibilityLabel="前の月" hitSlop={8}><T style={{ fontSize: 18, color: c.accent }}>‹</T></Pressable>
@@ -570,6 +577,16 @@ export function TasksItem({ desk,tasks, nav, item, onSend, other, onOther, share
           <Head title="コメント"  n={d?.comments.length} />
           {d ? d.comments.map((cm, i) => <View key={i} style={{ gap: 1 }}><T style={{ fontSize: 11, color: c.sub }}>{`${cm.via === 'secretary' ? `秘書（${cm.by ?? ''}）` : cm.by ?? ''}・${timeLabel(cm.at)}`}</T><T style={{ fontSize: 13 }} selectable>{cm.body}</T></View>)
             : <T style={{ fontSize: 12, color: c.sub }}>{doc?.detailTrimmed ? 'このプロジェクトは大きいので、コメントは最近動いた物だけ載せています。PC で読めます' : 'コメントは最近動いた物だけ載せています。PC で読めます'}</T>}
+          {commentRows(tasks.pending, x.id).map(row =>
+            <View key={row.clientActionId} style={{ gap: 4 }}>
+              <T style={{ fontSize: 12, color: c.sub }}>{row.sending ? '送信中' : '受付済み・保存を確認中'}</T>
+              <T selectable>{row.comment}</T>
+            </View>)}
+          {tasks.denied.filter(row => row.itemId === x.id && row.comment).map(row =>
+            <View key={row.clientActionId} style={{ gap: 4 }}>
+              <T style={{ fontSize: 13, color: c.accent }}>{row.message}</T>
+              <T selectable>{row.comment}</T>
+            </View>)}
           {x.can.comment ? (
             <View style={{ flexDirection: 'row', gap: 6, alignItems: 'flex-end', borderTopWidth: 1, borderTopColor: c.line, paddingTop: 6 }}>
               <TextInput value={comment} onChangeText={setComment} multiline maxLength={10000} placeholder="コメントを書く" placeholderTextColor={c.sub} accessibilityLabel="コメントを書く"
@@ -672,17 +689,19 @@ export function AddSheet({ visible, main, projectId, onClose, onSend, onTalk }: 
   const today = main?.today.date || jstDate(Date.now());
   const [kind, setKind] = useState<'task' | 'event'>('task');
   const [title, setTitle] = useState('');
+  const [place,setPlace]=useState('');
   const [pid, setPid] = useState<string | null>(projectId);
   const [due, setDue] = useState<string | null>(null);
   const [date, setDate] = useState(today);
   const [start, setStart] = useState('10:00');
   const [len, setLen] = useState<number | 'all'>(60);
-  useEffect(() => { if (visible) { setTitle(''); setPid(projectId); setDue(null); setDate(today); setKind('task'); } }, [visible]);
+  useEffect(() => { if (visible) { setTitle(''); setPlace(''); setPid(projectId); setDue(null); setDate(today); setKind('task'); } }, [visible]);
   const writable = (main?.projects ?? []).filter(p => p.role !== 'view');
   const send = () => {
     const t = title.trim();
     if (!t) return;
     const base: Record<string, unknown> = { kind, title: t, ...(pid ? { projectId: pid } : {}) };
+    if (kind==='task' && !pid && place) base.placeCompanyId=place;
     if (kind === 'task') { if (due) base.dueDate = due; }
     else if (len === 'all') { base.startsAt = jstIso(date, '00:00'); base.allDay = true; }
     else { base.startsAt = jstIso(date, start); base.endsAt = new Date(Date.parse(jstIso(date, start)) + len * 60000).toISOString(); }
@@ -694,6 +713,10 @@ export function AddSheet({ visible, main, projectId, onClose, onSend, onTalk }: 
     <Sheet visible={visible} onClose={onClose}>
       <T weight="bold" style={{ fontSize: 15 }}>{kind === 'task' ? 'タスクを足す' : '予定を足す'}</T>
       <Seg items={[['task', 'タスク'], ['event', '予定']]} value={kind} onPick={v => setKind(v as 'task' | 'event')} />
+      {kind==='task'&&!pid&&main?.assignments?<><T>保存先</T><ScrollView automaticallyAdjustKeyboardInsets horizontal contentContainerStyle={{gap:6}}>
+        <FChip label="個人" on={!place} onPress={()=>setPlace('')}/>
+        {main.assignments.companies.filter(x=>x.expires>Date.now()).map(x=><FChip key={x.id} label={x.name} on={place===x.id} onPress={()=>setPlace(x.id)}/>)}
+      </ScrollView></>:null}
       <T style={{ fontSize: 12, color: c.sub }}>題</T>
       <TextInput value={title} onChangeText={setTitle} maxLength={500} placeholder="題" placeholderTextColor={c.sub} accessibilityLabel="題"
         style={{ borderWidth: 1, borderColor: c.line, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, color: c.ink, fontSize: 14 }} />

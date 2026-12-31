@@ -26,6 +26,11 @@ export function workView(links, companyId, owner = false) {
     const prev = current.get(row.itemId);
     if (!prev || row.at > prev.at) current.set(row.itemId, row);
   }
+  // 件との接続は子の件数を集計した後にも付く。PC と端末に古い完了候補を返さない。
+  const attach = (item,work) => ({
+    ...item, work,
+    ...(item.progress ? {progress:{...item.progress,askComplete:false}} : {}),
+  });
   const view = {
     visible: i => !hidden.has(i.id),
     // 隠すことと結び付きを付けることは、いつもこの 1 つの手順で掛ける（片方だけだと、別の会社の仕事の id が出る）
@@ -40,10 +45,10 @@ export function workView(links, companyId, owner = false) {
         const work = match ? record.work : { key: issueId ? 'issue:' + issueId : 'handoff:' + h.id, ...(issueId ? { issueId } : {}) };
         const state = h.state === 'finished' ? 'review' : h.state === 'cancelled' ? 'failed'
           : work.state || (h.state === 'claimed' ? 'queued' : 'working');
-        return { ...i, work: { ...work, state } };
+        return attach(i,{ ...work, state });
       }
       if (!record || record.handoff) return i;
-      return { ...i, work: record.work };
+      return attach(i,record.work);
     },
   };
   return view;

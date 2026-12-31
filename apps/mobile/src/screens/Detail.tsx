@@ -11,8 +11,10 @@ import { Seg } from './Seg';
 // Face ID は後の版（設計の段階の表）。外への送信・お金・取り消せない件は確かめの画面を挟む。
 // ⑤「決められない — 担当と話す」: 件を作った担当との話。カードの画面の下に「この件の話」を出し、そこで書ける。全部は話の画面で読む。
 // 2 回目からは同じ話の続きを開く（docs/design/2026-11-22-app-card-ux.md 2.3）。どのカードにも選択肢の外の終わらせ方がある（2.4）。
-import { useRef, useState, type ReactNode } from 'react';
-import { Linking, Pressable, ScrollView, TextInput, View } from 'react-native';
+import { useContext, useMemo, useRef, useState, type ReactNode } from 'react';
+import { namesForText, linkNames } from '../links';
+import { ExactText, LinkTitles, useOpenLink } from '../InlineLinks';
+import { Keyboard, Pressable, ScrollView, TextInput, View } from 'react-native';
 import { consentScope, readable, isGuarded, sectionTitle, type Card, type CardOption, type CardSection } from '../card';
 import { PREMISE_LINES, approvalEffects, detailLayout, isLongPremise, linesOf, type DetailItem, type Outgoing } from '../layout';
 import { displayMessages, MAX_TEXT, THINKING } from '../chat/logic';
@@ -23,7 +25,8 @@ import {
 import { prune, activeQuestions, ANSWERS_ACTION, answerInputs, isOutsideCard, missingOf, pickOf, setFree, toggle, type Picks } from '../outside-questions';
 import type { NotifyClient } from '../notify/client';
 import { useColors } from '../theme';
-import { Btn, Opt, Sec, Sheet, T } from '../ui';
+import { Recommendation, AnswerOption } from './AnswerOption';
+import { Btn, Sec, Sheet, T } from '../ui';
 import { Bubble } from '../chat/Bubble';
 
 type Values = { note?: string; inputs?: Record<string, string> };
@@ -39,8 +42,18 @@ export type Talk = {
 export function Detail({ card, taskTitle, steps, original, onAct, onBack, onClose, talk }: {
   card: Card; taskTitle?:string; steps?:ReactNode; original?: ReactNode; onAct: OnAct; onBack: () => void; onClose?: () => Promise<void>; talk?: Talk;
 }) {
+  const openLink = useOpenLink();
+  const linkTitle = useMemo(()=>namesForText([
+    card.title, card.summary, card.recommendation,
+    ...card.sections.flatMap(s=>[s.text,...(s.fields??[]).map(f=>f.value)]),
+    ...(card.questions??[]).flatMap(q=>[q.text,q.help,...(q.options??[]).flatMap(o=>[o.label,o.description])]),
+  ].join('\n'),undefined,[
+    ...(card.links??[]),
+    ...card.sections.flatMap(s=>s.url?[{label:s.url.label,url:s.url.href}]:[]),
+  ]),[card]);
   const revision = JSON.stringify([card.id,card.requestVersion]);
   const [pane, setPane] = useState('answer');
+  const [writingAnswer, setWritingAnswer] = useState(false);
   const failed=failureOf(card);
   const {refresh}=useReceipts();
   const uncertain=failed?.label==='回答の反映を確認できません';
@@ -53,7 +66,7 @@ export function Detail({ card, taskTitle, steps, original, onAct, onBack, onClos
   if(steps)tabs.splice(2,0,['steps','全工程']);
   const lay = detailLayout(card);
   // 回答・相談を行き来しても入力途中の文と選択を残す。相談を開くだけでは会話を作らない。
-  return <ConversationArea>
+  return <LinkTitles.Provider value={linkTitle}><ExactText.Provider value={card.risk==='external-send' && !lay.outgoing}><ConversationArea>
     <View style={{paddingHorizontal:16,paddingBottom:10}}>
       {taskTitle&&taskTitle!==card.title&&taskTitle!==lay.ask?<T weight="bold" numberOfLines={2} style={{fontSize:17,lineHeight:25,marginBottom:8}}>{taskTitle}</T>:null}
       <Seg items={tabs} value={pane} onPick={setPane}/>
@@ -68,8 +81,8 @@ export function Detail({ card, taskTitle, steps, original, onAct, onBack, onClos
         <T style={READ}>受付状況が分かるまで再送できません。最新の状態を取得してください。</T>
         <Btn label="最新の状態を取得" onPress={refresh}/>
         {talk?<Btn label="担当に相談する" onPress={()=>setPane('chat')}/>:null}
-      </ScrollView>:card.questions?.length ? <Questions key={revision} card={card} onAct={onAct} onBack={onBack}/> :
-        isChoice ? <Choice key={revision} source={()=>setPane('source')} card={card} onAct={onAct} onBack={onBack}/> : <Approval key={revision} card={card} onAct={onAct}/>}
+      </ScrollView>:card.questions?.length ? <Questions key={revision} onEdit={setWritingAnswer} card={card} onAct={onAct} onBack={onBack}/> :
+        isChoice ? <Choice key={revision} onEdit={setWritingAnswer} source={()=>setPane('source')} card={card} onAct={onAct} onBack={onBack}/> : <Approval key={revision} card={card} onAct={onAct}/>}
     </View>
     {pane==='source'?<ScrollView automaticallyAdjustKeyboardInsets contentContainerStyle={{paddingHorizontal:19,paddingVertical:12,gap:17}}>
       <Head card={card}/>
@@ -85,11 +98,11 @@ export function Detail({ card, taskTitle, steps, original, onAct, onBack, onClos
       {lay.details.map((item,i)=><View key={i} style={{gap:6}}>
         <T weight="bold">{item.label}</T><T selectable style={READ}>{item.text}</T>
       </View>)}
-      {card.links?.map(l=><Btn key={l.url} label={l.label} onPress={()=>Linking.openURL(l.url)}/>)}
+      {card.links?.map(l=><Btn key={l.url} label={linkTitle(l.url,l.label)} onPress={()=>openLink(l.url)}/>)}
     </ScrollView>:null}
     {pane==='steps'?<ScrollView contentContainerStyle={{padding:17,gap:16}}>{steps}</ScrollView>:null}
-    {talk?<CardTalk talk={talk} cardId={card.id} visible={pane==='chat'} show={()=>setPane('chat')}/>:null}
-  </ConversationArea>;
+    {talk?<CardTalk talk={talk} cardId={card.id} hideComposer={writingAnswer && pane==='answer'} visible={pane==='chat'} show={()=>setPane('chat')}/>:null}
+  </ConversationArea></ExactText.Provider></LinkTitles.Provider>;
 }
 
 // 一番上: 「会社 · 担当」と、件の状態（未解決・話の結論・最新にしています）
@@ -123,14 +136,14 @@ function TalkButton({ talk, label, quiet }: { talk?: Talk; label?: string; quiet
 }
 
 // 会話と入力を同じインスタンスで維持し、回答のタブからも直接書ける。
-export function CardTalk({talk,cardId,visible,show,blocked,notice,resolved}:{resolved?:string;blocked?:boolean;notice?:ReactNode;talk:Talk;cardId?:string;visible:boolean;show:()=>void}) {
+export function CardTalk({talk,cardId,visible,show,blocked,notice,resolved,hideComposer}:{hideComposer?:boolean;resolved?:string;blocked?:boolean;notice?:ReactNode;talk:Talk;cardId?:string;visible:boolean;show:()=>void}) {
   const c=useColors();
   const [text,setText]=useState('');
   const t=useThread({...talk,onThread:id=>talk.onStarted(id)});
   useVisibleThread(talk.bindingId,t.threadId,visible);
   const history=useHistory(t,visible);
   const shown=displayMessages(t.messages);
-  return <View style={visible?{flex:1}:undefined}>
+  return <View style={hideComposer?{display:'none'}:visible?{flex:1}:undefined}>
     {visible?<ScrollView {...history.props} contentContainerStyle={{paddingHorizontal:18,paddingBottom:10}} keyboardShouldPersistTaps="handled">
       {history.older}
       <T style={{color:c.sub,fontSize:13,lineHeight:21}}>{cardId?talk.name+'との会話です。ここで相談しても回答は確定しません。':'このタスクだけの会話です。'}</T>
@@ -140,7 +153,7 @@ export function CardTalk({talk,cardId,visible,show,blocked,notice,resolved}:{res
     </ScrollView>:null}
     {visible&&history.newer?<Btn label={`↓ 新しい発言 ${history.newer}`} onPress={history.end}/>:null}
     {notice}
-    <Composer {...talk} resolved={resolved} blocked={blocked} t={t} cardId={cardId} value={text} change={setText} placeholder={'この依頼を'+talk.name+'に相談'}
+    <Composer {...talk} visible={!hideComposer} resolved={resolved} blocked={blocked} t={t} cardId={cardId} value={text} change={setText} placeholder={'この依頼を'+talk.name+'に相談'}
       report={talk.onToast} send={async body=>{const ok=await t.send(body,talk.start);if(ok){show();history.end()}return ok}}/>
   </View>;
 }
@@ -228,18 +241,20 @@ function SendBox({ out }: { out: Outgoing }) {
   const c = useColors();
   const fields = [{ label: '宛先', value: out.to }, { label: '件名', value: out.subject }].filter(f => f.value);
   return (
-    <Sec title="送る物（承認すると、このまま送られます）" variant="warn">
+    <ExactText.Provider value={true}><Sec title="送る物（承認すると、このまま送られます）" variant="warn">
       {fields.length ? <Kv fields={fields} /> : null}
       <View style={{ backgroundColor: c.screen, borderWidth: 1, borderColor: c.line, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10 }}>
         <T selectable style={READ}>{out.body}</T>
       </View>
       {out.cut ? <T style={{ fontSize: 13, lineHeight: 20, color: c.urgent }}>本文は要約の上限（2000 字）で切れています。全文は担当と話して確かめてから承認してください</T> : null}
-    </Sec>
+    </Sec></ExactText.Provider>
   );
 }
 
 // 詳しく: 根拠・推奨理由・過去の近い判断・経緯・リンクは畳んだ箱の中（判断に要る物は上に出し、裏付けはここ）
 function MoreBox({ items, links = [] }: { items: DetailItem[]; links?: { label: string; url: string }[] }) {
+  const linkTitle = useContext(LinkTitles) ?? linkNames(links);
+  const openLink = useOpenLink();
   const c = useColors();
   const [open, setOpen] = useState(false);
   if (!items.length && !links.length) return null;
@@ -253,7 +268,7 @@ function MoreBox({ items, links = [] }: { items: DetailItem[]; links?: { label: 
           <T selectable style={READ}>{i.text}</T>
         </View>
       )) : null}
-      {open ? links.map(l => <Btn key={l.url} label={l.label} onPress={() => Linking.openURL(l.url)} />) : null}
+      {open ? links.map(l => <Btn key={l.url} label={linkTitle(l.url,l.label)} onPress={() => openLink(l.url)} />) : null}
     </Sec>
   );
 }
@@ -266,20 +281,23 @@ function Lines({ s }: { s: CardSection }) {
 
 // clamp: 選択肢より上に出す前提の節は、長ければ先頭の 3 行だけ出し「続きを見る」で開く（選択肢を画面の外へ押し下げない・TestFlight の指摘 F1・F2）
 function SectionView({ s, clamp }: { s: CardSection; clamp?: boolean }) {
+  const openLink = useOpenLink();
   const c = useColors();
   const [all, setAll] = useState(false);
+  const linkTitle = useContext(LinkTitles) ?? linkNames([]);
+  const verbatim = useContext(ExactText);
   const pre = s.kind === 'outgoing' || s.kind === 'original';
   const long = !!clamp && !pre && isLongPremise(s.text);
   const cut = long && !all;
   return (
-    <Sec title={sectionTitle(s)}>
+    <ExactText.Provider value={verbatim || s.kind === 'outgoing'}><Sec title={sectionTitle(s)}>
       {s.fields?.length ? <Kv fields={s.fields} /> : null}
       {pre
         ? <View style={{ backgroundColor: c.screen, borderWidth: 1, borderColor: c.line, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10 }}><T selectable style={READ}>{s.text}</T></View>
         : !s.text ? null : cut ? <T style={READ} numberOfLines={PREMISE_LINES}>{s.text}</T> : <Lines s={s} />}
       {long ? <Toggle open={all} onPress={() => setAll(v => !v)} label={all ? '畳む' : '続きを見る ›'} /> : null}
-      {s.url ? <Btn label={s.url.label} onPress={() => Linking.openURL(s.url!.href)} /> : null}
-    </Sec>
+      {s.url ? <Btn label={linkTitle(s.url.href,s.url.label)} onPress={() => openLink(s.url!.href)} /> : null}
+    </Sec></ExactText.Provider>
   );
 }
 
@@ -354,7 +372,7 @@ function Approval({ card, onAct }: { card: Card; onAct: OnAct; talk?: Talk }) {
       <Sheet visible={sheet === 'confirm'} onClose={() => {if(!lock.current)setSheet(null)}}>
         <T weight="bold" style={{ fontSize: 15 }}>{card.risk === 'external-send' ? `自分の名前で${to ? ` ${to} に` : ''}送ります` : card.risk === 'money' ? 'お金がかかる判断を承認します' : consent ? '閲覧に必要な規約への同意を承認します' : card.title}</T>
         <T style={{ color: c.sub, fontSize: 12.5 }}>{consent?'担当が同意し、契約書を取得・確認します。個別契約への合意は別途承認が必要です。':fx.approve}</T>
-        <ScrollView style={{maxHeight:160}}><T selectable style={READ}>{card.risk==='external-send'?detailLayout(card).outgoing?.subject||card.title:card.summary}</T></ScrollView>
+        <ExactText.Provider value={true}><ScrollView style={{maxHeight:160}}><T selectable style={READ}>{card.risk==='external-send'?detailLayout(card).outgoing?.subject||card.title:card.summary}</T></ScrollView></ExactText.Provider>
         {err ? <T style={{ color: c.urgent, fontSize: 12.5 }}>{err}</T> : null}
         <Btn label={busy?"送っています…":consent?"閲覧のための同意を承認":card.risk==="external-send"?"この本文の送信を承認":"承認する"} variant="primary" disabled={busy} onPress={() => run('approve')} />
         <Btn label="やめる" disabled={busy} onPress={() => setSheet(null)} />
@@ -373,7 +391,7 @@ function Approval({ card, onAct }: { card: Card; onAct: OnAct; talk?: Talk }) {
 
 // 選択だけでは送らず、確定した時だけ送る。理由が要る操作は理由の欄、外への送信・お金・取り消せない件は確かめを挟む。
 // 送っている間は押した選択肢に「送っています…」を出し、ほかは押せなくする。失敗は App が知らせに出す。
-function Choice({ card, onAct, onBack, source }: { source:()=>void; card: Card; onAct: OnAct; talk?: Talk; onBack?: () => void }) {
+function Choice({ card, onAct, onBack, source, onEdit }: { onEdit:(active:boolean)=>void; source:()=>void; card: Card; onAct: OnAct; talk?: Talk; onBack?: () => void }) {
   const c = useColors();
   const [inputs, setInputs] = useState<Record<string, string>>({});
   const [sending, setSending] = useState<string | null>(null);
@@ -413,13 +431,13 @@ function Choice({ card, onAct, onBack, source }: { source:()=>void; card: Card; 
         {lay.ask.includes('\n')?<T selectable style={READ}>{lay.ask.split('\n').slice(1).join('\n')}</T>:null}
         {/* 安全上必要な前提と送信内容は回答側にも全文を残す。 */}
         {(isGuarded(card)?lay.premise:facts.context)?<T selectable style={READ} numberOfLines={lay.premiseFold?PREMISE_LINES:undefined}>{isGuarded(card)?lay.premise:facts.context}</T>:null}
-        {!isGuarded(card)&&facts.reason?<T selectable style={READ}><T weight="bold">判断基準　</T>{facts.reason}</T>:null}
-        {!isGuarded(card)&&facts.next?<T selectable style={READ}><T weight="bold">回答後　</T>{facts.next}</T>:null}
+        {!isGuarded(card)&&facts.reason?<T selectable style={READ}>{'判断基準　'+facts.reason}</T>:null}
+        {!isGuarded(card)&&facts.next?<T selectable style={READ}>{'回答後　'+facts.next}</T>:null}
         {isGuarded(card)?secs.filter(isPremiseSection).map((s,k)=><SectionView key={k} s={s}/>):null}
         {!isGuarded(card)&&!lay.outgoing?card.sections.filter(s=>s.kind==='body' && /文案|返信案|送信案|下書き|本文[：:]|宛先[：:]/.test(s.text)).map((s,k)=><SectionView key={k} s={s}/>):null}
         {lay.outgoing?<SendBox out={lay.outgoing}/>:null}
         {isGuarded(card)?secs.filter(isAfterSection).map((s,k)=><SectionView key={k} s={s}/>):null}
-        {showRecommendationText(card) ? <T style={READ} numberOfLines={isGuarded(card)?undefined:2}>推奨　{card.recommendation}</T> : null}
+        {showRecommendationText(card) ? <Sec variant="rec"><Recommendation/><T style={READ}>{readable(card.recommendation)}</T></Sec> : null}
         <Pressable accessibilityRole="button" onPress={source} style={{minHeight:44,justifyContent:'center'}}>
           <T weight="bold" style={{color:c.green}}>▸ 依頼の原文と根拠を見る</T>
         </Pressable>
@@ -428,7 +446,7 @@ function Choice({ card, onAct, onBack, source }: { source:()=>void; card: Card; 
           <Sec title={TEXT_ANSWER_TITLE} variant="rec">
             <View style={{ gap: 8 }}>
               <T style={{ fontSize: 12, color: c.sub }}>この判断には押す選択肢が付いていません。答えを書いて送ると担当に届きます。</T>
-              <TextInput value={answer} onChangeText={setAnswer} multiline maxLength={MAX_TEXT} accessibilityLabel={TEXT_ANSWER_TITLE}
+              <TextInput onFocus={()=>onEdit(true)} onBlur={()=>onEdit(false)} value={answer} onChangeText={setAnswer} multiline maxLength={MAX_TEXT} accessibilityLabel={TEXT_ANSWER_TITLE}
                 placeholder="答えを書く" placeholderTextColor={c.sub}
                 style={{ minHeight: 70, maxHeight: 160, borderWidth: 1, borderColor: c.line, borderRadius: 10, padding: 8, backgroundColor: c.screen, color: c.ink, fontSize: 13, textAlignVertical: 'top' }} />
               {/* シートを開かずに送った時の失敗は、欄の近くに出す（シートの中の文は見えない） */}
@@ -446,14 +464,16 @@ function Choice({ card, onAct, onBack, source }: { source:()=>void; card: Card; 
               const description=card.actions.find(a=>a.id===o.id)?.description?.trim()||optionDescription(card,o);
               return <Pressable key={o.id} accessibilityRole="radio" accessibilityState={{checked,disabled:!!sending}}
                 onPress={()=>{pick(checked?null:o);setErr(null)}} disabled={!!sending}
-                style={{minHeight:58,borderWidth:1.5,borderColor:checked?c.accent:c.line,
-                  backgroundColor:checked?c.accent+'12':c.screen,borderRadius:14,padding:12,flexDirection:'row',gap:10}}>
+                style={{minHeight:58,borderWidth:1.5,borderColor:checked?c.accent:o.id===rec?c.green:c.line,
+                  backgroundColor:checked?c.accent+'12':o.id===rec?c.tint:c.screen,borderRadius:14,padding:12,flexDirection:'row',gap:10}}>
                 <View style={{width:21,height:21,borderRadius:11,borderWidth:1.5,borderColor:checked?c.accent:c.sub,alignItems:'center',justifyContent:'center',marginTop:2}}>
                   {checked?<View style={{width:11,height:11,borderRadius:6,backgroundColor:c.accent}}/>:null}
                 </View>
                 <View style={{flex:1,gap:6}}>
-                  <T weight="bold" style={{fontSize:16,lineHeight:24}}>{optionLabel(o, o.id === rec)}</T>
-                  {description?<T style={{fontSize:14,lineHeight:22,color:c.sub}} numberOfLines={checked||isGuarded(card)?undefined:2}>{description}</T>:null}
+                  {o.id===rec?<Recommendation/>:null}
+                  <T weight="bold" style={{fontSize:16,lineHeight:24}}>{optionLabel(o,false).replace(/[（(](推奨|recommended)[）)]$/i,'')}</T>
+                  {o.id===rec&&card.recommendationReason?<T style={{color:c.green}}>{readable(card.recommendationReason)}</T>:null}
+                  {description?<T style={{fontSize:14,lineHeight:22,color:c.sub}} numberOfLines={checked||o.id===rec||isGuarded(card)?undefined:2}>{description}</T>:null}
                 </View>
               </Pressable>
             })}
@@ -462,7 +482,7 @@ function Choice({ card, onAct, onBack, source }: { source:()=>void; card: Card; 
         ) : null}
         {opts.length ? (card.inputs ?? []).map(i => (
           <Sec key={i.id} title={inputTitle(i)}>
-            <TextInput value={inputs[i.id] ?? ''} onChangeText={t => setInputs(v => ({ ...v, [i.id]: t }))} multiline maxLength={i.maxLength}
+            <TextInput onFocus={()=>onEdit(true)} onBlur={()=>onEdit(false)} value={inputs[i.id] ?? ''} onChangeText={t => setInputs(v => ({ ...v, [i.id]: t }))} multiline maxLength={i.maxLength}
               placeholder={inputPlaceholder(i)} placeholderTextColor={c.sub} accessibilityLabel={inputTitle(i)}
               style={{ minHeight: 70, borderWidth: 1, borderColor: c.line, borderRadius: 10, padding: 8, backgroundColor: c.screen, color: c.ink, fontSize: 13, textAlignVertical: 'top' }} />
           </Sec>
@@ -475,12 +495,12 @@ function Choice({ card, onAct, onBack, source }: { source:()=>void; card: Card; 
           </Sec>
         ) : null}
         {isOutsideCard(card) && onBack ? <Btn label="後で" onPress={onBack} /> : null}
-      </ScrollView>
-      {opts.length?<View style={{paddingHorizontal:18,paddingVertical:10,gap:6}}>
+        {opts.length?<View style={{paddingVertical:12,gap:6}}>
         {err&&!sheet?<T style={{color:c.urgent}}>{err}</T>:null}
         <Btn variant="primary" style={{backgroundColor:c.action,borderColor:c.action,borderRadius:24}} disabled={!selected||missing||!!sending} onPress={()=>selected&&press(selected)}
           label={sending?'送っています…':!selected?'回答を送る':missing?'必須項目を入力してください':choiceStep(card,selected.id)==='send'?'回答を送る':'確認に進む'}/>
       </View>:null}
+      </ScrollView>
       <Sheet visible={sheet?.step === 'confirm'} onClose={() => {if(!lock.current)setSheet(null)}}>
         <T weight="bold" style={{ fontSize: 15 }}>{`「${sheet?.opt.label ?? ''}」で決めます`}</T>
         <T style={{ color: c.sub, fontSize: 12.5 }}>{card.risk === 'external-send' ? '外へ送られる判断です。全文を確かめてから押してください' : card.risk === 'money' ? 'お金がかかる判断です' : '取り消せない判断です'}</T>
@@ -503,7 +523,7 @@ function Choice({ card, onAct, onBack, source }: { source:()=>void; card: Card; 
 
 // 外の質問の 2〜4 問（mock: 外の仕組みの「スマホ」の 1 問 1 画面）。選択肢の大きいボタン（推奨の印）・その他（文字）・後で・次へ。
 // 最後の問いで「答えを送る」: 全部の問いがそろった時だけ押せる（足りない問いへ戻れる）。送るのは 1 回だけ
-function Questions({ card, onAct, onBack }: { card: Card; onAct: OnAct; onBack: () => void; talk?: Talk }) {
+function Questions({ card, onAct, onBack, onEdit }: { onEdit:(active:boolean)=>void; card: Card; onAct: OnAct; onBack: () => void; talk?: Talk }) {
   const c = useColors();
   const all = card.questions ?? [];
   const [i, setI] = useState(0);
@@ -519,7 +539,14 @@ function Questions({ card, onAct, onBack }: { card: Card; onAct: OnAct; onBack: 
   const empty = qs.every(item=>{const v=pickOf(picks,item);return !v.sel.length && !v.free.trim();});
   const last = i >= qs.length - 1;
   const scroll = useRef<ScrollView>(null);
-  const go = (index:number) => { setI(index); setErr(null); scroll.current?.scrollTo({y:0,animated:false}); };
+  const input = useRef<TextInput>(null);
+  const editorY = useRef(0);
+  const showEditor = () => {
+    if(input.current?.isFocused()) scroll.current?.scrollTo({y:Math.max(0,editorY.current-10),animated:false});
+  };
+  const editLabel = q.freeLabel?.match(/^「(.+?)」を選ぶ時だけ/);
+  const title = editLabel ? editLabel[1] : q.freeLabel || '自分の言葉で答える';
+  const go = (index:number) => { Keyboard.dismiss(); onEdit(false); setI(index); setErr(null); scroll.current?.scrollTo({y:0,animated:false}); };
   const choose = (id:string) => setPicks(prev=>prune(all,toggle(prev,q,id)));
   const instruction = q.optional ? '任意・空欄でも進めます' : !q.options.length ? '回答を入力してください' :
     q.multiSelect ? '複数選択可　'+p.sel.length+'項目を選択中' : q.allowFreeText ? '1つ選ぶか、入力してください' : '1つ選んでください';
@@ -530,42 +557,52 @@ function Questions({ card, onAct, onBack }: { card: Card; onAct: OnAct; onBack: 
   };
   return (
     <View style={{ flex: 1 }}>
-      <ScrollView ref={scroll} contentContainerStyle={{ paddingHorizontal: 12, paddingBottom: 14, gap: 10 }} keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive">
+      <ScrollView ref={scroll} onLayout={showEditor} style={{flex:1}} contentContainerStyle={{ paddingHorizontal: 17, paddingTop: 8, paddingBottom: 28, gap: 14 }} keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive">
         {card.status&&card.status.state!=='open'?<Head card={card}/>:null}
         {qs.length>1?<T style={{fontSize:14,color:c.sub}}>質問 {i+1} / {qs.length}</T>:null}
         <T weight="bold" style={{fontSize:19,lineHeight:28}}>{readable(q.text)}</T>
         {q.help?<T selectable style={READ}>{readable(q.help)}</T>:<>
           {facts.context&&facts.context!==q.text?<T selectable style={READ}>{facts.context}</T>:null}
-          {facts.reason?<T style={READ}>判断基準　{facts.reason}</T>:null}
-          {facts.next?<T style={READ}>回答後　{facts.next}</T>:null}
+          {facts.reason?<T selectable style={READ}>{'判断基準　'+facts.reason}</T>:null}
+          {facts.next?<T selectable style={READ}>{'回答後　'+facts.next}</T>:null}
         </>}
         <T weight="bold" style={{color:c.green}}>{instruction}</T>
+        {!q.recommended&&!q.recommendFree&&q.options.length>1?
+          <T style={{color:c.sub}}>{editLabel&&q.freeIsChoice&&q.options.some(o=>o.label==='含める')&&q.options.some(o=>o.label==='省く')?'推奨の指定なし。原文を残すか省くかを選び、書き換える場合は下に入力してください。':'担当からの推奨指定はありません。'}</T>:null}
         <View style={{ gap: 8 }}>
-          {q.options.map((o, k) => (
-            <Opt multi={q.multiSelect} key={o.id} label={`${q.multiSelect?(p.sel.includes(o.id)?'☑':'□'):String(k+1)+'.'} ${o.label}${q.recommended === o.id ? '（推奨）' : ''}`}
-              note={[q.recommended === o.id ? 'AI の推奨' : '', o.description ?? ''].filter(Boolean).join('・') || undefined}
+          {q.options.map(o => (
+            <AnswerOption multi={q.multiSelect} key={o.id} label={o.label} emphasis={q.recommended===o.id}
+              note={o.description} reason={q.recommended===o.id?q.recommendationReason:undefined}
               selected={p.sel.includes(o.id)} disabled={sending} onPress={() => choose(o.id)} />
           ))}
         </View>
         {q.allowFreeText ? (
-          <Sec title={q.freeLabel || 'その他（自分の言葉で答える）'}>
-            <TextInput editable={!sending} value={p.free} onChangeText={t => setPicks(v => prune(all,setFree(v, q, t)))} multiline maxLength={5000} placeholder={q.freePlaceholder || '答えを書く'} placeholderTextColor={c.sub}
-              style={{ minHeight: 60, borderWidth: 1, borderColor: c.line, borderRadius: 10, padding: 8, backgroundColor: c.screen, color: c.ink, fontSize: 14, textAlignVertical: 'top' }} />
-          </Sec>
+          <View onLayout={e=>{editorY.current=e.nativeEvent.layout.y}}
+            style={{gap:7,borderRadius:14,padding:13,backgroundColor:c.card,borderWidth:1.5,
+              borderColor:p.free.trim()?c.accent:q.recommendFree?c.green:c.line}}>
+            {q.recommendFree?<Recommendation/>:null}
+            <T weight="bold" style={{fontSize:16,lineHeight:24}}>{title}</T>
+            {q.recommendFree&&q.recommendationReason?<T>{readable(q.recommendationReason)}</T>:null}
+            {q.freeIsChoice&&q.options.length?<T style={{color:c.sub}}>入力すると上の選択が外れ、入力文が回答になります。</T>:null}
+            <TextInput key={q.id} ref={input} onFocus={()=>{onEdit(true);showEditor()}} onBlur={()=>onEdit(false)} accessibilityLabel={title} editable={!sending}
+              value={p.free} onChangeText={t => setPicks(v => prune(all,setFree(v, q, t)))} multiline maxLength={5000}
+              placeholder={q.freePlaceholder || '答えを書く'} placeholderTextColor={c.sub}
+              style={{ minHeight: 86, maxHeight: 156, borderWidth: 1, borderColor: c.line, borderRadius: 10, padding: 10, backgroundColor: c.screen, color: c.ink, fontSize: 16, textAlignVertical: 'top' }} />
+          </View>
         ) : null}
         {card.sections.filter(s => s.kind === 'steps').map((s, k) => <SectionView key={k} s={s} />)}
-      </ScrollView>
-      <ActionBar>
-        {err ? <T style={{ color: c.urgent, fontSize: 12.5 }}>{err}</T> : null}
-        {missing.includes(i)?<T style={{color:c.sub,fontSize:14}}>{q.options.length?'選択すると進めます':'入力すると進めます'}</T>:null}
-        <View style={{ flexDirection: 'row', gap: 8 }}>
-          {i>0?<Btn style={{flex:1}} label="前へ" disabled={sending} onPress={()=>go(i-1)}/>:null}
-          <Btn style={{ flex: 1 }} label="送らず戻る" disabled={sending} onPress={onBack} />
+        <View style={{gap:10,paddingTop:15,borderTopWidth:1,borderColor:c.line}}>
+          {err ? <T style={{ color: c.urgent }}>{err}</T> : null}
+          {missing.includes(i)?<T style={{color:c.sub}}>この設問に回答すると進めます</T>:null}
           {last
-            ? <Btn style={{ flex: 2 }} variant="primary" label={sending?'送っています…':'回答を送る'} disabled={sending || empty || !!missing.length} onPress={send} />
-            : <Btn style={{ flex: 2 }} variant="primary" label="次へ" disabled={sending||missing.includes(i)} onPress={()=>go(i+1)} />}
+            ? <Btn variant="primary" label={sending?'送っています…':'回答を送る'} disabled={sending || empty || !!missing.length} onPress={send} />
+            : <Btn variant="primary" label="次へ" disabled={sending||missing.includes(i)} onPress={()=>go(i+1)} />}
+          <View style={{flexDirection:'row',gap:10}}>
+            {i>0?<Btn style={{flex:1}} label="前へ" disabled={sending} onPress={()=>go(i-1)}/>:null}
+            <Btn style={{flex:1}} label="送らず戻る" disabled={sending} onPress={onBack} />
+          </View>
         </View>
-      </ActionBar>
+      </ScrollView>
     </View>
   );
 }

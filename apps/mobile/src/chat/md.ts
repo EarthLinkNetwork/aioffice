@@ -1,3 +1,4 @@
+import { parts, displayParts } from '../links.ts';
 // 会話の画面の標準 3-3: 担当の書いた Markdown を塊に分ける。web の課題の会話（plugins/board/src/case-lib.mjs の mdBlocks・mdInline）と同じ分け方
 // （同じ結果になることは test/app-chat-md.test.mjs で見る）。文字は全部「文字」として扱い、HTML としては解釈しない。
 export type Block =
@@ -41,17 +42,19 @@ export function mdBlocks(text: string): Block[] {
   return out;
 }
 
-// 行の中の **太字**・`コード`・リンク（[名前](https://…) とそのままの https://…）。リンクは https だけ（ほかの形は文字のまま）
-const SPAN = /\*\*([^*\n]+)\*\*|`([^`\n]+)`|\[([^\]\n]+)\]\((https:\/\/[^\s)]+)\)|(https:\/\/[^\s<>"'`、。「」（）()]+)/g;
-export function mdInline(text: string): Inline[] {
-  const out: Inline[] = [], s = String(text ?? '');
-  let last = 0;
-  for (const m of s.matchAll(SPAN)) {
-    if (m.index > last) out.push({ t: 'text', v: s.slice(last, m.index) });
-    last = m.index + m[0].length;
-    out.push(m[1] != null ? { t: 'b', v: m[1] } : m[2] != null ? { t: 'code', v: m[2] } : m[3] != null ? { t: 'link', v: m[3], url: m[4] } : { t: 'link', v: m[5], url: m[5] });
+// URL 本体を先に分け、署名の一部を Markdown の記号として消費しない。
+export function mdInline(text: string, compact = false, issueUrl?: string, names?: Parameters<typeof displayParts>[3]): Inline[] {
+  const out: Inline[] = [];
+  for (const part of compact ? displayParts(text,issueUrl,false,names) : parts(text,issueUrl)) {
+    if (part.t === 'link') { out.push({t:'link',url:part.url,v:part.v}); continue; }
+    let last=0;
+    for (const m of part.v.matchAll(/\*\*([^*\n]+)\*\*|`([^`\n]+)`/g)) {
+      if (m.index>last) out.push({t:'text',v:part.v.slice(last,m.index)});
+      out.push(m[1]!=null ? {t:'b',v:m[1]} : {t:'code',v:m[2]});
+      last=m.index+m[0].length;
+    }
+    if (last<part.v.length) out.push({t:'text',v:part.v.slice(last)});
   }
-  if (last < s.length) out.push({ t: 'text', v: s.slice(last) });
   return out;
 }
 

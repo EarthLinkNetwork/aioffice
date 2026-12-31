@@ -77,11 +77,12 @@ test('ready でなければ upgrade で起こし直す', async () => {
   assert.deepEqual(host.calls, ['plugin upgrade aioffice.office']);
 });
 
-test('置き場が違えば外して入れ直す', async () => {
+test('置き場が違えば元の登録を保ち停止する', async () => {
   const root = tmp(), data = tmp(); bundle(root, 'office', 'aioffice.office', 'b1');
   const host = fakeHost({ installed: [{ pluginKey: 'aioffice.office', status: 'ready', packagePath: '/old/place' }] });
-  await make(host, root, data).ensure();
-  assert.deepEqual(host.calls, ['plugin uninstall aioffice.office', 'plugin install --local']);
+  const rec = await make(host, root, data).ensure();
+  assert.deepEqual(host.calls, []);
+  assert.equal(rec['aioffice.office'].error, 'package_path_conflict');
 });
 
 test('本体が起きなければ入れずに failed を記録する（起動は止めない）', async () => {
@@ -113,6 +114,7 @@ test('upgrade の CLI が失敗したら、前の版が ready のままでも fa
   fs.writeFileSync(path.join(dir, 'BUILD_ID'), 'b2');
   const inner = host.runCli; host.runCli = async (b, a) => (a[1] === 'upgrade' ? (host.calls.push('plugin upgrade x'), { ok: false, out: '', err: 'capability escalation' }) : inner(b, a));
   const rec = await make(host, root, data).ensure();
+  assert.equal(rec['aioffice.office'].revokeOnly, true);
   assert.deepEqual([rec['aioffice.office'].status, rec['aioffice.office'].error, rec['aioffice.office'].buildId], ['failed', 'install_failed', 'b1']);
   host.runCli = inner; host.calls.length = 0;
   const rec2 = await make(host, root, data).ensure();
@@ -153,6 +155,7 @@ test('本体が遅くて failed を書いた後でも、同じ中身が ready �
   host.calls.length = 0;
   const rec = await make(host, root, data).ensure();
   assert.deepEqual(host.calls, []);
+  assert.notEqual(rec['aioffice.office'].revokeOnly, true);
   assert.deepEqual([rec['aioffice.office'].status, rec['aioffice.office'].error, rec['aioffice.office'].buildId], ['ready', null, 'b1']);
 });
 
@@ -163,4 +166,70 @@ test('同梱版と稼働版が違うと ready でも更新済みにせず、同�
   const h=fakeHost({installed:[{pluginKey:'aioffice.office',version:'1.1.0',status:'ready',packagePath:dir}]});
   const installer=make(h,root,data);assert.notEqual(installer.readRecord()["aioffice.office"]?.status,"ready");const r=await installer.ensure();
   assert.equal(r['aioffice.office'].status,'failed');assert.equal(r.old,undefined);
+});
+
+test('追加の同梱物は指定したものだけ初回導入し、指定を外しても登録を消さない', async () => {
+  const root = tmp(), data = tmp(), host = fakeHost();
+  for (const name of ['tasks', 'mobile']) {
+    const dir = bundle(root, name, 'aioffice.' + name, 'b1');
+    fs.writeFileSync(path.join(dir, 'OPTIONAL'), '1');
+  }
+  const run = (enabled = []) => createPluginInstaller({
+    pcUrl: 'http://localhost', pluginsDir: root, dataDir: data, enabled, ...host,
+  }).ensure();
+  assert.deepEqual(await run(), {}, '未導入の任意プラグインは監視しない');
+  assert.equal(host.calls.length, 0);
+  await run(['tasks']);
+  assert.deepEqual([...host.plugins.keys()], ['aioffice.tasks']);
+  assert.equal((await run())['aioffice.tasks'].revokeOnly, true);
+  assert.equal(host.calls.length, 1);
+  assert.equal(host.plugins.size, 1);
+});
+
+test('管理者が停止した登録は自動で起動しない', async () => {
+  const root = tmp(), data = tmp(), dir = bundle(root, 'office', 'aioffice.office', 'b1');
+  const host = fakeHost({ installed: [{ pluginKey: 'aioffice.office', status: 'disabled', packagePath: dir }] });
+  const result = await make(host, root, data).ensure();
+  assert.deepEqual(host.calls, []);
+  assert.equal(result['aioffice.office'].status, 'disabled');
+});
+
+test('登録元不明の同名パッケージを更新しない', async () => {
+  const root = tmp();
+  bundle(root, 'office', 'aioffice.office', 'new');
+  const host = fakeHost({ installed: [{ pluginKey: 'aioffice.office', status: 'ready', packagePath: null }] });
+  const record = await make(host, root, tmp()).ensure();
+  assert.deepEqual(host.calls, []);
+  assert.equal(record['aioffice.office'].error, 'package_path_conflict');
+});
+
+test('更新拒否直後の一覧障害から復帰し、同じ登録元の旧版だけ降格を反映する', async () => {
+  for (const moved of [false,true]) {
+    const root = tmp(), dir = bundle(root, 'mobile', 'aioffice.mobile', 'b2');
+    const host = fakeHost({installed:[{pluginKey:'aioffice.mobile',status:'ready',packagePath:dir}]});
+    const fetch = host.fetchFn;
+    let offline = false, attempts = 0;
+    host.fetchFn = async url => offline ? {ok:false,status:503} : fetch(url);
+    host.runCli = async () => {
+      attempts++;
+      offline = true;
+      return {ok:false,err:'introduces new capabilities that require approval',out:''};
+    };
+    const installer = make(host, root, tmp());
+    await installer.ensure();
+    await installer.refreshRevocations();
+    assert.ok(!installer.readRecord()['aioffice.mobile'].revokeOnly);
+    offline = false;
+    const installed = host.plugins.get('aioffice.mobile');
+    installed.status = 'loading';
+    await installer.refreshRevocations();
+    assert.ok(!installer.readRecord()['aioffice.mobile'].revokeOnly);
+    if (moved) installed.packagePath = '/external';
+    installed.status = 'ready';
+    await installer.refreshRevocations();
+    const row = installer.readRecord()['aioffice.mobile'];
+    assert.equal(Boolean(row.revokeOnly),!moved);
+    assert.equal(row.error,'approval_required');
+    assert.equal(attempts,1);
+  }
 });

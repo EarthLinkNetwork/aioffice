@@ -435,9 +435,14 @@ export async function briefOne(deps, { companyId, cfg, roster, briefIssueId, now
 
 // 同じ会社の見張りを重ねない（重なった回は飛ばす。表の一意の行が最後の守り）
 const running = new Set();
+import { refreshAssignments } from './assignments.mjs';
 export async function tick({ input, cfg, roster }, deps) {
   const b = input?.body && typeof input.body === 'object' ? input.body : {};
   const mode = b.mode == null ? 'round' : b.mode;
+  if (mode === 'assignments' && input.companyId) {
+    try { return ok({assigned:await refreshAssignments(deps,input.companyId)}); }
+    catch { return fail({status:503,code:'failed',reason:'assignments unavailable'}); }
+  }
   if (mode !== 'round' && mode !== 'brief') return fail({ status: 400, code: 'bad_input', field: 'mode', reason: 'round or brief' });
   const companyId = String(input?.companyId || '');
   const key = `${companyId}|${mode}`;

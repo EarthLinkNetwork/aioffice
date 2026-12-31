@@ -58,7 +58,7 @@ export function Secretary({ x, talkId }) {
 export function TaskBoard({ x }) {
   if (x.today.data === undefined) return waiting(x.today);
   return x.today.data === null ? card(h(Muted, null, '「予定とタスク」の plugin（aioffice.tasks）が入っていません。')) : h('div', null,
-    h(Muted, null, 'あなた個人のタスクです。スマホのアプリの「予定とタスク」と同じ中身です。自分で足したタスクは、どの会社を開いても出ます。AI の担当の仕事の写しは、その会社を開いた時に出ます。担当の仕事の全部は「会社」の「AI の仕事」にあります。'), h(TasksPage, { host: jumps(x) }));
+    h(Muted, null, '右上で会社を切り替えられます。個人の用事と各社の担当をまとめて見るには「自分のすべて」を選んでください。'), h(TasksPage, { host: jumps(x) }));
 }
 // タスクの画面からの飛び先（この画面の受信箱・秘書の話）。hasInbox は、一覧を読めていない・一部だけの時は null（在るか分からない）
 const jumps = x => ({

@@ -26,8 +26,14 @@
 !plugins/relay
 !plugins/rules
 !plugins/question-intake
-# 秘書が取り込む board の部品の file だけ（board の plugin は image に入れない）
-!plugins/board/src/case-lib.mjs
-!plugins/board/src/thread-lib.mjs
+!plugins/ai-company
+!plugins/board
+!plugins/tasks
+!plugins/mobile
+!plugins/watch
+!plugins/product-labels.mjs
+!plugins/card-judge.mjs
+!apps/mobile/src/tasks/logic.ts
+!apps/mobile/src/chat/desk.ts
 plugins/*/dist
 plugins/*/node_modules

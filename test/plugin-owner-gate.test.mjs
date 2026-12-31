@@ -7,14 +7,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ROUTES, gateRoute, isOwner } from '../plugins/owner-gate.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const OPTIONAL = ['ai-company', 'board', 'tasks', 'mobile', 'watch'];
 const PUBLIC = ['office', 'design', 'notify', 'library', 'secretary', 'relay', 'rules', 'question-intake']; // 公開の image に入る plugin（Dockerfile の段と同じ）
 
-test('公開の plugin の manifest の口は、どれも表のどこか 1 つに入る・jobs と webhooks を出さない・設定に ownerUserIds がある', async () => {
+test('公開の plugin の manifest の口は、どれも表のどこか 1 つに入る・定期処理は選択制の見張りだけ・webhooks を出さない・設定に ownerUserIds がある', async () => {
   const df = fs.readFileSync(path.join(root, 'packages/aioffice/Dockerfile'), 'utf8');
-  assert.match(df, new RegExp(`for p in ${PUBLIC.join(' ')};`), '表の plugin と image の plugin が同じ');
-  for (const d of PUBLIC) {
+  assert.match(df, new RegExp(`for p in ${[...PUBLIC, ...OPTIONAL].join(' ')};`), '表の plugin と image の plugin が同じ');
+  for (const d of [...PUBLIC, ...OPTIONAL]) {
     const m = (await import(pathToFileURL(path.join(root, 'plugins', d, 'src', 'manifest.mjs')).href)).default;
-    assert.ok(!m.jobs?.length, `${d}: jobs を出さない（担当を時間で起こす道を作らない）`);
+    if (d === 'watch') assert.deepEqual(m.jobs.map(j => j.jobKey).sort(), ['deadline', 'external-done', 'send-proof']);
+    else assert.ok(!m.jobs?.length, `${d}: jobs を出さない（担当を時間で起こす道を作らない）`);
     assert.ok(!m.webhooks?.length, `${d}: webhooks を出さない`);
     const routes = m.apiRoutes || [];
     if (!routes.length) continue;
@@ -26,7 +28,8 @@ test('公開の plugin の manifest の口は、どれも表のどこか 1 つ�
       assert.equal(r.auth === 'agent', where[0] === 'agent', `${m.id} ${r.routeKey}: 担当の口は auth agent だけ`);
     }
     for (const k of ['member', 'agent', 'owner']) for (const rk of t[k]) assert.ok(routes.some(r => r.routeKey === rk), `${m.id} の表の ${rk} は manifest にある`);
-    const w = fs.readFileSync(path.join(root, 'plugins', d, 'src', 'worker.mjs'), 'utf8');
+    const w = fs.readFileSync(path.join(root, 'plugins', d, 'src', ({ tasks: 'dispatch.mjs', watch: 'jobs.mjs' })[d] || 'worker.mjs'), 'utf8');
+    if (d === 'tasks') { assert.match(w, /gateRoute\(PLUGIN_ID,/); continue; }
     assert.match(w, new RegExp(`gateRoute\\('${m.id.replace('.', '\\.')}'`), `${m.id}: worker の入口で gateRoute を通す`);
   }
 });
