@@ -3,8 +3,7 @@
 この repo の開発・CI・container runtime の Node.js を、最新の長期サポート版 **26.15.1** に統一した。
 
 ## 背景
-- user の決定（2026-12-30）:「長期サポートが 26 前提であれば、26 に全部上げて再テストして揃えるべき」。
-- 先行例: local-commander#5058 / promptflow#4180 / kale#373。
+- 最新の長期サポート版が 26 系に移ったため、開発・CI・container runtime の Node を 26 系へ統一する。
 
 ## 変えた場所
 
