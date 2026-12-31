@@ -23,7 +23,7 @@ Paperclip の会社と本人を認証の結果から決める。外部の接続�
 
 ## 起動
 
-Node.js 24 で公開版のルートから実行する。[設定例](../packages/library-mcp/config.example.json) をリポジトリの外にコピーし、コンテナ名、専用の HTTPS オリジン（末尾のスラッシュなし）、待ち受けポート、各接続先を設定する。
+Node.js 26 で公開版のルートから実行する。[設定例](../packages/library-mcp/config.example.json) をリポジトリの外にコピーし、コンテナ名、専用の HTTPS オリジン（末尾のスラッシュなし）、待ち受けポート、各接続先を設定する。
 
 ```sh
 cd packages/library-mcp
