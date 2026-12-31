@@ -2,7 +2,9 @@
 # build: repo の直下で `docker build -f packages/aioffice/Dockerfile -t aioffice:dev .`
 # 起動の正式の行は packages/aioffice/RUN.txt にだけ書く
 # 版は全部固定する（base image は digest・本体と Codex は runtime/package-lock.json）。版上げは package の版上げとして CI を通す
-ARG NODE_IMAGE=node:24-bookworm@sha256:9d266751ca3d7fdbe651c878ffd5ad0a42fed49a18c283509267c97f025b7496
+# Node は 26.15.1（長期サポート・repo 全体で統一）。土台は bookworm（Debian 12）を名指しで維持する
+# （node:26-slim の既定は Debian 13/trixie に変わったため、ネイティブ依存の土台を変えない）。
+ARG NODE_IMAGE=node:26.15.1-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be
 
 # ---- 段 1（配らない）: 本体と Codex を入れ、独自の許諾の部品を stub に替え、許諾の一覧を作る ----
 # 本物の @cursor/sdk・@anthropic-ai/claude-agent-sdk はこの段の層にだけ入り、最後の image の層には入らない

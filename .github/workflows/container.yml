@@ -29,9 +29,9 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      # GitHub の runner では段を host で直に回すので、e2e の node を 24 にそろえる
+      # GitHub の runner では段を host で直に回すので、e2e の node を 26.15.1 にそろえる
       - uses: actions/setup-node@v7
-        with: { node-version: 24 }
+        with: { node-version: '26.15.1' }
       # 移し替えと戻しの e2e（test/e2e/migrate-auth.e2e.mjs）のため、前の版（ログインの無い形）の source を取り出す。commit は test/e2e/migrate-from.sha に固定する
       # その commit は親の無い 1 commit（前の版の木だけ・履歴なし）で、tag test/migrate-from に置く（repo を 1 commit の履歴で作り直した時・2026-11-25）
       - name: 前の版の source

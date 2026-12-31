@@ -14,7 +14,7 @@
 //   resetsAt: 週の窓の epoch 秒（既定 1795078800 = 2026-11-19T09:00:00Z・実測 4）。上限の文の「resets …」もこの値から作る
 //   runSeconds: rate_limit_event と assistant の行を出した後、result の前に走り続ける秒数（追加料金の印が出た長い run・既定 0）
 // env: AIO_STUB_MODE・AIO_STUB_UTILIZATION・AIO_STUB_FIVE_HOUR・AIO_STUB_RESETS_AT・AIO_STUB_RUN_SECONDS は file の値より先に使う
-// import も require も使わない（拡張子の無い file は、置き場の package.json の type で ESM にも CommonJS にもなる。node 24 の getBuiltinModule はどちらでも動く）
+// import も require も使わない（拡張子の無い file は、置き場の package.json の type で ESM にも CommonJS にもなる。node 26 の getBuiltinModule はどちらでも動く）
 const fs = process.getBuiltinModule('node:fs');
 const path = process.getBuiltinModule('node:path');
 const crypto = process.getBuiltinModule('node:crypto');
