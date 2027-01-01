@@ -16,7 +16,7 @@ test('長いURLは表示だけを短くし、7件の表示・再読込・原文�
   const links=parts.filter(x=>x.t==='link');
   assert.equal(new Set(links.map(x=>x.v)).size,7);
   assert.deepEqual(links.map(x=>x.url),urls);
-  assert.ok(links.every(x=>x.v.includes('docs.example.org') && !x.v.includes('sig=')));
+  assert.deepEqual(links.map(x=>x.v),urls.map((_,i)=>'docs.example.org '+(i+1)+' ↗'));
   assert.deepEqual(displayParts(JSON.parse(JSON.stringify(text))),parts);
   assert.equal(displayParts(text,undefined,true).map(x=>x.v).join(''),text);
 });

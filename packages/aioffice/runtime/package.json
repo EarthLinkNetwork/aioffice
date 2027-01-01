@@ -6,8 +6,5 @@
   "dependencies": {
     "@openai/codex": "0.169.0",
     "paperclipai": "2026.1001.0"
-  },
-  "overrides": {
-    "better-auth": "1.7.7"
   }
 }
