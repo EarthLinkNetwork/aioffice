@@ -21,7 +21,7 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
       - name: 版の形と、tag の commit が main にあることを確かめる
         id: v
@@ -56,8 +56,9 @@ jobs:
         env:
           VERSION: ${{ needs.gate.outputs.version }}
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
         run: |
-          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
           trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
           # 「無い」と読むのは registry が not found を返した時だけ。読めない（一時の失敗・認証）時は止める
           if out=$(docker buildx imagetools inspect "$IMAGE:$VERSION" 2>&1); then echo "$IMAGE:$VERSION はもう出ている（出した版は書き換えない）"; exit 1; fi
@@ -89,10 +90,13 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
-      - uses: actions/setup-node@v7
-        with: { node-version: '26.15.1' }
+      # setup-node の package-manager-cache は既定 true で、package.json が packageManager を宣言すると
+      # 自動で cache が有効になる。この smoke job は release 経路なので、将来 package.json が変わっても
+      # cache を汚されないよう package-manager-cache: false を明示して自動 cache を止める（cache-poisoning 対策）。
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with: { node-version: '26.15.1', package-manager-cache: false }
       - name: ログインせずに digest で取り、記事の起動の 1 行で起動して英語の wizard を通す
         env:
           DIGEST: ${{ needs.publish.outputs.digest }}
@@ -138,12 +142,13 @@ jobs:
           VERSION: ${{ needs.gate.outputs.version }}
           DIGEST: ${{ needs.publish.outputs.digest }}
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
         run: |
           anon=$(curl -fsSL "https://ghcr.io/token?scope=repository:earthlinknetwork/aioffice:pull" | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).token)")
           top=$(curl -fsSL -H "Authorization: Bearer $anon" "https://ghcr.io/v2/earthlinknetwork/aioffice/tags/list?n=1000" \
             | node -e "const t=JSON.parse(require('fs').readFileSync(0,'utf8')).tags||[];const v=t.filter(x=>/^\d+\.\d+\.\d+$/.test(x)).sort((a,b)=>{const p=a.split('.').map(Number),q=b.split('.').map(Number);return p[0]-q[0]||p[1]-q[1]||p[2]-q[2]});console.log(v.pop()||'')")
           if [ "$top" != "$VERSION" ]; then echo "一番新しい版は $top なので latest は付け替えない"; exit 0; fi
-          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
           trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
           # 版の tag でなく、smoke が試した index の digest から付ける（smoke の後に :<版> が付け替えられても、試していない物を latest にしない）
           echo "$DIGEST" | grep -Eq '^sha256:[0-9a-f]{64}$' || { echo "index の digest が無い"; exit 1; }

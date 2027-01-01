@@ -25,12 +25,12 @@ jobs:
       # PR の event の github.sha は main と合わせた commit なので、PR の head そのものを試す
       TAG: ci-${{ github.event.pull_request.head.sha || github.sha }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       # GitHub の runner では段を host で直に回すので、e2e の node を 26.15.1 にそろえる
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with: { node-version: '26.15.1' }
       # 移し替えと戻しの e2e（test/e2e/migrate-auth.e2e.mjs）のため、前の版（ログインの無い形）の source を取り出す。commit は test/e2e/migrate-from.sha に固定する
       # その commit は親の無い 1 commit（前の版の木だけ・履歴なし）で、tag test/migrate-from に置く（repo を 1 commit の履歴で作り直した時・2026-11-25）
@@ -42,7 +42,7 @@ jobs:
       # 埋め込みの部品（Ollama と bge-m3・約 2.6GB）は取得の script の hash を key に cache する。版を出す時は cache を使わず、固定の hash で取り直す（作り方 5）
       - name: 埋め込みの部品の cache
         if: ${{ !inputs.publish }}
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ runner.temp }}/embed.tar
           key: embed-tar-${{ matrix.arch }}-${{ hashFiles('packages/aioffice/embed/fetch-embed.sh') }}
@@ -51,7 +51,7 @@ jobs:
         # exec: 取り消しの SIGINT・SIGTERM を runner は step の shell にだけ送るので、script をその shell と入れ替える
         run: exec bash test/e2e/ci-isolated.sh ${{ matrix.arch }}
       # 落ちた時だけ・1 日だけ上げる（2026-11 の org の artifact の保存の枠の上限の再発防止。通った run では上げない）
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
         continue-on-error: true # 画面は確かめの補助。Actions の保存の枠が尽きても段の結果を変えない
         with:
@@ -67,10 +67,11 @@ jobs:
           VERSION: ${{ inputs.version }}
           ARCH: ${{ matrix.arch }}
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
         run: |
           IMAGE=ghcr.io/earthlinknetwork/aioffice
           echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "版の形が違う: $VERSION"; exit 1; }
-          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
           trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
           # ログインの後に見る（package が private の間は、ログインしないと有る版も無いと読める）
           # 「無い」と読むのは registry が not found を返した時だけ。読めない（一時の失敗・認証）時は止める

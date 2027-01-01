@@ -77,7 +77,7 @@ test('再開: 担当ごとに本体の resume → 戻せた担当だけ notify �
   const calls = [];
   const api = {
     getAgent: getAgentSame,
-    resumeAgent: async id => { calls.push(['resume', id]); if (id === 'a2') throw Object.assign(new Error('x'), { status: 409 }); return {}; },
+    resumeAgent: async id => { calls.push(['resume', id]); if (id === 'a2') throw Object.assign(new Error('x'), { status: 409 }); return { status: 'idle', lifecycleState: 'ready', lifecycleHolds: [] }; },
     limitResume: async (c, ids) => { calls.push(['close', c, ids]); return { closed: ids, stillPaused: [] }; },
   };
   const r = await resumeLimitGroup({ api, companyId: 'c1', agentIds: ['a1', 'a2'], limits: { pauses: PAUSES } });
@@ -95,7 +95,7 @@ test('再開の前の確かめ（M3）: 見回りの後に予算・人が止め�
   const now = { a1: { status: 'paused', pausedAt: PAT.a1 }, a2: { status: 'paused', pausedAt: '2026-11-18T03:00:00.000Z', pauseReason: 'budget' }, o1: { status: 'idle', pausedAt: null } };
   const api = {
     getAgent: async id => { calls.push(['get', id]); return { id, ...now[id] }; },
-    resumeAgent: async id => { calls.push(['resume', id]); return {}; },
+    resumeAgent: async id => { calls.push(['resume', id]); return { status: 'idle', lifecycleState: 'ready', lifecycleHolds: [] }; },
     limitResume: async (c, ids) => { calls.push(['close', ids]); return { closed: ids, stillPaused: [] }; },
   };
   const r = await resumeLimitGroup({ api, companyId: 'c1', agentIds: ['a1', 'a2', 'o1'], limits: { pauses: PAUSES } });
@@ -128,7 +128,7 @@ const inbox = (over = {}) => {
   const calls = [];
   const api = {
     getAgent: getAgentSame,
-    resumeAgent: async id => { calls.push(['resume', id]); return {}; },
+    resumeAgent: async id => { calls.push(['resume', id]); return { status: 'idle', lifecycleState: 'ready', lifecycleHolds: [] }; },
     limitResume: async (c, ids) => { calls.push(['close', ids]); return { closed: ids, stillPaused: [] }; },
     noticeRead: async () => ({}),
     ...over.api,
@@ -282,4 +282,36 @@ test('AI の契約の欄: 上限の節は欄の中（起動係のある所）に
     assert.ok(DICT.en[k] && DICT.ja[k], k);
   }
   assert.equal(Object.keys(DICT.en).length, Object.keys(DICT.ja).length, '英日の key の数');
+});
+
+test('非同期の再開は要求を一度だけ送り、完了を読み戻してから記録を閉じる', async () => {
+  for (const held of [false, true]) {
+    const calls = [];
+    const states = [await getAgentSame('a1'), { status: 'paused', lifecycleState: 'resuming', lifecycleHolds: [] },
+      held ? { status: 'paused', lifecycleState: 'paused', lifecycleHolds: ['manual'] } : { status: 'idle', lifecycleState: 'ready', lifecycleHolds: [] }];
+    const api = {
+      getAgent: async () => { calls.push('read'); return states.shift(); },
+      resumeAgent: async () => { calls.push('resume'); return { status: 'paused', lifecycleState: 'pausing', lifecycleHolds: [] }; },
+      limitResume: async (_, ids) => { calls.push('close'); return { closed: ids, stillPaused: [] }; },
+    };
+    const r = await resumeLimitGroup({ api, companyId: 'c1', agentIds: ['a1'], limits: { pauses: PAUSES } });
+    assert.deepEqual(calls, ['read', 'resume', 'read', 'read', ...(held ? [] : ['close'])]);
+    assert.deepEqual(r.closed, held ? [] : ['a1']);
+    assert.equal(r.failed.length, +held);
+  }
+});
+
+test('再開結果が欠けた場合は本人を再照会し、確認不能・エラー付きなら閉じない', async () => {
+  for (const result of [null, {}, { status: 'idle', lifecycleState: 'ready', lifecycleError: 'failed', lifecycleHolds: [] }]) {
+    let reads = 0, closes = 0;
+    const api = {
+      getAgent: async id => ++reads === 1 ? getAgentSame(id) : result,
+      resumeAgent: async () => result,
+      limitResume: async () => { closes++; return { closed: ['a1'] }; },
+    };
+    const r = await resumeLimitGroup({ api, companyId: 'c1', agentIds: ['a1'], limits: { pauses: PAUSES } });
+    assert.equal(closes, 0);
+    assert.equal(r.failed.length, 1);
+    if (!result?.lifecycleState) assert.equal(reads, 2);
+  }
 });

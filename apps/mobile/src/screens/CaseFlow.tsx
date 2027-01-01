@@ -142,6 +142,7 @@ export function CaseFlow({root,items,user,nav,refreshing,pull,details}:{root:TIt
     if(decision)return <>{decision}</>;
   }
   const receipt=p.decision?receipts.read(p.decision):null;
+  const waiting=!receipt&&p.sequential&&active&&!active.choices.length&&!p.remaining.length&&!checks?.length&&root.work?.state!=='failed';
   return <ConversationArea>
     <View style={{paddingHorizontal:16,paddingBottom:10}}>
       <Seg items={[[ 'now',p.sequential?'進み具合':'チェック'],['chat','会話履歴'],['steps',p.sequential?'全工程':'全項目'],['source','元の情報']]} value={pane} onPick={setPane}/>
@@ -157,11 +158,12 @@ export function CaseFlow({root,items,user,nav,refreshing,pull,details}:{root:TIt
           <T style={{color:c.green,fontSize:14}}>{p.sequential?`工程 ${p.current+1} / ${p.rows.length}`:`${p.done} / ${p.rows.length} 完了`}</T>
           {p.sequential?<T weight="bold" style={{fontSize:19,lineHeight:28}}>{active.title}</T>:null}
           {target && p.sequential&&target.title!==active.title&&target.title!==root.title?<T style={{color:c.sub,lineHeight:23}}>{target.title}</T>:null}
+          {waiting?<T weight="bold" style={{color:c.green,lineHeight:24}}>今は操作不要です。次の依頼をお待ちください。</T>:null}
           {active.owner?<T style={{color:c.sub}}>担当　{active.owner}</T>:null}
           {active.deadline?<T style={{color:c.accent}}>期限　{timeLabel(active.deadline)}（日本時間）</T>:null}
           {active.reason?<T style={{lineHeight:24}}>{active.reason}</T>:null}
           {active.material?<T style={{color:c.green,lineHeight:22}}>資料　{active.material}</T>:null}
-          {p.sequential&&!target&&!receipt&&!active.choices.length?<><T style={{color:c.sub,lineHeight:22}}>この工程の完了は未確認です。担当の記録と次の依頼を待っています。</T>
+          {p.sequential&&!target&&!receipt&&!active.choices.length?<><T style={{color:c.sub,lineHeight:22}}>この工程の完了はまだ確認できていません。</T>
             <T style={{color:c.green,lineHeight:22}}>{p.done} / {p.rows.length} 工程完了</T></>:null}
           {note&&note!==active.title&&note!==root.title?<T numberOfLines={3} style={{lineHeight:24}}>{note}</T>:null}
           {!p.sequential?p.rows.map((r,i)=>r.target?<Btn key={i} label={r.title+' ›'} onPress={()=>r.target&&open(r.target)}/>:null):null}
@@ -191,7 +193,7 @@ export function CaseFlow({root,items,user,nav,refreshing,pull,details}:{root:TIt
       </>:null}
     </ScrollView>
     {pane==='now' && !receipt && (p.sequential?target||issue:!target&&issue)?<View style={{paddingHorizontal:18,paddingVertical:12,borderTopWidth:1,borderColor:c.line}}>
-      <Btn variant="primary" style={{backgroundColor:c.action,borderColor:c.action,borderRadius:26,paddingVertical:14}} label={target?'確認依頼を開く　→':'担当の記録と資料を開く　→'} onPress={()=>target?open(target):issue&&nav.openIssue(issue)}/>
+      <Btn variant="primary" style={{backgroundColor:c.action,borderColor:c.action,borderRadius:26,paddingVertical:14}} label={target?'作業の詳細を見る　→':'担当の記録と資料を見る　→'} onPress={()=>target?open(target):issue&&nav.openIssue(issue)}/>
     </View>:null}
     {nav.taskTalk(root,pane==='chat',()=>setPane('chat'))}
   </ConversationArea>;

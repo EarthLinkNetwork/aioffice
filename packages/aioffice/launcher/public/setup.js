@@ -16,6 +16,35 @@
     const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}), credentials: 'same-origin' });
     const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(j.error || j.code || String(r.status)), { status: r.status }); return j;
   };
+  // 表示は会社ではなくログイン中の本人に属する。開いただけでは変更しない。
+  function officeSidebar(companyId) {
+    const url = '/api/workspace-preferences/me';
+    const input = el('input', { id: 'office-sidebar', type: 'checkbox', disabled: true });
+    const message = el('p', { role: 'status', class: 'muted' }, t('sidebar_loading'));
+    async function refresh() {
+      const prefs = await api('GET', url);
+      if (typeof prefs?.coordinatorWorkspaceEnabled !== 'boolean') throw new Error('sidebar_unavailable');
+      input.checked = !prefs.coordinatorWorkspaceEnabled;
+      input.dataset.saved = String(input.checked);
+      input.disabled = false;
+      message.textContent = t('sidebar_help');
+    }
+    input.addEventListener('change', async () => {
+      const show = input.checked;
+      input.disabled = true;
+      message.textContent = t('saving');
+      try {
+        await api('PUT', `/api/companies/${encodeURIComponent(companyId)}/workspace-preferences/me`, { coordinatorWorkspaceEnabled: !show });
+        await refresh();
+        if (input.checked !== show) message.textContent = t('sidebar_failed');
+      } catch {
+        try { await refresh(); } catch { input.checked = input.dataset.saved === 'true'; }
+        message.textContent = t('sidebar_failed');
+      }
+    });
+    refresh().catch(() => { message.textContent = t('sidebar_unavailable'); });
+    return el('div', {}, el('label', { for: input.id }, input, ' ', t('sidebar_choice')), message);
+  }
   const STEPS = ['lang', 'owner', 'company', 'ai', 'secretary', 'agents', 'folder', 'done'];
   // AI を選んでいない時は ai の段へ（前の版で秘書まで作った data も、ここに戻して AI を選び直す）
   // 完了した利用者は done のまま（前の版で完了していれば AI の段に戻さない）
@@ -342,6 +371,7 @@
         (S.noInstructions || []).length ? el('p', { class: 'warn', role: 'alert', id: 'no-instructions' }, `${t('no_instructions')} ${S.noInstructions.join(', ')}`) : null,
         office === 'failed' ? el('p', { class: 'warn', role: 'alert', id: 'office-failed' }, t('office_failed')) : null,
         Object.values(S.rounds || {}).some(r => r && (r.late || r.lastError)) ? el('p', { class: 'warn', role: 'alert', id: 'rounds-late' }, t('rounds_late')) : null,
+        office === 'ready' && S.company?.id && S.stage === 'ready' ? officeSidebar(S.company.id) : null,
         el('div', { class: 'row' }, el('span'), open));
       clearTimeout(poll); if (office === 'pending') poll = setTimeout(() => { if (step === 'done') load(); }, 2000);
     },

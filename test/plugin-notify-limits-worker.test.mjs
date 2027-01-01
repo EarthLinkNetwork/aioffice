@@ -33,7 +33,7 @@ function fakeDeps({ agents = [], issues = [], events = [], now = T0, state: st =
       list: async () => [...byId.values()].map(a => ({ ...a })),
       get: async (id) => { if (deps.onGet) await deps.onGet(id); const a = byId.get(id); return a ? { ...a } : null; },
       pause: async (id) => { const a = byId.get(id); if (!a || a.status === 'terminated') throw new Error('not found'); calls.pause.push(id); a.status = 'paused'; a.pausedAt = new Date(clock + calls.pause.length).toISOString(); return { ...a }; },
-      resume: async (id) => { const a = byId.get(id); calls.resume.push(id); a.status = 'idle'; a.pausedAt = null; return { ...a }; },
+      resume: async (id) => { const a = byId.get(id); calls.resume.push(id); a.status = 'idle'; a.pausedAt = null; a.lifecycleState = 'ready'; a.lifecycleHolds = []; return { ...a }; },
     },
     config: { get: async () => ({}) },
     store: {
@@ -704,4 +704,32 @@ test('L-r3a 鍵（/limit/resume）: 一覧を読んだ後に event の経路が�
   assert.deepEqual(r.body.closed, [], '古い一覧で記録を閉じない');
   assert.equal(f.byId.get('a1').status, 'paused');
   assert.deepEqual(open(f).map(p => p.agentId), ['a1'], 'event の経路の記録は開いたまま');
+});
+
+test('自動再開は完了を読み戻すまで通知しない。再送せず、別の停止を解除しない', async () => {
+  for (const again of [false, true]) {
+    const f = fakeDeps({ agents: [agent('a1')], state: cfgState({ contractGroups: GROUPS }) });
+    await handleRunFailed(f.deps, failedRow());
+    f.setNow(Date.parse('2026-11-19T09:05:00Z'));
+    const a = f.byId.get('a1');
+    f.deps.agents.resume = async id => {
+      f.calls.resume.push(id);
+      a.lifecycleState = 'resuming';
+      return { ...a };
+    };
+    const tick = () => handleTick(f.deps, 'c1', { lang: 'ja' });
+    await tick(); await tick();
+    assert.equal(open(f).length, 1);
+    assert.ok(!kindsOf(f).includes('agent_resumed_limit'));
+    Object.assign(a, { status: 'idle', pausedAt: null, lifecycleState: undefined });
+    await tick();
+    assert.equal(open(f).length, 1);
+    assert.ok(!kindsOf(f).includes('agent_resumed_limit'));
+    if (again) Object.assign(a, { status: 'paused', lifecycleState: 'paused', pausedAt: '2026-11-19T09:06:00Z' });
+    else Object.assign(a, { status: 'idle', pausedAt: null, lifecycleState: 'ready', lifecycleHolds: [] });
+    await tick(); await tick();
+    assert.deepEqual(f.calls.resume, ['a1']);
+    assert.equal(open(f).length, 0);
+    assert.equal(kindsOf(f).includes('agent_resumed_limit'), !again);
+  }
 });

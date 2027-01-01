@@ -8,7 +8,7 @@
     "test": "node --test test/*.test.mjs"
   },
   "devDependencies": {
-    "@paperclipai/plugin-sdk": "2026.1001.0",
+    "@paperclipai/plugin-sdk": "2026.1221.0",
     "esbuild": "0.25.10",
     "jsqr": "1.4.0",
     "qrcode-generator": "1.4.4"

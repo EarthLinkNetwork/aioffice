@@ -133,5 +133,28 @@ export function createRounds({ pcUrl, dataDir, getState, installed, ready = inst
     return out;
   }
 
-  return { runOnce, maybeRun, status, read };
+  // 意味の検索の準備は通常の見回りと別に進める。失敗した会社は次の回でやり直す。
+  let indexing = false;
+  async function embed() {
+    if (indexing || !getState()?.done || !ready().includes('aioffice.library')) return false;
+    indexing = true;
+    try {
+      const list = await call('/api/companies', { signal: AbortSignal.timeout(10000) });
+      const companies = Array.isArray(list.body) ? list.body : list.body?.items;
+      if (!list.ok || !Array.isArray(companies)) return false;
+      let worked = false;
+      for (const c of companies) {
+        if (typeof c?.id !== 'string' || !c.id) continue;
+        try {
+          const out = await call(`/api/plugins/aioffice.library/api/embed?companyId=${encodeURIComponent(c.id)}`, {
+            method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(30000),
+          });
+          if (out.ok && out.body?.worked === true) worked = true;
+        } catch { continue; }
+      }
+      return worked;
+    } finally { indexing = false; }
+  }
+
+  return { runOnce, maybeRun, status, read, embed };
 }

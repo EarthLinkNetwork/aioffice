@@ -123,7 +123,7 @@ async function one(pc,opts,c,a,row){
       save(file,state);
       throw e;
     }
-    await pc.putInstructionsFile(a.id,p.next);
+    await pc.putInstructionsFile(a.id,p.next,text);
     if(await content(pc,a.id)!==p.next)throw Error('verify failed');
     state.backup=state.pending;
     delete state.pending;
@@ -155,7 +155,7 @@ export async function restoreManaged(pc,opts,c,id){
   if(hash(now)!==b.after)throw Error('changed since update');
   save(file,{...state,restoring:true});
   if(hash(await content(pc,id))!==b.after)throw Error('changed during restore');
-  await pc.putInstructionsFile(id,b.before);
+  await pc.putInstructionsFile(id,b.before,now);
   if(await content(pc,id)!==b.before)throw Error('restore verification failed');
   save(file,{managed:b.prior,paused:true});
 }

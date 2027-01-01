@@ -20,7 +20,7 @@ const path = process.getBuiltinModule('node:path');
 const crypto = process.getBuiltinModule('node:crypto');
 
 const args = process.argv.slice(2);
-if (args.includes('--version')) { process.stdout.write('2.1.999 (Claude Code)\n'); process.exit(0); }
+if (args.includes('--version')) { process.stdout.write(path.basename(process.argv[1]) === 'codex' ? 'codex-cli 0.199.0\n' : '2.1.999 (Claude Code)\n'); process.exit(0); }
 if (args.includes('--help')) { process.stdout.write('Usage: claude [options]\n  --print\n  --output-format <format>\n  --verbose\n  --resume <id>\n  --model <model>\n  --effort <level>\n'); process.exit(0); }
 
 const self = (() => { try { return fs.realpathSync(process.argv[1]); } catch { return process.argv[1]; } })();
@@ -43,12 +43,14 @@ if (!MODES.includes(cfg.mode)) { process.stderr.write(`stub: unknown mode ${cfg.
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // prompt を読み切る（本体は stdin に prompt を書いて閉じる。閉じない時も 3 秒で先へ進む）
 async function drainStdin() {
-  if (process.stdin.isTTY) return;
+  if (process.stdin.isTTY) return '';
+  let probe = '';
   await new Promise(resolve => {
     const t = setTimeout(() => resolve(), 3000);
     const done = () => { clearTimeout(t); resolve(); };
-    process.stdin.on('data', () => {}); process.stdin.on('end', done); process.stdin.on('error', done);
+    process.stdin.on('data', chunk => { if (probe.length < 64) probe += chunk.toString().slice(0, 64); }); process.stdin.on('end', done); process.stdin.on('error', done);
   });
+  return probe.trim();
 }
 const out = o => new Promise(r => process.stdout.write(JSON.stringify(o) + '\n', () => r()));
 
@@ -77,7 +79,16 @@ function rateLimitInfo() {
 }
 
 async function main() {
-  await drainStdin();
+  const prompt = await drainStdin();
+  if (prompt === 'Respond with hello.') {
+    if (args.includes('exec')) {
+      await out({ type: 'item.completed', item: { id: 'probe', type: 'agent_message', text: 'hello' } });
+      await out({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } });
+    } else {
+      await out({ type: 'result', subtype: 'success', is_error: false, result: 'hello', session_id: crypto.randomUUID() });
+    }
+    return;
+  }
   if (cfg.mode === 'sleep') { await sleep(Math.max(1, cfg.runSeconds) * 1000); process.exit(0); }
   const sid = crypto.randomUUID();
   await out({ type: 'system', subtype: 'init', session_id: sid, model: 'claude-quota-stub', cwd: process.cwd(), tools: [] });

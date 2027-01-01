@@ -21,7 +21,12 @@ export async function openConnection() {
     testFlightInternalOnly: Platform.OS === 'ios' && extra.testFlightInternalOnly === true,
     previousNotifyBaseUrl: extra.previousNotifyBaseUrl,
   }, SecureStore);
-  return { previous: connection.previous, client: createRealClient(connection) };
+  const speechScope=async()=>{
+    const session=await connection.store.get();
+    if(!session)return null;
+    return Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256,JSON.stringify([connection.baseUrl,session]));
+  };
+  return { previous: connection.previous, client: Object.assign(createRealClient(connection),{speechScope}) };
 }
 
 const createRealClient = ({ baseUrl, store }: Awaited<ReturnType<typeof resolveConnection>>): HttpClient => createHttpClient({

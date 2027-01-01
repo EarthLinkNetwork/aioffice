@@ -1,3 +1,4 @@
+import {versionOf} from '../tasks/receipt.ts';
 import {replyExcerpt} from '../chat/taskScope.ts';
 // 画面の確かめ用の fake。中身は架空の会社の見本（どの会社の語も入れない・test/no-company-words.test.mjs）。
 import { isUrgent, type Card } from '../card.ts';
@@ -231,7 +232,7 @@ export function createFakeClient(opts: { demo?: boolean; replyAfterMs?: number; 
     cards = cards.filter(x => x.id !== id); done = { ...done, me: done.me + 1 };
     // 会社と担当はカードの物を使う（担当: 件を頼んだ担当、無ければ「会社 · 担当」の担当、どちらも無ければ空）
     const agentName = c?.requestedBy && 'agentId' in c.requestedBy ? nameOf(c.requestedBy.agentId) : c?.from?.split(' · ').pop()?.trim() ?? '';
-    if (c?.bindingId) resolved = [{ id: `r-${c.id}`, bindingId: c.bindingId, title: c.title, decision, decidedBy: 'human', decidedByName: '自分', decidedAt: new Date().toISOString(), agentName, ...(c.ref ? { ref: c.ref } : {}) }, ...resolved];
+    if (c?.bindingId) resolved = [{ id: c.id, requestVersion:versionOf(c), bindingId: c.bindingId, title: c.title, decision, decidedBy: 'human', decidedByName: '自分', decidedAt: new Date().toISOString(), agentName, ...(c.ref ? { ref: c.ref } : {}) }, ...resolved];
   };
   // デモでは選んだファイルを外に出さない。再試行・宛先の検査に必要な識別子だけを保持。
   const uploads=new Map<string,{scope:string;used:boolean}>();

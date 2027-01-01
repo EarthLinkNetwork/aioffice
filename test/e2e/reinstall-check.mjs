@@ -1,6 +1,6 @@
 // 入れ直しと網なしで、図書室と知らせの中身が残り・動くことを確かめる（範囲の文書の G1・G2）
 // 使い方:
-//   AIO_CONTAINER=aioffice node test/e2e/reinstall-check.mjs snap <記録の file>
+//   AIO_REINSTALL_ROSTER=<notify.e2e.mjs と同じファイル> AIO_CONTAINER=aioffice node test/e2e/reinstall-check.mjs snap <記録の file>
 //     入れ直しの前に、所蔵・置いた文書・添え書きの comment・知らせの既読と未読を記録する
 //   AIO_CONTAINER=aioffice node test/e2e/reinstall-check.mjs check <記録の file> [--search]
 //     入れ直しの後に、2 つの plugin の見回りを流してから記録と比べる。
@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { BRIEF_MARK } from '../../plugins/library/src/lib.mjs';
-import { compareStates, searchHitsDoc } from './reinstall-compare.mjs';
+import { compareStates, searchHitsDoc, rosterOf } from './reinstall-compare.mjs';
 import { dockerSync } from './docker.mjs';
 
 const CONTAINER = process.env.AIO_CONTAINER || 'aioffice';
@@ -39,6 +39,7 @@ function state() {
   let briefs = 0;
   for (const i of list(ok('GET', `/companies/${cid}/issues`))) briefs += list(ok('GET', `/issues/${i.id}/comments`)).filter(c => String(c.body || '').includes(BRIEF_MARK)).length;
   return {
+    roster: rosterOf(ok('GET', `/companies/${cid}/agents`), cid),
     cid, chunks: lib.chunks, docs, briefs,
     read: notices.filter(n => n.readAt).map(n => n.key).sort(),
     unread: notices.filter(n => !n.readAt).map(n => n.key).sort(),
@@ -62,6 +63,10 @@ async function tick(key, cid) {
 if (cmd === 'snap') {
   // 前の e2e が文書を消している時は 1 つ置き、読んだ知らせが無い時は 1 つ読んでから記録する
   let s = state();
+  const expected = JSON.parse(fs.readFileSync(process.env.AIO_REINSTALL_ROSTER, 'utf8'));
+  assert.equal(s.cid, expected.cid);
+  assert.equal(expected.current.length, 3);
+  assert.deepEqual(s.roster.current, expected.current, '初期の2人と通知試験の担当が残る');
   const q = `companyId=${encodeURIComponent(s.cid)}`;
   if (!s.docs.length) ok('POST', `/plugins/aioffice.library/api/documents?${q}`, { name: 'reinstall-check.md', text: '# Reinstall check\nThis file must stay after the plugin is installed again.' });
   if (!s.read.length && s.readable.length) ok('POST', `/plugins/aioffice.notify/api/notices/read?${q}`, { key: s.readable[0] });

@@ -1,7 +1,7 @@
 const fs=require('node:fs');
 const path=require('node:path');
 const crypto=require('node:crypto');
-const {withXcodeProject,IOSConfig,withDangerousMod}=require('expo/config-plugins');
+const {withPodfile,withXcodeProject,IOSConfig,withDangerousMod}=require('expo/config-plugins');
 const name='office-ja.bin';
 const digest='422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898';
 function model(root){
@@ -11,6 +11,13 @@ function model(root){
   return file;
 }
 module.exports=config=>{
+  config=withPodfile(config,c=>{
+    const src=c.modResults.contents;
+    const marker='use_expo_modules!';
+    if(!src.includes(marker))throw Error('音声入力の組み込み先がありません');
+    if(!src.includes("pod 'OfficeStream'"))c.modResults.contents=src.replace(marker,marker+"\n  pod 'OfficeStream', :path => '../.expo/speech/stream'");
+    return c;
+  });
   config=withXcodeProject(config,c=>{
     const project=c.modResults;
     const {projectRoot,platformProjectRoot}=c.modRequest;

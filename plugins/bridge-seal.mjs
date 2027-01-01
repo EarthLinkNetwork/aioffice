@@ -21,7 +21,7 @@ export function newOpener() {
         if (!sealed || typeof sealed !== 'object') return null;
         const peer = createPublicKey({ key: Buffer.from(String(sealed.epk), 'base64'), format: 'der', type: 'spki' });
         const key = keyOf(diffieHellman({ privateKey, publicKey: peer }), String(requestId));
-        const d = createDecipheriv('aes-256-gcm', key, Buffer.from(String(sealed.iv), 'base64'));
+        const d = createDecipheriv('aes-256-gcm', key, Buffer.from(String(sealed.iv), 'base64'), { authTagLength: 16 });
         d.setAuthTag(Buffer.from(String(sealed.tag), 'base64'));
         const text = Buffer.concat([d.update(Buffer.from(String(sealed.data), 'base64')), d.final()]).toString('utf8');
         return JSON.parse(text);
@@ -38,7 +38,7 @@ export function seal(pub, requestId, value) {
   const eph = generateKeyPairSync('x25519');
   const key = keyOf(diffieHellman({ privateKey: eph.privateKey, publicKey: peer }), String(requestId));
   const iv = randomBytes(12);
-  const c = createCipheriv('aes-256-gcm', key, iv);
+  const c = createCipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
   const data = Buffer.concat([c.update(JSON.stringify(value), 'utf8'), c.final()]);
   return { epk: der(eph.publicKey), iv: iv.toString('base64'), tag: c.getAuthTag().toString('base64'), data: data.toString('base64') };
 }

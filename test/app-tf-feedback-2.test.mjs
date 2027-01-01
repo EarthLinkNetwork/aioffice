@@ -55,7 +55,7 @@ test('G1: アプリの連問の画面は、問いの説明・選択肢の説明�
   assert.ok(body.indexOf('label="次へ"')>0 && body.indexOf('label="次へ"')<body.indexOf('</ScrollView>'));
   assert.match(body,/onBlur=\{\(\)=>onEdit\(false\)\}/);
   assert.match(src, /<Choice key=\{revision\} onEdit=\{setWritingAnswer\}/);
-  assert.match(src, /<Composer [^>]+visible=\{!hideComposer\}/);
+  assert.match(src, /<Composer [^>]+visible=\{foreground&&!hideComposer\}/);
   assert.doesNotMatch(body, /<TalkButton/);
 });
 

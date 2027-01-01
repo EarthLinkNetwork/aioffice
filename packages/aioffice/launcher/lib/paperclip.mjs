@@ -18,6 +18,7 @@ export function createPaperclip({ base, fetchFn = fetch }) {
     if (!r.ok) { const e = new Error(`paperclip ${method} ${p} → ${r.status}`); e.status = r.status; e.body = json; throw e; }
     return json;
   }
+  const instructionsFile = agentId => call('GET', `/api/agents/${agentId}/instructions-bundle/file?path=AGENTS.md`);
   return {
     health: () => call('GET', '/api/health'),
     companies: () => call('GET', '/api/companies'),
@@ -39,8 +40,17 @@ export function createPaperclip({ base, fetchFn = fetch }) {
     createAgent: (companyId, { name, title, role = 'general', adapterType = 'codex_local', adapterConfig = { engine: 'cli' } }) => call('POST', `/api/companies/${companyId}/agents`, { name, title, role, adapterType, adapterConfig }),
     updateAgent: (agentId, patch) => call('PATCH', `/api/agents/${agentId}`, patch),
     // 担当の指示書（AGENTS.md）を読む・書く。置き場は adapterConfig.instructionsFilePath と同じファイル（社内の実物で長さが一致・2026-11-25）
-    instructionsFile: agentId => call('GET', `/api/agents/${agentId}/instructions-bundle/file?path=AGENTS.md`),
-    putInstructionsFile: (agentId, content) => call('PUT', `/api/agents/${agentId}/instructions-bundle/file`, { path: 'AGENTS.md', content }),
+    instructionsFile,
+    putInstructionsFile: async (agentId, content, expectedContent) => {
+      // 編集の元と照合した同じ応答の版を使う。この後の競合は本体で拒否し、再送しない。
+      const current = await instructionsFile(agentId);
+      const baseRevisionId = current?.revision?.id;
+      if (typeof expectedContent !== 'string' || current?.content !== expectedContent ||
+          typeof baseRevisionId !== 'string' || !baseRevisionId.trim()) {
+        throw Object.assign(new Error('instruction revision changed or missing'), { status: 409 });
+      }
+      return call('PUT', `/api/agents/${agentId}/instructions-bundle/file`, { path: 'AGENTS.md', content, baseRevisionId });
+    },
     adapters: () => call('GET', '/api/adapters'),
     // 会社の秘密を作る。値は応答に返らない形で本体が持つ（Claude の token など）
     createSecret: (companyId, { name, key, value }) => call('POST', `/api/companies/${companyId}/secrets`, { name, key, value }),

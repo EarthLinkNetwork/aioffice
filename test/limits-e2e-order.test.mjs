@@ -12,7 +12,7 @@ test('limits.e2e: Claude の担当を作る文のまとまりの直後に、作�
     if (!isCreate(lines[i]) || isCreate(lines[i - 1] || '')) continue;
     const made = [];
     let j = i;
-    for (; isCreate(lines[j]); j++) for (const m of lines[j].matchAll(/\b([A-Za-z_]\w*) = claudeAgent\(/g)) made.push(m[1]);
+    for (; isCreate(lines[j]); j++) for (const m of lines[j].matchAll(/\b([A-Za-z_]\w*) = await claudeAgent\(/g)) made.push(m[1]);
     const m = lines[j].match(/^await afterCreate\(\[([^\]]*)\]\);$/);
     assert.ok(m, `${i + 1} 行の担当（${made.join(', ')}）を作った直後に afterCreate が無い`);
     assert.deepEqual(m[1].split(',').map(s => s.trim()).sort(), made.sort(), `${i + 1} 行: afterCreate に作った担当が全部入っていない`);

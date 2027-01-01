@@ -49,8 +49,8 @@ export function ollamaClient({ url, numThread, fetchImpl = globalThis.fetch }) {
 
 // 裏の列と問い。store は worker の dbStore（embed* の口）、client は ollamaClient
 // 状態: ready（使える）・warming（記憶を読んでいる）・unavailable（Ollama が答えない）。since は使えなくなった時刻（範囲 作り方 15）
-export function semanticEngine({ store, client, now = Date.now, sleep = ms => new Promise(r => setTimeout(r, ms)), log = () => {}, vectors = new VectorStore() }) {
-  const st = { up: null, why: null, since: now(), rows: [], queries: 0, embedded: 0, failed: 0, lastError: null, stopped: false, idleMs: 5_000, timeouts: 0 };
+export function semanticEngine({ store, client, now = Date.now, sleep = ms => new Promise(r => setTimeout(r, ms)), vectors = new VectorStore() }) {
+  const st = { up: null, why: null, since: now(), rows: [], queries: 0, embedded: 0, failed: 0, lastError: null, stopped: false, timeouts: 0 };
   const digest = EMBED.modelDigest;
   const loading = new Map(); // 会社 → 読み込みの Promise（会社ごとに 1 本だけ）
   const rowTimeouts = new Map(); // 行 → 時間切れの数（同じ行が続けて時間切れなら、その行を失敗に回す・3 回目のレビュー P3）
@@ -64,10 +64,10 @@ export function semanticEngine({ store, client, now = Date.now, sleep = ms => ne
   const rowMaxMs = () => (st.rows.length ? Math.max(...st.rows) : 0);
 
   // 1 行を埋め込む。戻り値: 'ok' | 'failed' | 'wait'（Ollama が答えない・時間切れ: 行には数えず列ごと待つ）
-  async function embedRow(companyId, row) {
+  async function embedRow(companyId, row, timeoutMs) {
     const t = now();
     try {
-      const vec = normalize(await client.embed(`${row.title}\n${row.text}`));
+      const vec = normalize(await client.embed(`${row.title}\n${row.text}`, timeoutMs));
       if (!vec) throw new EmbedError('zero vector');
       await store.putEmbedding(companyId, row.id, row.hash, digest, f32ToB64(vec));
       st.rows.push(now() - t); if (st.rows.length > 20) st.rows.shift();
@@ -93,37 +93,48 @@ export function semanticEngine({ store, client, now = Date.now, sleep = ms => ne
   }
 
   // 1 回り: 会社ごとに順番に、まだ埋めていない行を 1 行ずつ。問いが来ている間は次の行に進まない（範囲 作り方 8a）
-  async function round() {
+  async function round(companies, limit = EMBED.batch, started = now()) {
     let done = 0;
-    for (const companyId of await store.embedCompanies()) {
-      const todo = await store.embedTodo(companyId, digest, EMBED.batch);
+    for (const companyId of companies) {
+      const todo = await store.embedTodo(companyId, digest, limit);
       for (const row of todo) {
+        if (limit === 1 && st.queries) return done;
         while (st.queries > 0 && !st.stopped) await sleep(50);
         if (st.stopped) return done;
-        const r = await embedRow(companyId, row);
+        const timeout = limit === 1 ? EMBED.indexBudgetMs - EMBED.queryTimeoutMs - (now() - started) : EMBED.callTimeoutMs;
+        if (timeout <= 0) return done;
+        const r = await embedRow(companyId, row, timeout);
         if (r === 'wait') return done;
         done++;
         await sleep(EMBED.restMs);
       }
     }
     // 戻す: 時間切れで止めた時は /api/version では戻さず、短い埋め込みが実際に返った時だけ戻す（HTTP の口は生きていて runner が固まった Ollama・3 回目のレビュー P2-C）
-    if (st.up !== true) {
+    if (st.up !== true && !(limit === 1 && done)) {
       if (st.why === 'timeout' || st.why === 'error') { if (await pingEmbed()) setUp(true); }
       else setUp(await client.alive());
     }
     return done;
   }
 
-  async function loop() {
-    while (!st.stopped) {
-      let n = 0;
-      try { n = await round(); } catch (e) { st.lastError = String(e?.message || e).slice(0, 200); log('library: embed round failed', { error: st.lastError }); }
-      // 仕事が無い時は間隔を 60 秒まで延ばす（空の列で DB を叩き続けない）
-      st.idleMs = n ? 5_000 : Math.min(60_000, st.idleMs * 2);
-      if (!st.stopped) await sleep(n ? EMBED.restMs : st.up === false ? 15_000 : st.idleMs);
-    }
+  // 会社の付いた呼び出しが終わる前に保存まで済ませる。検索中は次の回に譲る。
+  let busy = false;
+  async function step(companyId) {
+    if (typeof companyId !== 'string' || !companyId.trim()) throw new Error('company required');
+    if (busy || st.stopped || st.queries) return false;
+    busy = true;
+    try {
+      const started = now();
+      if (pending.has(companyId)) await load(companyId, false, { maxPages: 1 });
+      const count = await round([companyId], 1, started);
+      return count > 0 || pending.has(companyId);
+    } catch (e) {
+      st.lastError = String(e?.message || e).slice(0, 200);
+      throw e;
+    } finally { busy = false; }
   }
 
+  const pending = new Set();
   // 記憶を DB に合わせる（会社ごとに 1 本だけ）。full: 全部を読み直す・そうでなければ seq の続きだけ
   // maxPages: 問いの中で読む時の上限（残りは裏で続ける）
   function load(companyId, full, { maxPages = Infinity } = {}) {
@@ -136,14 +147,14 @@ export function semanticEngine({ store, client, now = Date.now, sleep = ms => ne
       let after = inc ? c.seq : 0;
       const rows = [];
       for (let n = 0; ; n++) {
-        if (inc && n >= maxPages) { more = true; break; }
+        if (n >= maxPages) { more = true; break; }
         const page = await store.loadEmbeddings(companyId, digest, after, EMBED.pageRows);
         for (const x of page) { const v = b64ToF32(x.vec); if (v.length === vectors.dims) rows.push({ id: x.id, vec: v, seq: Number(x.seq) }); after = Math.max(after, Number(x.seq)); }
         if (page.length < EMBED.pageRows) break;
       }
       if (inc) { if (rows.length) vectors.upsert(companyId, rows, after); }
       else vectors.set(companyId, rows.reverse(), { generation: gen, seq: after }); // 新しい順に渡す（上限で古い行を落とす）
-    })().catch(e => { st.lastError = String(e?.message || e).slice(0, 200); }).finally(() => { loading.delete(companyId); if (more && !st.stopped) setTimeout(() => load(companyId, false), 0); }); // 残りは問いの返事の後に裏で
+    })().catch(e => { more = true; st.lastError = String(e?.message || e).slice(0, 200); }).finally(() => { loading.delete(companyId); if (more) pending.add(companyId); else pending.delete(companyId); }); // 残りは会社別の次の呼び出しで
     loading.set(companyId, p);
     return p;
   }
@@ -152,13 +163,14 @@ export function semanticEngine({ store, client, now = Date.now, sleep = ms => ne
   async function search(companyId, q) {
     if (st.stopped || st.up === false) return { hits: null, reason: st.why === 'timeout' ? 'timeout' : 'unavailable' };
     const c = vectors.get(companyId);
-    // 記憶に無い会社は裏で読み、終わるまで warming（問いの中で全部を読まない）
-    if (!c) { load(companyId, true); return { hits: null, reason: 'warming' }; }
+    // 記憶に無い会社は最初の1ページを読み、終わるまで warming
+    if (!c) { await load(companyId, true, { maxPages: 1 }); return { hits: null, reason: 'warming' }; }
     st.queries++;
     try {
       const gen = Number(await store.generation(companyId)) || 0;
-      if (gen !== c.generation) load(companyId, true);          // 消えた行がある: 裏で読み直し、今は前の記憶で問う（消えた行は下の引き直しで落ちる）
+      if (gen !== c.generation) await load(companyId, true, { maxPages: 1 });
       else if (!loading.has(companyId)) await load(companyId, false, { maxPages: 1 }); // 足した行: seq の続きを 1 ページまで（残りは裏で）
+      if (pending.has(companyId) || loading.has(companyId)) return { hits: null, reason: 'warming' };
       // 問いは今の 1 行の後ろに並ぶので、1 行の最大 × 1.2 + 1 秒まで待つ（まだ測れていない時は 1 回の上限）
       const m = rowMaxMs();
       const timeout = m ? Math.min(EMBED.queryTimeoutMs, Math.ceil(m * 1.2) + 1000) : EMBED.queryTimeoutMs;
@@ -181,8 +193,8 @@ export function semanticEngine({ store, client, now = Date.now, sleep = ms => ne
   }
 
   return {
-    st, round, loop, load, search, vectors, rowMaxMs,
-    start() { loop(); },
+    st, step, load, search, vectors, rowMaxMs,
+    round,
     stop() { st.stopped = true; },
     // ok は Ollama が答えるか。since は使えなくなった時刻（30 分続けば部屋に帯）
     status: () => ({ ok: st.up === true, reason: st.up === true ? null : st.up === false ? st.why : 'warming', since: st.since ? new Date(st.since).toISOString() : null, numThread: client.numThread ?? null, rowMaxMs: Math.round(rowMaxMs()), lastError: st.lastError }),

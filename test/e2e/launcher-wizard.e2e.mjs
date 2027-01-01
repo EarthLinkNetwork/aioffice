@@ -104,6 +104,24 @@ const left = await (await page.request.get(`${BASE}/api/plugins/aioffice.library
 assert.deepEqual((left.documents || []).map(d => d.name).filter(n => n.startsWith('notes › ')), [], '入れた 3 件は外れた（独立レビュー P3-5）');
 fs.rmSync(pick, { recursive: true, force: true });
 
+// 個人表示は明示して切り替える。戻した場合も確認し、次の Office の試験で実際のリンクを押す。
+const sidebar = page.locator('#office-sidebar');
+await page.waitForSelector('#office-sidebar:enabled');
+const initial = await (await page.request.get(`${BASE}/api/workspace-preferences/me`)).json();
+assert.equal(await sidebar.isChecked(), !initial.coordinatorWorkspaceEnabled);
+await page.route('**/api/companies/*/workspace-preferences/me', r => r.fulfill({ status: 503, contentType: 'application/json', body: '{}' }), { times: 1 });
+await sidebar.click();
+await page.waitForSelector('#office-sidebar:enabled');
+assert.equal(await sidebar.isChecked(), !initial.coordinatorWorkspaceEnabled, '保存できなければ元の選択を読み戻す');
+assert.ok(await page.isVisible('#open-office'), '個人設定が失敗してもオフィスを開ける');
+for (const show of [true, false, true]) {
+  await sidebar.setChecked(show);
+  await page.waitForSelector(`#office-sidebar:enabled[data-saved="${show}"]`);
+  const prefs = await (await page.request.get(`${BASE}/api/workspace-preferences/me`)).json();
+  assert.equal(prefs.coordinatorWorkspaceEnabled, !show);
+}
+await page.reload();
+await page.waitForSelector('#office-sidebar:enabled:checked');
 await Promise.all([page.waitForNavigation(), page.click('#open-office')]);
 await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
 await page.waitForTimeout(1500);

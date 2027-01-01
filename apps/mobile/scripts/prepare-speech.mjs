@@ -12,3 +12,4 @@ if(!fs.existsSync(target)||!valid(fs.readFileSync(target))){
   if(!valid(data))throw new Error('音声モデルのハッシュが一致しません');
   fs.writeFileSync(target,data);
 }
+if(process.platform==='darwin'&&process.env.SPEECH_ANDROID_ONLY!=='1')await import('./prepare-stream.mjs');

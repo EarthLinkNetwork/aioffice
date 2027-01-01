@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
-import {Platform,Pressable,ScrollView,TextInput,View} from 'react-native';
+import {Platform,Pressable,ScrollView,TextInput,View,useWindowDimensions} from 'react-native';
+import {inputHeight} from '../screens/coveredHeight';
 import * as Clipboard from 'expo-clipboard';
 import * as Photos from 'expo-image-picker';
 import * as Docs from 'expo-document-picker';
@@ -40,7 +41,10 @@ export function useHistory(t:Thread,visible:boolean){
  return {end,newer,hold,props:{
   ref,scrollEventThrottle:100,maintainVisibleContentPosition:{minIndexForVisible:1},
   onScrollBeginDrag:()=>{touched.current=true},
-  onLayout:(e:import('react-native').LayoutChangeEvent)=>{at.current.h=e.nativeEvent.layout.height},
+  onLayout:(e:import('react-native').LayoutChangeEvent)=>{
+    at.current.h=e.nativeEvent.layout.height;
+    if(visible&&follow.current)ref.current?.scrollToEnd({animated:false});
+  },
   onScroll:({nativeEvent:e}:import('react-native').NativeSyntheticEvent<import('react-native').NativeScrollEvent>)=>{
     at.current={y:e.contentOffset.y,h:e.layoutMeasurement.height};
     if(!touched.current||!visible)return;
@@ -55,11 +59,18 @@ export function useHistory(t:Thread,visible:boolean){
 }
 
 type Item={uri:string;name:string;mime:string;key:string;id?:string;scope?:string};
-export function Composer({resolved,client,bindingId,cardId,agentId,t,value,change,send,report,placeholder,extra,disabled,sent,blocked=false,visible=true}:{
- resolved?:string;client:NotifyClient;bindingId:string;cardId?:string;agentId?:string;t:Thread;value:string;change:(s:string)=>void;
+export function Composer({onEdit,resolved,client,bindingId,cardId,agentId,t,value,change,send,report,placeholder,extra,disabled,sent,blocked=false,visible=true}:{
+ onEdit?:()=>void;resolved?:string;client:NotifyClient;bindingId:string;cardId?:string;agentId?:string;t:Thread;value:string;change:(s:string)=>void;
  send:(text:string)=>Promise<boolean>;report:(s:string)=>void;placeholder:string;extra?:{label:string;note?:string;press:()=>void}[];disabled?:boolean;blocked?:boolean;sent?:number;visible?:boolean
 }){
  const c=useColors();
+ const input=useRef<TextInput>(null);
+ const [focused,setFocused]=useState(false);
+ const [expanded,expand]=useState(false);
+ const [content,setContent]=useState(46);
+ const {height:screenHeight}=useWindowDimensions();
+ const [tools,setTools]=useState(44);
+ const [attachments,setAttachments]=useState(0);
  const [menu,show]=useState(false);
  const [license,setLicense]=useState(false);
  const [busy,setBusy]=useState(false);
@@ -74,8 +85,8 @@ export function Composer({resolved,client,bindingId,cardId,agentId,t,value,chang
      setFiles(prev=>prev.map(f=>rebindDraft(f,bindingId,t.threadId,agentId,cardId,resolved,()=>Crypto.randomUUID())));
    }
  },[resolved,t.threadId,bindingId,agentId,cardId]);
- const current=useRef({target,client});
- current.current={target,client};
+ const current=useRef({target,client,value,visible});
+ current.current={target,client,value,visible};
  const active=()=>alive.current&&current.current.target===target&&current.current.client===client;
  const locked=busy||voice||t.sending;
  type Source='photo'|'camera'|'file';
@@ -142,7 +153,13 @@ export function Composer({resolved,client,bindingId,cardId,agentId,t,value,chang
    finally{setBusy(false);sending.current=false}
  };
  const off=locked||blocked||!t.ready||(!files.length&&(!value.trim()||disabled));
- return <View style={{paddingHorizontal:6,paddingVertical:10,gap:5,borderTopWidth:1,borderColor:c.line,backgroundColor:c.screen}}>
+ const writing=focused&&!voice;
+ // 上の会話が先に縮み、さらに狭い時は入力欄だけが縮む。送信ボタンは固定。
+ // iOS で複数行を一括で貼ると contentSize が次の打鍵まで変わらないことがある。
+ const lines=value.split('\n',5).length;
+ const measured=value?Math.max(content,lines*21+20):46;
+ const room=Math.max(46,screenHeight-tools-(files.length?attachments:0)-28);
+ return <View style={{flexShrink:1,paddingHorizontal:10,paddingVertical:7,gap:5,borderTopWidth:1,borderColor:c.line,backgroundColor:c.screen}}>
   <Sheet visible={menu} onDismiss={dismissed} onClose={()=>{show(false);setLicense(false)}}>
     {license?<ScrollView style={{maxHeight:300}}><T selectable>{require('./speech-notices.json')}</T></ScrollView>:<>
     {extra?.map(x=><Opt key={x.label} label={x.label} note={x.note} selected={false} onPress={()=>choose(x.press)}/>)}
@@ -152,14 +169,30 @@ export function Composer({resolved,client,bindingId,cardId,agentId,t,value,chang
     <Opt label="音声認識のライセンス" selected={false} onPress={()=>setLicense(true)}/></>}
     <Btn label="閉じる" onPress={()=>{show(false);setLicense(false)}}/>
   </Sheet>
-  {files.length?<ScrollView style={{maxHeight:100,flexGrow:0}} keyboardShouldPersistTaps="handled">{files.map(f=><Pressable key={f.key} disabled={locked} accessibilityRole="button" accessibilityLabel={f.name+'を外す'} onPress={()=>setFiles(v=>v.filter(x=>x!==f))} style={{minHeight:44,justifyContent:'center'}}><T style={{color:c.green}}>×　{f.name}</T></Pressable>)}</ScrollView>:null}
-  {voice?<T style={{color:c.green,fontSize:13}}>端末内で日本語を入力中　停止後に編集できます</T>:null}
-  <View style={{flexDirection:'row',alignItems:'center'}}>
-    <Pressable disabled={locked} onPress={()=>show(true)} accessibilityRole="button" accessibilityLabel={extra?'写真・ファイル・カメラを添付、タスク依頼と資料':'写真・ファイル・カメラを添付'} style={{width:44,minHeight:44,alignItems:'center',justifyContent:'center'}}><T style={{fontSize:24,color:c.green}}>＋</T></Pressable>
-    <TextInput multiline submitBehavior="newline" editable={!locked} maxLength={MAX_TEXT} value={value} onChangeText={change} accessibilityLabel={placeholder} placeholder={placeholder} placeholderTextColor={c.sub}
-      style={{flex:1,minWidth:0,minHeight:46,maxHeight:120,paddingHorizontal:12,paddingVertical:10,fontSize:16,textAlignVertical:'center',color:c.ink,backgroundColor:c.chip,borderRadius:18}}/>
-    {visible?<Voice disabled={busy||t.sending} report={report} busy={speaking} onText={s=>change(value+s)}/>:null}
-    <Pressable onPress={submit} disabled={off} accessibilityRole="button" accessibilityLabel="送る" style={{width:44,height:44,borderRadius:22,justifyContent:'center',alignItems:'center',opacity:off?0.55:1,backgroundColor:c.action}}><T weight="bold" style={{fontSize:20,color:c.screen}}>{busy?'…':'↑'}</T></Pressable>
+  {files.length?<ScrollView onLayout={e=>setAttachments(e.nativeEvent.layout.height)} style={{maxHeight:writing?52:100,flexGrow:0}} keyboardShouldPersistTaps="handled">{files.map(f=><Pressable key={f.key} disabled={locked} accessibilityRole="button" accessibilityLabel={f.name+'を外す'} onPress={()=>setFiles(v=>v.filter(x=>x!==f))} style={{minHeight:44,justifyContent:'center'}}><T style={{color:c.green}}>×　{f.name}</T></Pressable>)}</ScrollView>:null}
+
+  <View style={{flexShrink:1,flexDirection:writing?'column':'row',alignItems:writing?'stretch':'center',gap:writing?5:2}}>
+    <TextInput ref={input} multiline submitBehavior="newline" scrollEnabled editable={!locked} maxLength={MAX_TEXT}
+      value={value} onChangeText={change} accessibilityLabel={placeholder} placeholder={placeholder} placeholderTextColor={c.sub}
+      onFocus={()=>{setFocused(true);onEdit?.()}} onBlur={()=>{setFocused(false);expand(false)}}
+      onContentSizeChange={e=>setContent(e.nativeEvent.contentSize.height)}
+      style={{display:voice?'none':'flex',flexShrink:1,minWidth:0,minHeight:46,...(writing?
+        {height:inputHeight(measured,room,expanded)}:{flex:1,maxHeight:100}),
+        paddingHorizontal:12,paddingVertical:10,fontSize:17,textAlignVertical:'top',color:c.ink,backgroundColor:c.chip,borderRadius:16}}/>
+    <View onLayout={e=>setTools(e.nativeEvent.layout.height)} style={{flexDirection:voice?'column':'row',alignItems:'center',gap:3,...(voice?{flex:1}:{})}}>
+    <Pressable disabled={locked} onPress={()=>show(true)} accessibilityRole="button" accessibilityLabel={extra?'写真・ファイル・カメラを添付、タスク依頼と資料':'写真・ファイル・カメラを添付'} style={{display:voice?'none':'flex',width:44,minHeight:44,alignItems:'center',justifyContent:'center'}}><T style={{fontSize:24,color:c.green}}>＋</T></Pressable>
+    {visible?<Voice draft={value} client={client} key={target} disabled={busy||t.sending} report={report} busy={speaking} onText={s=>{if(active()&&current.current.visible&&current.current.value===value)change(value+s)}}/>:null}
+    {writing?<Pressable accessibilityRole="button" accessibilityState={{expanded}} onPress={()=>expand(v=>!v)}
+      style={{minHeight:44,minWidth:52,alignItems:'center',justifyContent:'center'}}>
+      <T weight="bold" style={{fontSize:15,color:c.green}}>{expanded?'縮小':'全画面'}</T>
+    </Pressable>:null}
+    {writing?<View style={{flex:1}}/>:null}
+    {writing?<Pressable accessibilityRole="button" accessibilityLabel="キーボードを閉じる" onPress={()=>input.current?.blur()}
+      style={{minHeight:44,minWidth:48,justifyContent:'center',alignItems:'center'}}><T style={{fontSize:14,color:c.sub}}>閉じる</T></Pressable>:null}
+    <Pressable onPress={submit} disabled={off} accessibilityRole="button" accessibilityLabel="送る" style={{display:voice?'none':'flex',minWidth:writing?66:44,minHeight:44,borderRadius:22,justifyContent:'center',alignItems:'center',opacity:off?0.55:1,backgroundColor:c.action}}>
+      <T weight="bold" style={{fontSize:writing?16:20,color:c.screen}}>{busy?'…':writing?'送信':'↑'}</T>
+    </Pressable>
+    </View>
   </View>
  </View>
 }

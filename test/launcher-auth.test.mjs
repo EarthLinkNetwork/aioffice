@@ -19,6 +19,14 @@ function fakeCore() {
       st.hits.push(`${req.method} ${req.url}`);
       const send = (c, j) => { res.writeHead(c, { 'content-type': 'application/json' }); res.end(JSON.stringify(j)); };
       const cookie = req.headers.cookie || '', auth = req.headers.authorization || '';
+      if (req.url === '/api/health' && st.delayed) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.write('{');
+        const timer = setTimeout(() => res.end('"status":"ok"}'), st.delayed);
+        res.once('close', () => clearTimeout(timer));
+        return;
+      }
+      if (req.url === '/api/health' && st.starting) return send(503, {});
       if (req.url === '/api/health') return send(200, { status: 'ok', bootstrapStatus: st.bootstrap });
       if (req.url === '/api/cli-auth/me') {
         if (auth) { const t = auth.slice(7); return st.keys.includes(t) && !st.revoked.has(t) ? send(200, { isInstanceAdmin: true, source: 'board_key', companyIds: [] }) : send(401, { error: 'unauthorized' }); }
@@ -46,12 +54,12 @@ function req(port, method, p, { body, cookie } = {}) {
     r.on('error', reject); if (data) r.write(data); r.end();
   });
 }
-async function setup({ state } = {}) {
+async function setup({ state, healthTimeoutMs } = {}) {
   const dir = tmp(), core = fakeCore(), corePort = await listen(core.srv);
   const dataDir = path.join(dir, 'aioffice'); fs.mkdirSync(dataDir, { recursive: true });
   if (state) fs.writeFileSync(path.join(dataDir, 'state.json'), JSON.stringify(state));
   const boardKey = createBoardKey({ dataDir }); let restarts = 0;
-  const L = createLauncher({ dataDir, paperclipUrl: `http://127.0.0.1:${corePort}`, codexHome: path.join(dir, 'codex'), boardKey, restartCore: () => { restarts += 1; }, spawnFn: () => { throw new Error('no spawn'); } });
+  const L = createLauncher({ dataDir, healthTimeoutMs, paperclipUrl: `http://127.0.0.1:${corePort}`, codexHome: path.join(dir, 'codex'), boardKey, restartCore: () => { restarts += 1; }, spawnFn: () => { throw new Error('no spawn'); } });
   const port = await listen(L.server);
   return { L, port, core, boardKey, dataDir, restarts: () => restarts, close: () => { L.server.close(); core.srv.close(); } };
 }
@@ -213,4 +221,33 @@ test('前の持ち主が reset-owner の途中に鍵を作り直しても、招�
   fs.writeFileSync(path.join(e.dataDir, 'reset-invite'), JSON.stringify({ hash: createHash('sha256').update('tok_abcdefgh').digest('hex'), exp: Date.now() + 3600_000 }), { mode: 0o600 });
   assert.equal((await req(e.port, 'POST', '/setup/api/launcher-key', { cookie: 's=owner' })).status, 200);
   assert.equal(fs.existsSync(path.join(e.dataDir, 'reset-invite')), true);
+});
+
+test('再起動直後は保存した鍵があっても本体が応答するまでログイン可能と表示しない', async t => {
+  const e = await setup(); t.after(e.close);
+  e.boardKey.write({id:crypto.randomUUID(),token:crypto.randomUUID()});
+  e.core.st.starting = true;
+  assert.equal((await req(e.port, 'GET', '/setup/api/state')).json.stage, 'starting');
+  assert.equal((await req(e.port, 'POST', '/api/auth/sign-in/email', {body:{}})).status, 503);
+  assert.ok(!e.core.st.hits.includes('POST /api/auth/sign-in/email'));
+});
+
+test('本体だけが停止したら直前の正常応答を起動確認やログインに使わない', async t => {
+  const e = await setup(); t.after(e.close);
+  e.boardKey.write({id:crypto.randomUUID(),token:crypto.randomUUID()});
+  assert.equal((await req(e.port, 'GET', '/setup/api/state')).json.stage, 'ready');
+  e.core.st.starting = true;
+  assert.equal((await req(e.port, 'POST', '/api/auth/sign-in/email', {body:{}})).status, 503);
+  assert.equal((await req(e.port, 'GET', '/setup/api/state')).json.stage, 'starting');
+  e.core.st.starting = false;
+  assert.equal((await req(e.port, 'GET', '/setup/api/state')).json.stage, 'ready');
+});
+
+test('保存鍵があり本体の健康確認の本文が止まっても、期限で起動中を返し復旧後は再照会できる', async t => {
+  const e = await setup({ healthTimeoutMs: 500 }); t.after(e.close);
+  e.boardKey.write({id:crypto.randomUUID(),token:crypto.randomUUID()});
+  e.core.st.delayed = 2000;
+  assert.equal((await req(e.port, 'GET', '/setup/api/state')).json.stage, 'starting');
+  e.core.st.delayed = 0;
+  assert.equal((await req(e.port, 'GET', '/setup/api/state')).json.stage, 'ready');
 });

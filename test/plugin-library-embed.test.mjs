@@ -85,8 +85,14 @@ test('添え書きは意味だけの当たりを入れない（作り方 14a・3
 
 // ---- 裏の列・問い・世代（embedder.mjs と worker の dbStore） ----
 import { readFileSync } from 'node:fs';
-import { semanticEngine, EmbedError, ollamaClient } from '../plugins/library/src/embedder.mjs';
+import { semanticEngine as createEngine, EmbedError, ollamaClient } from '../plugins/library/src/embedder.mjs';
 import { dbStore, searchCompany } from '../plugins/library/src/worker.mjs';
+
+// 複数社の試験で回す会社一覧は試験用の表から渡す。製品では会社別の step だけを呼ぶ。
+function semanticEngine(options) {
+  const eng = createEngine(options);
+  return { ...eng, round: async () => eng.round(await options.store.embedCompanies()) };
+}
 
 // 埋め込みの表の偽物（本物の SQL の意味を写す: seq は「会社の最大 + 1」と時刻の大きい方・新しさは hash の一致・CASCADE）
 function embStore(chunks, { clock = { t: 1000 } } = {}) {
@@ -313,7 +319,8 @@ test('問いの中の増分の読み込みは 1 ページまでで、残りは�
   let pages = 0; const orig = store.loadEmbeddings; store.loadEmbeddings = async (...a) => { pages++; return orig(...a); };
   await eng.search('c1', 'pay');
   assert.equal(pages, 1, '問いの中では 1 ページだけ読む');
-  for (let i = 0; i < 50 && eng.vectors.get('c1').ids.length < chunks.length; i++) await new Promise(r => setTimeout(r, 10));
+  await eng.step('c1'); // 次の会社別の呼び出しで続きが読める
+  assert.equal(pages, 2);
   assert.equal(eng.vectors.get('c1').ids.length, chunks.length, '残りは裏で読み終える');
 });
 
@@ -413,4 +420,63 @@ test('部屋の帯: 意味の検索が 30 分続けて使えない時だけ出�
   assert.equal(semanticDown({ ok: false, reason: 'off', since: ago(SEMANTIC_DOWN_MS * 2) }, now), false);
   assert.equal(semanticDown(undefined, now), false);
   for (const l of ['en', 'ja']) for (const k of ['library_semantic_down', 'library_semantic_backlog']) assert.ok(ODICT[l][k], `${l}.${k}`);
+});
+
+test('埋め込みの1回は本体が認可した1社の1行だけ。並行呼出しと停止中は実行しない', async () => {
+  const store = embStore(['a','b','c'].map(id => ({ id, c: id === 'c' ? 'other' : 'mine', hash: id, title: id, text: id })));
+  store.embedCompanies = () => assert.fail('会社を横断しない');
+  const eng = semanticEngine({ store, client: fakeClient(), sleep: noSleep });
+  await assert.rejects(eng.step(''), /company/);
+  const run = eng.step('mine');
+  assert.equal(await eng.step('other'), false);
+  assert.equal(await run, true);
+  assert.deepEqual([...store.emb.keys()], ['a']);
+  assert.equal(await eng.step('mine'), true);
+  assert.equal(await eng.step('mine'), false);
+  eng.stop();
+  assert.equal(await eng.step('other'), false);
+  assert.deepEqual([...store.emb.keys()], ['a','b']);
+});
+
+import { createRounds } from '../packages/aioffice/launcher/lib/rounds.mjs';
+test('起動係が準備済みの図書室だけを認証済み会社ごとに直列で呼び、失敗した会社の後も続ける', async () => {
+  const calls = [];
+  let ready = false;
+  const rounds = createRounds({ pcUrl: 'http://localhost', dataDir: '.', getState: () => ({ done: true }),
+    installed: () => ready ? ['aioffice.library'] : [],
+    fetchFn: async (url, init) => {
+      calls.push(url.pathname + url.search);
+      if (url.pathname === '/api/companies') return Response.json([{id:'a'}, {id:'b'}]);
+      assert.equal(init.method, 'POST');
+      if (url.searchParams.get('companyId') === 'a') return new Response('', {status:403});
+      return Response.json({ worked: true });
+    } });
+  assert.equal(await rounds.embed(), false);
+  assert.deepEqual(calls, []);
+  ready = true;
+  const first = rounds.embed();
+  assert.equal(await rounds.embed(), false);
+  assert.equal(await first, true);
+  assert.deepEqual(calls, ['/api/companies','/api/plugins/aioffice.library/api/embed?companyId=a','/api/plugins/aioffice.library/api/embed?companyId=b']);
+});
+
+test('再起動後に既存索引を読み終わるまでは部分結果を意味検索の成功にしない', async () => {
+  const chunks = Array.from({length: EMBED.pageRows * 2 + 1}, (_, i) => ({ c:'a', id:String(i), hash:'v', title:'x', text:'x' }));
+  const store = embStore(chunks);
+  const b64 = f32ToB64(vecOf('x'));
+  chunks.forEach((r,i) => store.emb.set(r.id, {c:'a', hash:'v', digest:EMBED.modelDigest, seq:i+1, b64}));
+  const eng = semanticEngine({store, client:fakeClient(), sleep:noSleep});
+  for (let i=0; i<2; i++) assert.deepEqual(await eng.search('a','x'), { hits:null, reason:'warming' });
+  await eng.step('a');
+  assert.equal((await eng.search('a','x')).reason, null);
+  assert.equal(eng.vectors.get('a').ids.length, chunks.length);
+});
+
+test('会社別の1行は照合用の問合せと結果保存を含めて本体の30秒に収める', async () => {
+  const store = embStore([{ c:'a', id:'x', hash:'v', title:'x', text:'x' }]);
+  const client = fakeClient({timeout: input => input !== 'ping'});
+  const eng = semanticEngine({store, client, sleep:noSleep});
+  await eng.step('a');
+  assert.equal(client.calls.length,2);
+  assert.ok(client.calls.reduce((n,c) => n + (c.ms ?? EMBED.callTimeoutMs), 0) <= 25000);
 });

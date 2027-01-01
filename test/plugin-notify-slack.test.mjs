@@ -510,7 +510,12 @@ test('manifest: Slack の口は全部 board・会社は query・設定の宛先�
     const r = manifest.apiRoutes.find(x => x.routeKey === k); assert.ok(r, k);
     assert.equal(r.auth, 'board'); assert.deepEqual(r.companyResolution, { from: 'query', key: 'companyId' });
   }
-  assert.equal(manifest.instanceConfigSchema.properties.slack.properties.webhook.format, 'secret-ref');
+  const field = manifest.instanceConfigSchema.properties.slack.properties.webhook;
+  assert.equal(field.format, 'secret-ref');
+  assert.equal(field.type, 'string');
+  const allowed = new RegExp(field.pattern);
+  assert.match('4b1b1bb8-1a0f-4763-8606-ea2a09d75979', allowed);
+  for (const raw of ['https://example.invalid/', '', 'not-a-reference']) assert.doesNotMatch(raw, allowed);
   assert.equal(manifest.instanceConfigSchema.properties.stuckIdleMin.default, 60, '前の設定の欄を消さない');
 });
 

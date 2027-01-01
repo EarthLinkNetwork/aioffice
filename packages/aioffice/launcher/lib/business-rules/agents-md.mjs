@@ -44,7 +44,7 @@ export async function syncBusinessRules(pc, { companyId, rules, lang = 'ja', log
     const next = upsertRules(cur, rulesBlock(rules, a.id, lang));
     if (next == null) { out['broken-marks']++; continue; }
     if (next === cur) { out.same++; continue; }
-    try { await pc.putInstructionsFile(a.id, next); } catch (e) { out.failed++; log(`aioffice: business-rules write failed for an agent: ${e.status || e.message}`); continue; }
+    try { await pc.putInstructionsFile(a.id, next, cur); } catch (e) { out.failed++; log(`aioffice: business-rules write failed for an agent: ${e.status || e.message}`); continue; }
     out[extractRulesSection(cur) ? 'replace' : 'insert']++;
   }
   return out;

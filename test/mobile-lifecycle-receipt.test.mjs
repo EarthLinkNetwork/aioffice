@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {inboxScope} from '../apps/mobile/src/screens/lifecycle.ts';
 import * as lifecycle from '../apps/mobile/src/tasks/receipt.ts';
 import {mergePage} from '../apps/mobile/src/inbox/history.ts';
 import {receiptStore} from '../apps/mobile/src/tasks/receiptStore.ts';
@@ -145,7 +146,9 @@ test('7件の古いカード・タスク、反対順の受付、送信中の再�
   const accepted=rows.reverse().map(x=>({...x,state:'accepted'}));
   assert.equal(lifecycle.visibleCards(cards,accepted).length,0);
   const restored=lifecycle.restore(JSON.stringify(accepted),binding);
-  assert.equal(lifecycle.extraReviews(tasks,[],x=>lifecycle.receipt(x,[],restored,binding)).length,0);
+  assert.equal(inboxScope(tasks,lifecycle.visibleCards(cards,restored)).answers.length,0);
+  assert.equal(inboxScope(tasks,[]).answers.length,0);
+  assert.ok(tasks.every(x=>lifecycle.receipt(x,[],restored,binding).accepted));
   assert.ok(tasks.every(x=>read(x,restored).accepted && !read(x,restored).sending));
   await h.relay.pollActions(company);
   const second=lifecycle.reconcile([],cards,h.history,binding);

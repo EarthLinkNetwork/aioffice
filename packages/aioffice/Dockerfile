@@ -13,14 +13,16 @@ COPY packages/aioffice/runtime/package.json packages/aioffice/runtime/package-lo
 # npm ci は使えない（本体の中で入れ子の esbuild の optional が lock に載らない npm の崩れで、ci が「lock と合わない」と止まる）。
 # lock を読む npm install で入れ、本体と Codex の版が lock どおりかを確かめる
 RUN cd /opt/aioffice/runtime && npm install --omit=dev --no-fund --no-audit \
- && node -e "const l=require('./package-lock.json').packages;for(const n of ['paperclipai','@openai/codex','@paperclipai/server']){const got=require('./node_modules/'+n+'/package.json').version,want=l['node_modules/'+n].version;if(got!==want){console.error(n,got,'!=',want);process.exit(1)}}"
+ && node -e "const l=require('./package-lock.json').packages;for(const n of ['paperclipai','@openai/codex','@paperclipai/server','better-auth']){const got=require('./node_modules/'+n+'/package.json').version,want=l['node_modules/'+n].version;if(got!==want){console.error(n,got,'!=',want);process.exit(1)}}"
 # 独自の許諾（All rights reserved）で配れない部品は stub に替える（runtime/stubs/README.md）。本体が import する名前が stub に全部あるかもここで確かめる
 COPY packages/aioffice/runtime/stubs /opt/aioffice/runtime/stubs
 COPY packages/aioffice/runtime/notices.mjs /opt/aioffice/runtime/notices.mjs
-# 本体の不具合の直し（runtime/fixes/apply.mjs の頭の説明）。当てる所が見つからなければ build を落とす
-COPY packages/aioffice/runtime/fixes /opt/aioffice/runtime/fixes
-RUN node /opt/aioffice/runtime/fixes/apply.mjs /opt/aioffice/runtime/node_modules \
- && node /opt/aioffice/runtime/stubs/apply.mjs /opt/aioffice/runtime/node_modules \
+# Apply the two pinned fixes only during the build. Preserve official migration hashes.
+COPY packages/aioffice/runtime/fixes/preserve-grants.mjs /opt/aioffice/runtime/preserve-grants.mjs
+RUN node /opt/aioffice/runtime/preserve-grants.mjs /opt/aioffice/runtime/node_modules --apply
+COPY packages/aioffice/runtime/fixes/retention.mjs /opt/aioffice/runtime/retention.mjs
+RUN node /opt/aioffice/runtime/retention.mjs /opt/aioffice/runtime/node_modules --apply
+RUN node /opt/aioffice/runtime/stubs/apply.mjs /opt/aioffice/runtime/node_modules \
  && node /opt/aioffice/runtime/notices.mjs /opt/aioffice/runtime/node_modules /opt/aioffice/THIRD_PARTY_NOTICES.txt
 
 # ---- plugin の段（配らない）: plugins の下の許した plugin（office・design・notify・library・secretary・relay・rules・question-intake）を build し、中身の hash（BUILD_ID）と key を書く ----
@@ -98,6 +100,8 @@ ENV PATH=/opt/aioffice/runtime/node_modules/.bin:$PATH
 COPY packages/aioffice/launcher /opt/aioffice/launcher
 # wizard の AI の表に無い adapter の型が Paperclip の更新で増えたら、ここで build を落とす（範囲: docs/review/2026-11-17-wizard-ai-choice-scope.md の作り方 7）
 RUN node /opt/aioffice/launcher/lib/check-adapters.mjs
+# 新規の内蔵DBでも復元のロック枠を確保する
+RUN node --input-type=module -e 'import { prepareTemplate } from "/opt/aioffice/launcher/lib/restore-locks.mjs"; prepareTemplate(process.argv[1])' /opt/aioffice/runtime/node_modules/@embedded-postgres/linux-*/native/share/postgresql/postgresql.conf.sample
 COPY packages/aioffice/templates /opt/aioffice/templates
 COPY packages/aioffice/bin /opt/aioffice/bin
 COPY packages/aioffice/RUN.txt /opt/aioffice/RUN.txt
@@ -131,6 +135,6 @@ ENV HOME=/home/node
 VOLUME /data
 EXPOSE 3100
 STOPSIGNAL SIGTERM
-HEALTHCHECK --interval=30s --timeout=5s --start-period=120s CMD node -e "fetch('http://127.0.0.1:3100/setup/api/state',{headers:{host:'localhost:3100'}}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=120s CMD node -e "fetch('http://127.0.0.1:3100/setup/api/state',{headers:{host:'localhost:3100'}}).then(r=>r.ok?r.json():null).then(s=>process.exit(s?.stage&&s.stage!=='starting'?0:1),()=>process.exit(1))"
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["node", "/opt/aioffice/bin/aioffice-start.mjs"]

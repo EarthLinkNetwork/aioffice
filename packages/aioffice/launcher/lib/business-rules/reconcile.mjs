@@ -441,7 +441,7 @@ export async function runReconcile(ctx) {
           if (item.action === 'copy' || item.action === 'revert') {
             const block = rulesBlock(recordRules(fresh), item.key, lang), nextText = upsertRules(cur, block);
             if (nextText == null) throw Object.assign(new Error('broken-marks'), { code: 'broken-marks' });
-            await pc.putInstructionsFile(item.key, nextText);
+            await pc.putInstructionsFile(item.key, nextText, cur);
             res = { ok: true, wrote: sha256(block) };
           }
           if (item.notify) await notify({ type: item.action === 'halt' ? 'stopped' : 'reverted', kind: 'agents', key: item.key, before: extractRulesSection(cur) });

@@ -13,7 +13,7 @@ const MODS = '(?:node:)?(?:http|https|http2|net|tls|dgram|child_process|worker_t
 const PAT = new RegExp(`fetch\\(|http\\.request|https\\.|undici|WebSocket|globalThis\\[|from\\s*['"]${MODS}['"]|require\\(\\s*['"]${MODS}['"]\\s*\\)|import\\(\\s*['"]${MODS}['"]\\s*\\)`, 'g');
 const SDK = JSON.parse(readFileSync(path.join(root, 'node_modules/@paperclipai/plugin-sdk/package.json'), 'utf8')).version;
 // SDK の中の既知の箇所（説明の文・設定の欄の名前・本体を通す ctx.http の口）。SDK の版が変わったら中身を見直して書き直す
-const SDK_KNOWN = { '2026.1001.0': ['WebSocket receiving works', 'runnerWebSocketIngress', 'http: { async fetch(url2, init)'] };
+const SDK_KNOWN = { '2026.1221.0': ['WebSocket receiving works', 'runnerWebSocketIngress', 'http: { async fetch(url2, init)'] };
 // 外へ送ると manifest で宣言した plugin（http.outbound・例: mobile の push）はこの lint の外。宣言の無い plugin だけにかける
 const ALL = readdirSync(path.join(root, 'plugins')).filter(n => existsSync(path.join(root, 'plugins', n, 'src', 'worker.mjs')));
 const manifestOf = async n => (await import(path.join(root, 'plugins', n, 'src', 'manifest.mjs'))).default;

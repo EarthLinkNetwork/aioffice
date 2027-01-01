@@ -106,10 +106,11 @@ test('初回照合失敗時も入力は残し、送信は再照合まで待つ�
  assert.match(src('chat/Conversation'),/onDismiss=\{dismissed\}/);
  assert.match(src('ui'),/onDismiss=\{onDismiss\}/);
 });
-test('通知抑止は秘書の概要と閉じた履歴を除き、実際に会話が見えている画面に限る',async()=>{
+test('秘書を開くと会話が見える。通知抑止は実際に表示している会話に限る',async()=>{
  const {readFileSync}=await import('node:fs');
  const screen=name=>readFileSync(new URL('../apps/mobile/src/screens/'+name+'.tsx',import.meta.url),'utf8');
- assert.match(screen('Chat'),/useVisibleThread\(bindingId,threadId,!summary\)/);
+ assert.match(screen('Chat'),/useVisibleThread\(bindingId,threadId,true\)/);
+ assert.doesNotMatch(screen('Chat'),/Briefing|linked\.map|直前の会話を開く/);
  assert.match(screen('Detail'),/useVisibleThread\(talk.bindingId,t.threadId,visible\)/);
 });
 test('写真だけのデモ相談でも、返信やコピーに添付の内部参照を残さない',async()=>{

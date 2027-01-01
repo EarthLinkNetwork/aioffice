@@ -1,3 +1,5 @@
+import { completionQueue } from './completion';
+import type { Assigned } from './logic';
 // 予定とタスクの中身を読む・押した操作を送る（画面をまたいで持つので App が 1 つ持つ）。
 // 主の文書は画面の一覧（listScreens）の aioffice.tasks、プロジェクトごとの文書は読むだけの文書（screenDoc）。どちらも結びつけ（人）ごとの置き場。
 // 中身は人で決まり、開いている会社では変わらない（仕様 16）。会社を替えても同じ人の文書が出る。
@@ -32,6 +34,31 @@ export function useTasks(client: NotifyClient, bindingId: string | null, onToast
   }, []);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
 
+  const [, redraw] = useState(0);
+  const requests = useRef(new Map<string,{key:string; at:number}>());
+  const dispatch = useRef<(id:string,status:string,v:string)=>void>(()=>{});
+  const [queue] = useState(() => completionQueue((...args)=>dispatch.current(...args)));
+  const failed = (id:string) => {
+    requests.current.delete(id);
+    queue.reject(id);
+    redraw(n=>n+1);
+    onToast('変更を確認できません。引いて最新の状態を確認してください');
+  };
+  dispatch.current = (itemId,status,rowVersion) => {
+    const b = bRef.current;
+    if (!b) return failed(itemId);
+    const key = newClientActionId();
+    requests.current.set(itemId,{key,at:Date.now()});
+    void client.screenAction(b,TASKS_PLUGIN_KEY,{
+      screen:TASKS_SCREEN, actionId:'patch',params:{itemId},input:{status},
+      docVersion:docVersion.current || '0',rowVersion,clientActionId:key,
+    }).catch(()=>({ok:false})).then(r=>{
+      if (!r.ok && requests.current.get(itemId)?.key===key) failed(itemId);
+    });
+  };
+  const toggle = (row:Assigned) => { queue.tap(row); redraw(n=>n+1); };
+  const display = (row:Assigned) => ({...row,status:queue.status(row),syncing:queue.busy(row.id)});
+
   // 一覧の更新前に始まった取得が、後から古い工程・担当を上書きしないようにする。
   const docVersion = useRef<string | null>(null);
   const reads = useRef(new Map<string,symbol>());
@@ -65,6 +92,14 @@ export function useTasks(client: NotifyClient, bindingId: string | null, onToast
         docVersion.current=e?.version??null;
       }
       setMain(m); setVersion(e?.version ?? ''); setState('ready');
+      const board = m.assignments;
+      for (const [id,req] of requests.current) {
+        const receipt = m.results.find(x=>x.clientActionId===req.key);
+        if (!receipt && Date.now()-req.at < 130_000) continue;
+        requests.current.delete(id);
+        const row = board && [...board.personal,...board.companies.flatMap(c=>c.items)].find(x=>x.id===id && x.canToggle);
+        if (!receipt?.ok || !row || !queue.confirm(row)) failed(id);
+      }
       const done = settle(pendRef.current, m.results, Date.now());
       update(done.pending);
       setDenied(d => [...d.filter(x => x.clientActionId
@@ -75,10 +110,17 @@ export function useTasks(client: NotifyClient, bindingId: string | null, onToast
   }, [client, loadProject]);
 
   useEffect(() => {
+    queue.clear();
+    requests.current.clear();
     docVersion.current=null; reads.current.clear();
     setMain(null); setDocs({}); update([]); setDenied([]); setState('loading');
     if (bindingId) reload(); else setState('none');
-    return () => { for (const t of timers.current) clearTimeout(t); timers.current = []; };
+    const check = setInterval(()=>{
+      if (!requests.current.size) return;
+      for (const [id,r] of requests.current) if (Date.now()-r.at > 150_000) failed(id);
+      if (requests.current.size) void reload();
+    },5000);
+    return () => { clearInterval(check); requests.current.clear(); for (const t of timers.current) clearTimeout(t); timers.current = []; };
   }, [bindingId, reload]);
 
   // 押した操作を送る。通れば「送りました」の印で先に見せ、少しずつ読み直して確定を待つ
@@ -124,5 +166,5 @@ export function useTasks(client: NotifyClient, bindingId: string | null, onToast
     return true;
   }, [client, version, reload]);
 
-  return { main, state, docs, pending, denied, reload, loadProject, send };
+  return { toggle, display, main, state, docs, pending, denied, reload, loadProject, send };
 }

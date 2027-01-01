@@ -11,6 +11,7 @@ export const EMBED = Object.freeze({
   memoryBytes: 160 * 1024 * 1024, // 記憶の全体の上限（作り方 14）
   batch: 50,            // 列が 1 回に拾う行
   restMs: 200,          // 列が 1 行ごとに休む
+  indexBudgetMs: 25_000, // 本体の30秒からDB保存と返答の5秒を残す（確認用の短い問いもこの中）
   callTimeoutMs: 30_000,// Ollama への 1 回の呼び出し（列の 1 行）
   queryTimeoutMs: 8_000, // 問いの待ちの上限（本体から worker への呼び出しの 30 秒の枠に語の検索の分を残す・初回の model の読み込み 3.2 秒を含む）
   timeoutsToDown: 3,    // 続けてこの回数だけ時間切れなら使えない扱いにする（帯につなぐ）
