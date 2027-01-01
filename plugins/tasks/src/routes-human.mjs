@@ -13,6 +13,7 @@ import { lastOpOf, diffOf, isStale, laterByOther } from './lib/history.mjs';
 import { eventOccurrences } from './lib/recur.mjs';
 import { jstDate, isDate, daysBetween } from './lib/dates.mjs';
 import { checkChunkBody, checkFileMeta } from './files.mjs';
+import { readAssignments, boardFor } from './assignments.mjs';
 import { workView, isWorkOwner } from './work.mjs';
 import { appItem, askCompleteOf } from './lib/app-item.mjs';
 // 書く操作の中身は core.mjs（秘書の口も同じ関数を通る）
@@ -207,6 +208,7 @@ export function registerHumanRoutes(router, deps) {
     const { scope, roster, cfg } = req;
     const inbox = await ensureInbox(req, deps);
     return ok({
+      ...(s.assignmentSnapshots ? { assignments: await boardFor(req,deps).catch(()=>({current:req.input.companyId,companies:[],incomplete:true})) } : {}),
       userId: scope.userId, name: roster.nameOf(scope.userId), inboxProjectId: inbox?.id ?? null,
       ...(req.via === 'bridge' ? { workOwner: isWorkOwner(req, req.input.companyId, scope.userId) } : {}),
       ...(req.via === 'bridge' && req.input.query.matchWork ? { sent: await s.sentHandoffs(scope, req.input.companyId) } : {}),
@@ -338,6 +340,14 @@ export function registerHumanRoutes(router, deps) {
     const remOf = new Map();
     for (const r of rems.sort((a, b) => String(a.remindAt ?? '').localeCompare(String(b.remindAt ?? '')))) if (!remOf.has(r.itemId)) remOf.set(r.itemId, { remindAt: r.remindAt ?? null, minutesBefore: r.minutesBefore ?? null });
     for (const o of page) o.reminder = remOf.get(o.id) || null;
+    if (req.via === 'bridge' && page.length) {
+      const stats = await s.commentStats(req.scope, page.map(o => o.id));
+      for (const o of page) {
+        const record = stats.get(o.id);
+        o.commentRevision = record?.revision ?? '0/0';
+        o.latestComment = record?.latest ?? null;
+      }
+    }
     const next = off + page.length < sorted.length ? String(off + page.length) : null;
     const labels = (await s.labelsOfOwners(req.scope)).filter(l => !l.archivedAt);
     return ok({ items: page, facets: facets(outs, { labels, nameOf: u => req.roster.nameOf(u) ?? u }), nextCursor: next, projectProgress: r.project ? progressOfProject(c.index, r.project.id) : null });
@@ -397,6 +407,12 @@ export function registerHumanRoutes(router, deps) {
     await op.plan(E);
     // 手で足したタスクは、次の見張りのまとめで秘書が提案を書く（仕様 54）
     const linked = req.via === 'bridge' && b.linkedWork === true;
+    if (b.placeCompanyId != null && !(await s.getItem(req.scope,id))) {
+      const board=await readAssignments(deps,req.scope.userId,req.input.companyId);
+      if (!p.isInbox || p.ownerUserId!==req.scope.userId || parentId || kind!=='task' ||
+          !board.companies.some(c=>c.id===b.placeCompanyId)) return bad('placeCompanyId');
+      await s.setTickState(req.scope.userId,'place:'+id,{companyId:b.placeCompanyId});
+    }
     await s.insertItems(req.scope, projectId, [{ ...chk.value, id, kind, parentId, sortKey, suggestState: kind === 'task' && !linked ? 'waiting' : 'none' }], { via: viaOf(req) });
     if (labels.length) await s.addLabels(req.scope, labels.map(l => [id, l]));
     await writeEvents(req, deps, op, E);
@@ -426,7 +442,10 @@ export function registerHumanRoutes(router, deps) {
     const out = await outOne(req, deps, id); if (!out) return NOT_FOUND;
     const res = { item: out.item };
     const parentId = out.item.parentId;
-    if (d.statusChanged && parentId && progressOfItem(out.index, parentId).askComplete) res.askComplete = { itemId: parentId, title: out.index.get(parentId)?.title ?? null };
+    if (d.statusChanged && parentId && progressOfItem(out.index, parentId).askComplete) {
+      const links = await s.workLinks(req.scope.userId);
+      if (!links.some(link => link.itemId === parentId)) res.askComplete = { itemId: parentId, title: out.index.get(parentId)?.title ?? null };
+    }
     if (d.nextItem) res.nextItem = (await outOne(req, deps, d.nextItem.id))?.item ?? null;
     return ok(res);
   }));
@@ -583,7 +602,7 @@ export function registerHumanRoutes(router, deps) {
     const id = pv(req, 'itemId'); if (!isId(id)) return NOT_FOUND;
     if (!(await s.getItem(req.scope, id))) return NOT_FOUND;
     const off = cursorOf(req);
-    const list = await s.comments(req.scope, id, { offset: off, limit: 100 });
+    const list = await s.comments(req.scope, id, { offset: off, limit: 100, newest: req.via === 'bridge' });
     return ok({ comments: list.map(x => ({ id: x.id, authorUserId: x.authorUserId, authorName: nameOf(req, x.authorUserId), via: x.via, body: x.body, mentions: x.mentions, createdAt: x.createdAt })), nextCursor: list.length === 100 ? String(off + 100) : null });
   });
 

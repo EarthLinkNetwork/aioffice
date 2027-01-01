@@ -45,7 +45,7 @@ const pcFetch = authedFetch(fetch, boardKey);
 
 let child = null, stopping = false, delay = 2000, restartTimer = null;
 // 本体を起こすたびに、焼き込んだ plugin が入っていて ready かを照合する（入っていない・中身が変わった時だけ入れる・失敗しても止めない）
-const plugins = createPluginInstaller({ pcUrl: `http://127.0.0.1:${PC_PORT}`, dataDir: `${DATA}/aioffice`, pluginsDir: PLUGINS_DIR, pcBin: PC_BIN, paperclipDataDir: `${DATA}/paperclip`, fetchFn: pcFetch, cliEnv: () => cliEnv(boardKey) });
+const plugins = createPluginInstaller({ pcUrl: `http://127.0.0.1:${PC_PORT}`, dataDir: `${DATA}/aioffice`, pluginsDir: PLUGINS_DIR, enabled: (process.env.AIOFFICE_OPTIONAL_PLUGINS || '').split(',').map(name => name.trim()), pcBin: PC_BIN, paperclipDataDir: `${DATA}/paperclip`, fetchFn: pcFetch, cliEnv: () => cliEnv(boardKey) });
 function startPaperclip() {
   // ログインのある形（authenticated）で起こす。起動係の鍵が無い間は担当の自動の起こしを止める（設計 2.1）
   const env = coreEnv({ base: process.env, port: PC_PORT, codexHome: CODEX_HOME, hosts: process.env.AIOFFICE_HOSTS, keyless: launcher ? launcher.keyless() : !boardKey.has() });
@@ -93,7 +93,7 @@ const roundsTimer = setInterval(() => {
   if (launcher.keyless()) return;
   // 人と承認の列を relay の設定へ（変わった時だけ書く・設計 2.5）。招かれた人が accept した後も次の分で載る
   // 続けて、回覧が人に届いた時のメール（設計 2.6）。前の分の送りが残っていれば重ねない
-  launcher.syncRelay().catch(e => console.log(`aioffice: plugin config sync failed: ${String(e?.message || e).slice(0, 200)}`))
+  plugins.refreshRevocations().then(() => launcher.syncRelay()).catch(e => console.log(`aioffice: plugin config sync failed: ${String(e?.message || e).slice(0, 200)}`))
     .then(() => { if (relayMailBusy) return; relayMailBusy = true; return launcher.relayMail().catch(e => console.log(`aioffice: relay mail failed: ${String(e?.message || e).slice(0, 200)}`)).finally(() => { relayMailBusy = false; }); });
   rounds.maybeRun().catch(e => console.log(`aioffice: rounds failed: ${e?.message || e}`));
   // 失敗し続ける時は 10 回で止め、次の起動か担当を足した時に回す（毎分の全部の読み直しを終わらせる・実装レビュー P3-3）

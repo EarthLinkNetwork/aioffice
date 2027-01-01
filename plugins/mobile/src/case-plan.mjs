@@ -20,7 +20,13 @@ export function casePlan(parent, children, openRefs=new Set()) {
         const source=children.find(i=>i.identifier && i.identifier===s.issue);
         // 開いている課題を完了にしない。別の親のIDを画面に混ぜない。
         const done=!source && !openRefs.has(s.issue) && s.done===true && label(s.evidence);
-        clean.push({title:s.title,done,...(source && {issueId:source.id}),...(s.checks?.length && {checks:s.checks})});
+        const info={};
+        // 一覧の見出しに出してよい短い要約のみ。証拠、連絡先、鍵付きのURLは配らない。
+        for(const k of ['owner','reason','material']) {
+          if(label(s[k]) && !/https?:|@|[{}]/i.test(s[k]))info[k]=s[k];
+        }
+        if(label(s.deadline) && Number.isFinite(Date.parse(s.deadline)))info.deadline=s.deadline;
+        clean.push({title:s.title,done,...info,...(source && {issueId:source.id}),...(s.checks?.length && {checks:s.checks})});
       }
       return {mode,steps:clean};
     } catch { return null; }

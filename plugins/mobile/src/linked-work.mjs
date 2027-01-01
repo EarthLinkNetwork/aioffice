@@ -72,7 +72,44 @@ export function createLinkedWork({ ctx, now = Date.now }) {
     });
   }
 
-  function cards(c, deliveries, { issues=new Map(), complete=false, resolvedCards=new Set(), audiences=new Map() }={}) {
+  async function cards(c, deliveries, { issues=new Map(), complete=false, resolvedCards=new Set(), audiences=new Map() }={}) {
+    // 一覧の description は長いと切れる。表示中と新着の親だけを ID で引き直す。
+    const unread=new Set(), invalid=new Set();
+    if(complete && ctx.issues?.get) {
+      const parents=await edit(c,rows=>new Set(rows.filter(r=>!r.work.inactive && (r.context||r.plan))
+        .map(r=>r.work.issueId)));
+      for(const {item:it} of deliveries){
+        if(it.issueId)parents.add(issues.get(it.issueId)?.parentId);
+        if(it.kind==='mine')for(const row of it.rows){parents.add(row.parentId);parents.add(row.id)}
+        if(it.kind==='approval'||it.kind==='verdicts'){
+          const ref=approvalRef(it);
+          for(const row of issues.values())if((ref && ref===row.identifier)||row.id===it.issueId)parents.add(row.parentId);
+        }
+      }
+      issues=new Map(issues);
+      for(const id of parents){
+        const row=issues.get(id);
+        if(!id||!row||row.companyId!==c||row.conversationAgentId)continue;
+        try {
+          const full=await ctx.issues.get(id,c);
+          if(full?.id===id && full.companyId===c && full.identifier===row.identifier &&
+             !full.conversationAgentId && (full.assigneeUserId||null)===(row.assigneeUserId||null) &&
+             (!row.updatedAt || full.updatedAt===row.updatedAt) && typeof full.description==='string'){
+            issues.set(id,{...row,description:full.description});
+            continue;
+          }
+          if(!full || full.id!==id || full.companyId!==c || full.identifier!==row.identifier ||
+             full.conversationAgentId || (full.assigneeUserId||null)!==(row.assigneeUserId||null))invalid.add(id);
+          else if(full.description==null && !row.description && (!row.updatedAt||full.updatedAt===row.updatedAt))continue;
+        } catch { /* この回だけ前回の表示を保持。後続の承認には結び付けない */ }
+        unread.add(id);
+      }
+    }
+    function approvalRef(it) {
+      const {summary='',from}=it.card||{};
+      const lead=from && summary.startsWith(from+'\n') ? summary.slice(from.length+1) : summary;
+      return /^([A-Za-z][A-Za-z0-9]*-\d+)[：:]/.exec(lead.trim())?.[1];
+    }
     return edit(c,(rows,change,save)=>{
       const current = new Set();
       const checked = new Set();
@@ -85,7 +122,7 @@ export function createLinkedWork({ ctx, now = Date.now }) {
         .flatMap(d=>d.item.rows.map(i=>JSON.stringify([d.userId,i.id]))));
       // 会社の親を私物として一括取込しない。本人に届いた仕事からだけたどる。
       function context(own,b,u,parent) {
-        if (!parent || owners.get(ownerKey(c,u))!==true || !parent.title || parent.originKind==='routine'
+        if (!parent || invalid.has(parent.id) || owners.get(ownerKey(c,u))!==true || !parent.title || parent.originKind==='routine'
           || parent.assigneeUserId && parent.assigneeUserId!==u) return;
         const key='issue:'+parent.id;
         let r=own.find(x=>x.work.key===key);
@@ -100,7 +137,12 @@ export function createLinkedWork({ ctx, now = Date.now }) {
         const allChildren=[...issues.values()].filter(i=>i.parentId===parent.id && validIssue(i.id));
         const children=allChildren.filter(i=>!i.assigneeUserId || i.assigneeUserId===u);
         const openRefs=new Set(allChildren.map(i=>i.identifier).filter(Boolean));
-        const plan=complete ? casePlan(parent,children,openRefs) : r.plan;
+        let plan=complete ? casePlan(parent,children,openRefs) : r.plan;
+        if(unread.has(parent.id)){
+          plan=invalid.has(parent.id)?null:r.plan && {mode:r.plan.mode,steps:r.plan.steps.map((s,i)=>({
+            title:'工程 '+(i+1),done:s.done===true,reason:'工程の記録を読み取れません。再同期を待っています。'
+          }))};
+        }
         const step=plan?.steps.find(x=>!x.done);
         if (complete && step && step.issueId && step.title==='閲覧方法を選ぶ'
           && deliveries.some(d=>d.bindingId===b && d.userId===u && approvalStep(d.item,u)===step.issueId &&
@@ -128,16 +170,15 @@ export function createLinkedWork({ ctx, now = Date.now }) {
       // 経緯に出てくる関連番号・別人の課題・複数候補を採用しない。
       function approvalStep(it,u) {
         if (it.kind!=='approval' || !complete || owners.get(ownerKey(c,u))!==true) return;
-        const {summary='',from}=it.card;
-        const lead=from && summary.startsWith(from+'\n') ? summary.slice(from.length+1) : summary;
-        const ref=/^([A-Za-z][A-Za-z0-9]*-\d+)[：:]/.exec(lead.trim())?.[1];
+        const ref=approvalRef(it);
         if(!ref)return;
         const matches=[...issues.values()].filter(x=>x.identifier===ref && validIssue(x.id));
         if(matches.length!==1)return;
         const child=matches[0], parent=validIssue(child.parentId);
-        if(!parent || parent.id===child.id || [parent,child].some(x=>x.assigneeUserId && x.assigneeUserId!==u))return;
-        const siblings=[...issues.values()].filter(x=>x.parentId===parent.id && validIssue(x.id) && (!x.assigneeUserId||x.assigneeUserId===u));
-        const plan=casePlan(parent,siblings,new Set(siblings.map(x=>x.identifier)));
+        if(!parent || unread.has(parent.id) || parent.id===child.id || [parent,child].some(x=>x.assigneeUserId && x.assigneeUserId!==u))return;
+        const all=[...issues.values()].filter(x=>x.parentId===parent.id && validIssue(x.id));
+        const siblings=all.filter(x=>!x.assigneeUserId||x.assigneeUserId===u);
+        const plan=casePlan(parent,siblings,new Set(all.map(x=>x.identifier)));
         if(plan?.steps.find(x=>!x.done)?.issueId===child.id)return child.id;
       }
       const first = d => d.item.kind==='mine' ? 0 : 1;
@@ -154,10 +195,21 @@ export function createLinkedWork({ ctx, now = Date.now }) {
         }
         const own = rows.filter(r=>owns(r,b,u));
         if (!mine && ((it.card?.kind==='notice' && !it.card.answerOnWeb) || !['interaction','approval','decision','case','oq','verdicts'].includes(it.kind) || !(addressed || ownerOnly))) continue;
+        // 既知の親の読込不能時は独立カードへの付け替えをせず、再照合まで取り下げる。
+        const ref=it.kind==='approval' && approvalRef(it);
+        const related=ref?[...issues.values()].filter(x=>x.identifier===ref):[issues.get(it.issueId)];
+        const unavailable=x=>x && (unread.has(x.id) || x.companyId && x.companyId!==c ||
+          x.conversationAgentId || x.assigneeUserId && x.assigneeUserId!==u);
+        if(!mine && related.some(x=>x && (unread.has(x.parentId) || unread.has(x.id) ||
+          (ref && (unavailable(x)||unavailable(issues.get(x.parentId))))))){
+          excluded.add(JSON.stringify([cardId,u]));
+          continue;
+        }
         const grouped = it.kind==='verdicts';
         if (grouped && complete && it.workItems) checked.add(cardId);
         const sources = grouped ? it.workItems || it.question?.items || [] : mine ? it.rows || [] : [it.card];
         for (const source of sources) {
+          if(mine && invalid.has(source.id))continue;
           if (grouped && !(source.ref?.interactionId && source.ref.itemId)) continue;
           const title = String(source?.title || source?.text || it.ask || '').trim().slice(0,300);
           let key = grouped ? verdictKey(source.ref) : mine ? 'issue:'+source.id : 'card:'+cardId;

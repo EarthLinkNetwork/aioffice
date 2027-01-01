@@ -1,3 +1,4 @@
+import {AssignmentBoard} from './assignment-board.mjs';
 // 「予定とタスク」の画面（/:会社の prefix/plans）と左メニューの入口。
 // 自分で足したタスクはどの会社で開いても同じ。AI の担当の仕事の写しは、その会社を開いた時だけ出る（読み書きは全部この plugin の人の口。会社は口の companyId だけ）。
 // 今日の組・仕事の工程・自分の物の決まりは day-model（スマホアプリと同じ計算）。
@@ -54,6 +55,7 @@ function Page({ ctx: { companyId, companyPrefix }, host }) {
   }, []);
   useEffect(() => { const pop = () => setVsRaw(readView(window.location.search)); window.addEventListener('popstate', pop); return () => window.removeEventListener('popstate', pop); }, []);
 
+  const [advanced,setAdvanced]=useState(false);
   const [me, setMe] = useState(null);
   const [projects, setProjects] = useState(null);
   const [labels, setLabels] = useState({ labels: [], owners: {} });
@@ -398,7 +400,8 @@ function Page({ ctx: { companyId, companyPrefix }, host }) {
     h('div', { className: 'aiot-ttl' }, h('h1', null, t('tasks_page_title')), h('span', { className: 'aiot-muted' }, t('tasks_lead'))),
     loadErr ? h('p', { className: 'aiot-err', role: 'alert', 'data-load-err': '1' }, t(loadErr), ' ', h(Button, { kind: 'linkish', onClick: loadAll }, t('retry'))) : null,
     error ? h('p', { className: 'aiot-err', role: 'alert', 'data-err': error }, t(hasKey(error) ? error : 'tasks_err_failed'), ' ', h(Button, { kind: 'linkish', onClick: () => setError(null) }, t('tasks_close'))) : null,
-    h('div', { className: 'aiot-body' }, rail,
+    host && me?.assignments && h(AssignmentBoard,{t,board:me.assignments,api,reload:loadAll,advanced,onAdvanced:setAdvanced,open:id=>setVs(v=>({...v,item:id}))}),
+    (!host || !me?.assignments || advanced) && h('div', { className: 'aiot-body' }, rail,
       h('div', { style: { minWidth: 0 } }, tool, undoBand, head, bulkBand, kind === 'archived' ? null : planNote, kind === 'all' || kind === 'project' ? todayNote : null, body)),
     drawer, over,
     toast ? h('div', { className: 'aiot-toast', role: 'status', 'data-toast': '1' }, toast.text, toast.href ? h('a', { href: toast.href }, t('tasks_open_talk')) : null) : null);

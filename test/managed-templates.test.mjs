@@ -94,3 +94,16 @@ test('復元が済んで応答だけ失ったら再送なしで復元を確定',
   await restoreManaged(pc,opts,'c','a');
   assert.deepEqual(writes,['a','a']);assert.equal(f.a,fixture());
 });
+
+test('直前の配布済み判断手順を日英とも更新し追記は保持する',async()=>{
+  const prior=lang=>caseText(lang).split('\n').filter(line=>!/^- (契約の合意・署名|For a contract, skip)/.test(line)).join('\n');
+  for(const before of [prior,lang=>prior(lang).split('\n').filter(line=>!/^- (設問ごとに、根拠|子が全部終わっても親の目的|For each question with a supported|Track the owner's decision)/.test(line)).join('\n')]){
+  const f={a:'独自\n'+before('ja'),b:'Custom\n'+before('en')};
+  const {sync,writes}=setup(f);
+  await sync();
+  assert.equal(f.a,'独自\n'+caseText('ja'));
+  assert.equal(f.b,'Custom\n'+caseText('en'));
+  await sync();
+  assert.equal(writes.length,2);
+  }
+});

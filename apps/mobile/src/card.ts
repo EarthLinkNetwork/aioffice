@@ -16,6 +16,7 @@ export type CardAction = { id: string; label: string; needsNote?: boolean; noteO
 export type CardTag = { tone: 'urgent' | 'money' | 'sns' | 'ok'; label: string };
 
 export type Card = {
+  recommendationReason?: string;
   v: 1;
   id: string;
   kind: CardKind;
@@ -57,6 +58,7 @@ export type Card = {
 export type CardQuestion = {
   exclusiveIds?: string[]; optional?: boolean; when?: {questionId:string; optionId:string};
   id: string; text: string; options: { id: string; label: string; description?: string }[]; multiSelect: boolean; allowFreeText: boolean; recommended?: string;
+  recommendationReason?: string; recommendFree?: boolean;
   help?: string; freeLabel?: string; freePlaceholder?: string; freeIsChoice?: boolean;
 };
 

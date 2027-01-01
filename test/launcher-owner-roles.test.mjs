@@ -6,6 +6,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { gateRoute } from '../plugins/owner-gate.mjs';
 import { createLauncher } from '../packages/aioffice/launcher/server.mjs';
 import { createBoardKey } from '../packages/aioffice/launcher/lib/board-key.mjs';
 
@@ -110,7 +111,7 @@ test('DB で owner に上げるのは本体の一覧で admin と確かめた人
 });
 
 test('起動係は、秘書の plugin の会社の設定に dailyThread が無い時だけ ON を書く（既にある環境の更新でも）。人が書いた値とほかの plugin は変えない', async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aio-daily-')), configs = { 'aioffice.secretary': { roundIntervalMinutes: 120 }, 'aioffice.notify': {} };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aio-daily-')), configs = { 'aioffice.mobile': { ownerUserIds: ['former'], keep: true }, 'aioffice.secretary': { roundIntervalMinutes: 120 }, 'aioffice.notify': {} };
   const core = http.createServer((req, res) => {
     let b = ''; req.on('data', c => { b += c; }); req.on('end', () => {
       const send = j => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(j)); };
@@ -126,9 +127,12 @@ test('起動係は、秘書の plugin の会社の設定に dailyThread が無�
   const port = await listen(core), dataDir = path.join(dir, 'aioffice'); fs.mkdirSync(dataDir, { recursive: true });
   fs.writeFileSync(path.join(dataDir, 'state.json'), JSON.stringify({ v: 2, lang: 'en', ownerUserIds: ['u1'], ownerUserId: 'u1', companyId: 'c1' }));
   const boardKey = createBoardKey({ dataDir }); boardKey.write({ id: 'k1', token: 'pcp_ok' });
-  const L = createLauncher({ dataDir, paperclipUrl: `http://127.0.0.1:${port}`, codexHome: path.join(dir, 'codex'), boardKey, spawnFn: () => { throw new Error('no spawn'); }, pluginStatus: () => ({ 'aioffice.secretary': { status: 'ready' }, 'aioffice.notify': { status: 'ready' } }), roleWriter: async () => {} });
+  const L = createLauncher({ dataDir, paperclipUrl: `http://127.0.0.1:${port}`, codexHome: path.join(dir, 'codex'), boardKey, spawnFn: () => { throw new Error('no spawn'); }, pluginStatus: () => ({ 'aioffice.mobile': {status:'skipped', revokeOnly:true}, 'aioffice.secretary': { status: 'ready' }, 'aioffice.notify': { status: 'ready' } }), roleWriter: async () => {} });
   t.after(() => { L.server.close(); core.close(); });
   await L.syncRelay({ force: true });
+  const access = await gateRoute('aioffice.mobile', { companyId:'c1', routeKey:'tick', actor:{userId:'former'} }, () => configs['aioffice.mobile']);
+  assert.equal(access.deny?.status, 403);
+  assert.deepEqual(configs['aioffice.mobile'], {ownerUserIds:[], keep:true});
   assert.deepEqual([configs['aioffice.secretary'].dailyThread, configs['aioffice.secretary'].roundIntervalMinutes], [{ enabled: true }, 120]);
   assert.ok(configs['aioffice.notify'].ownerUserIds.includes('u1')); assert.equal(configs['aioffice.notify'].dailyThread, undefined);
   for (const mine of [{ enabled: false }, { enabled: true, fromTime: '09:00' }, {}]) { configs['aioffice.secretary'].dailyThread = mine; await L.syncRelay({ force: true }); assert.deepEqual(configs['aioffice.secretary'].dailyThread, mine); }

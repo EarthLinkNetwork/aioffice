@@ -546,7 +546,7 @@ test('work: 今日は順番待ちを ai に分け、終わった依頼を確認�
     assert.ok(!mine.has('workQueue1') && !mine.has('handWait01'));
     assert.equal(mine.get('workRevw01').work.state, 'review');
     assert.equal(mine.get('handDone01').work.state, 'review');
-    assert.deepEqual(b.askComplete.map(x => [x.itemId, x.done, x.total]).sort(), [['itemBBBB01', 1, 1], ['workTodo01', 1, 1]]);
+    assert.deepEqual(b.askComplete.map(x => [x.itemId, x.done, x.total]).sort(), [['itemBBBB01', 1, 1]], '会社の仕事は子の完了数で終了を促さない');
 
     const { main } = await createBridge({ runAs: api.runAs, store: fake.store, now: () => NOW }).read('owner1', 'c1');
     for (const k of ['due', 'doing', 'mine', 'carry']) assert.deepEqual(b[k].map(i => i.id), main.today[k].map(i => i.id), k);

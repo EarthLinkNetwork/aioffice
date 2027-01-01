@@ -178,7 +178,7 @@ test('判断と元の情報と相談を分ける。推奨は未選択で、確�
   assert.ok(s.includes("pane==='source'") && s.includes("pane==='chat'"));
   assert.equal(s.match(/<CardTalk /g)?.length,1);
   assert.doesNotMatch(choice, /<TalkButton|<CardTalk/);
-  assert.match(choice, /optionLabel\(o, o\.id === rec\)/);
+  assert.match(choice, /o\.id===rec\?<Recommendation\/>/);
   assert.match(choice, /この判断には押す選択肢が付いていません/, '文で答える時はそう書く');
   assert.doesNotMatch(choice, /<TalkButton talk=\{talk\} \/>/, '担当と話すを選択肢より目立たせない');
 });

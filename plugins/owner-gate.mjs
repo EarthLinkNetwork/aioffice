@@ -3,6 +3,7 @@
 // - ownerUserIds は起動係が会社ごとの plugin の設定に書く。無い時、持ち主だけの口は全部断る（fail-closed）
 // - 表に無い口は断る（口を足したら表にも足す。試験 test/plugin-owner-gate.test.mjs が manifest の口と照らす）
 export const ROUTES = {
+  'aioffice.mobile': { member: [], agent: [], owner: ['tick', 'inbox', 'decide', 'dismiss', 'work-plans'] },
   'aioffice.library': { member: ['memory', 'search', 'status', 'documents', 'ask', 'ask-answer'], agent: [], owner: ['tick', 'put', 'remove'] },
   // read は member にも開くが、member が既読にできるのは kind が decision の知らせだけ（worker が key から kind を引いて確かめる）
   'aioffice.notify': { member: ['notices', 'read'], agent: [], owner: ['tick', 'settings', 'slack', 'slack-preview', 'slack-confirm', 'slack-off', 'slack-test', 'deliver', 'mail', 'mail-preview', 'mail-pending', 'mail-result', 'limit-resume'] },

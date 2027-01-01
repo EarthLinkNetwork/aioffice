@@ -46,5 +46,29 @@
     "version": "0.4.2",
     "size": 1356,
     "hash": "fa1bd92c29cd26219ff91c51f4169e0d9720f742a46fd28896b87e15c0d3f599"
+  },
+  {
+    "key": "case-format.ja",
+    "version": "sha256:abcfcabf4d69abb5e5ae1931b3caf617611e67c3302bdb7e8096c7d100d05b0e",
+    "size": 6685,
+    "hash": "abcfcabf4d69abb5e5ae1931b3caf617611e67c3302bdb7e8096c7d100d05b0e"
+  },
+  {
+    "key": "case-format.en",
+    "version": "sha256:f785fa7f4888874e8711b678b262c92c0ed7e712b789626f5582a3d24a72a4aa",
+    "size": 15764,
+    "hash": "f785fa7f4888874e8711b678b262c92c0ed7e712b789626f5582a3d24a72a4aa"
+  },
+  {
+    "key": "case-format.ja",
+    "version": "sha256:c902b398016258762b95a1bd701686842263ea80fa0828f7d55191847f927a7f",
+    "size": 6976,
+    "hash": "c902b398016258762b95a1bd701686842263ea80fa0828f7d55191847f927a7f"
+  },
+  {
+    "key": "case-format.en",
+    "version": "sha256:8e1dc895f761ead8b2bfc6c3b13c2536a10fe4e68543987e165ba698d9f5a859",
+    "size": 16480,
+    "hash": "8e1dc895f761ead8b2bfc6c3b13c2536a10fe4e68543987e165ba698d9f5a859"
   }
 ]

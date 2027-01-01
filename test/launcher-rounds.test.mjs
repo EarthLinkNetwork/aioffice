@@ -86,7 +86,8 @@ test('見回り: 本体の会社の一覧が読めない時は、入っている
 
 // capability が増えた版上げ
 function host({ upgradeErr = '' } = {}) {
-  const plugins = new Map([['aioffice.notify', { pluginKey: 'aioffice.notify', status: 'ready', packagePath: null }]]);
+  const root = bundled();
+  const plugins = new Map([['aioffice.notify', { pluginKey: 'aioffice.notify', status: 'ready', packagePath: path.join(root, 'notify') }]]);
   const calls = [];
   const fetchFn = async url => { const p = new URL(url).pathname; if (p === '/api/health') return { ok: true, json: async () => ({}) }; if (p === '/api/plugins') return { ok: true, json: async () => [...plugins.values()] }; return { ok: false, status: 404, json: async () => ({}) }; };
   const runCli = async (_b, args) => {
@@ -97,23 +98,23 @@ function host({ upgradeErr = '' } = {}) {
     if (cmd === 'install') { plugins.set('aioffice.notify', { pluginKey: 'aioffice.notify', status: 'ready', packagePath: a3 }); return { ok: true, out: '', err: '' }; }
     return { ok: true, out: '', err: '' };
   };
-  return { fetchFn, runCli, calls };
+  return { fetchFn, runCli, calls, root };
 }
 function bundled() { const root = tmp(), dir = path.join(root, 'notify'); fs.mkdirSync(dir); fs.writeFileSync(path.join(dir, 'BUILD_ID'), 'b2'); fs.writeFileSync(path.join(dir, 'PLUGIN_KEY'), JSON.stringify({ key: 'aioffice.notify' })); return root; }
 
-test('入れ直し: capability が増えて upgrade を断られた時だけ、--force なしで外して入れ直す', async () => {
+test('権限追加を断られたら再導入せず承認待ちを記録する', async () => {
   const msg = 'API error 400: Upgrade for "x" introduces new capabilities that require approval: issue.comments.create.';
   assert.ok(CAPABILITY_ESCALATION.test(msg));
   const h = host({ upgradeErr: msg });
-  const rec = await createPluginInstaller({ pcUrl: 'http://127.0.0.1:3101', dataDir: tmp(), pluginsDir: bundled(), fetchFn: h.fetchFn, runCli: h.runCli, sleep: async () => {}, healthTries: 2, healthRounds: 1 }).ensure();
-  assert.deepEqual(h.calls.map(c => c.split(' ').slice(0, 2).join(' ')), ['plugin upgrade', 'plugin uninstall', 'plugin install']);
+  const rec = await createPluginInstaller({ pcUrl: 'http://127.0.0.1:3101', dataDir: tmp(), pluginsDir: h.root, fetchFn: h.fetchFn, runCli: h.runCli, sleep: async () => {}, healthTries: 2, healthRounds: 1 }).ensure();
+  assert.deepEqual(h.calls.map(c => c.split(' ').slice(0, 2).join(' ')), ['plugin upgrade']);
   assert.ok(h.calls.every(c => !c.includes('--force')));
-  assert.equal(rec['aioffice.notify'].status, 'ready'); assert.equal(rec['aioffice.notify'].buildId, 'b2');
+  assert.equal(rec['aioffice.notify'].error, 'approval_required'); assert.equal(rec['aioffice.notify'].buildId, null);
 });
 
 test('入れ直し: ほかの理由で upgrade が失敗した時は外さない（failed のまま次の起動でやり直す）', async () => {
   const h = host({ upgradeErr: 'API error 500: boom' });
-  const rec = await createPluginInstaller({ pcUrl: 'http://127.0.0.1:3101', dataDir: tmp(), pluginsDir: bundled(), fetchFn: h.fetchFn, runCli: h.runCli, sleep: async () => {}, healthTries: 2, healthRounds: 1 }).ensure();
+  const rec = await createPluginInstaller({ pcUrl: 'http://127.0.0.1:3101', dataDir: tmp(), pluginsDir: h.root, fetchFn: h.fetchFn, runCli: h.runCli, sleep: async () => {}, healthTries: 2, healthRounds: 1 }).ensure();
   assert.deepEqual(h.calls.map(c => c.split(' ').slice(0, 2).join(' ')), ['plugin upgrade']);
   assert.equal(rec['aioffice.notify'].status, 'failed');
 });

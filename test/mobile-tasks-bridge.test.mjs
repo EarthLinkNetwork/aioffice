@@ -253,3 +253,97 @@ test('受領は本人の要求と出し手と封が一致した時のみ。元�
   assert.deepEqual(roles[0],[CO,'u1',true]);
   assert.doesNotMatch(JSON.stringify(s.calls),/workPub|workOwner|workAck|private test subject/);
 });
+
+async function pendingComment() {
+  const s = setup({ members: ['u1'] });
+  await s.bridge.sync(CO);
+  await s.bridge.onResult(s.reply(s.emitted.at(-1), 'main', mainOf()));
+  s.setPending([{ id: 'row1', kind: 'screen', pluginKey: TASKS_PLUGIN_KEY, bindingId: 'b1', actionId: 'comment', clientActionId: 'op1', pressedAt: new Date(T0).toISOString() }]);
+  await s.bridge.poll(CO);
+  s.result = s.reply(s.emitted.at(-1), 'action', { actionRowId: 'row1', clientActionId: 'op1', result: { ok: true } });
+  return s;
+}
+
+test('同じコメントの並行応答は1件だけ記録して結果報告も1回', async () => {
+  const s = await pendingComment();
+  await Promise.all(Array.from({length:7}, () => s.bridge.onResult(s.result)));
+  assert.equal(s.calls.filter(c => c[0] === 'reportAction').length,1);
+  assert.equal(s.sent().b1.results.length,1);
+  await s.bridge.onResult(s.reply(s.emitted.at(-1), 'main', mainOf()));
+  assert.equal(s.calls.at(-1)[3].results.length,1);
+});
+
+test('結果報告の500後は本体を再実行せず、再起動後も報告だけを行う', async () => {
+  const s = await pendingComment();
+  let attempts = 0;
+  s.notify.reportAction = async () => { if (++attempts === 1) throw Object.assign(Error(),{status:500}); };
+  await s.bridge.onResult(s.result);
+  const again = createTasksBridge({ctx:s.ctx,notifyFor:async()=>s.notify,now:()=>T0+25000});
+  assert.equal((await again.poll(CO)).asked,0);
+  assert.equal(attempts,2);
+  assert.equal(s.sent().b1.results.length,1);
+  assert.equal(s.emitted.filter(x=>x.payload.op.kind==='action').length,1);
+});
+
+test('既存の重複をまとめ、別のIDと最初の結果を保つ', async () => {
+  const s=await pendingComment();
+  const entry=s.sent().b1;
+  const result={clientActionId:'old',ok:true,t:T0};
+  entry.results=[result,{...result,ok:false},{...result,clientActionId:'other'}];
+  await s.bridge.onResult(s.result);
+  assert.deepEqual(s.sent().b1.results.map(r=>[r.clientActionId,r.ok]),[['old',true],['other',true],['op1',true]]);
+});
+
+test('変更前に開始した読込で操作を確定せず、新しい読込を一度だけ行う', async()=>{
+  const s=await pendingComment();
+  await s.bridge.sync(CO);
+  const old=s.reply(s.emitted.at(-1),'main',mainOf());
+  await s.bridge.onResult(s.result);
+  const n=s.emitted.length;
+  const published=s.calls.length;
+  await Promise.all([s.bridge.onResult(old),s.bridge.onResult(old)]);
+  assert.equal(s.emitted.length,n+1);
+  assert.ok(!s.calls.slice(published).some(c=>c[0]==="putBindingScreen" && c[3].results.some(r=>r.clientActionId==="op1")));
+  assert.equal(s.emitted.at(-1).payload.op.kind,'read');
+  await s.bridge.onResult(s.reply(s.emitted.at(-1),'main',mainOf()));
+  assert.equal(s.calls.at(-1)[3].results.length,1);
+});
+
+test('図書室の操作IDを含まない拒否は要求IDと封を検証して元の操作に返す',async()=>{
+  const {createLibraryBridge,LIBRARY_PLUGIN_KEY:k}=await import('../plugins/mobile/src/tasks-bridge.mjs');
+  const s=setup({members:['u1']});
+  s.state.set(CO+'|librarySent',{b1:{docs:{},results:[]}});
+  const lib=createLibraryBridge({ctx:s.ctx,notifyFor:async()=>s.notify,now:()=>T0});
+  s.setPending([{id:'row',kind:'screen',bindingId:'b1',pluginKey:k,actionId:'choose',clientActionId:'choice',pressedAt:new Date(T0).toISOString()}]);
+  await lib.poll(CO);
+  const r=s.reply(s.emitted.at(-1),'action',{result:{ok:false,reason:'invalid'}},{eventType:'plugin.'+k+'.library-bridge-result',actorId:k});
+  assert.equal((await lib.onResult(r)).ok,true);
+  assert.deepEqual(s.calls[0],['reportAction','row',{ok:false,reason:'invalid'}]);
+});
+
+test('実機の記録で読み取れる日時に揃え、本文・更新照合値は変えない', async () => {
+  const s = setup({ members: ['u1'] });
+  await s.bridge.sync(CO);
+  const at = '2026-12-30 18:45:18.520589+00';
+  const items = [{updatedAt:at,detail:{comments:[{body:at,at}],history:[
+    {at:'2026-12-31 03:45:18.520589+09'}, {at:'2026-12-31T03:45:18.520Z'}, {at:null}, {at:'invalid'}
+  ]}}];
+  const doc = {docId:'p-projAAAA01', body:{v:1,projectId:'projAAAA01',items}};
+  assert.equal((await s.bridge.onResult(s.reply(s.emitted.at(-1),'doc',doc))).put,true);
+  const item = s.calls[0][4].items[0];
+  assert.equal(item.updatedAt,at);
+  assert.deepEqual(item.detail.comments,[{body:at,at:'2026-12-30T18:45:18.520Z'}]);
+  assert.deepEqual(item.detail.history.map(x=>x.at),['2026-12-30T18:45:18.520Z','2026-12-31T03:45:18.520Z',null,null]);
+});
+
+test('受付の取得が期限を越えたら会社の権限を使わず、次回に同じ行を取り込める',async()=>{
+  const s=setup({members:['u1']});
+  await s.bridge.sync(CO);
+  await s.bridge.onResult(s.reply(s.emitted[0],'main',mainOf()));
+  const row={kind:'screen',id:'row01',bindingId:'b1',pluginKey:TASKS_PLUGIN_KEY,actionId:'comment',pressedAt:new Date(T0).toISOString(),clientActionId:'a1'};
+  const cancel=new AbortController();
+  s.notify.pendingScreenActions=async()=>{cancel.abort();return [row]};
+  await s.bridge.poll(CO,cancel.signal);
+  assert.equal(s.emitted.length,1);
+  assert.equal((await s.bridge.poll(CO)).asked,1);
+});

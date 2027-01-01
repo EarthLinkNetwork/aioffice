@@ -482,6 +482,107 @@ test('変換を lib へ移しても、文書の物・完了の問いの形は前
     handoff: { state: 'open', agentName: null }, work: { key: 'issue:job-c', issueId: 'job-c', state: 'working' }, reminder: null,
     progress: { done: 0, total: 0, percent: null, leafDone: 0, leafTotal: 0, leafPercent: null, bar: false, parentDoneOpen: 0, askComplete: false }, role: 'owner', assignee: false, can: yes,
   });
-  assert.deepEqual(main.today.askComplete, [{ itemId: 'itemBBBB01', projectId: 'projShared1', title: 'Shared B', done: 1, total: 1 }]);
+  assert.deepEqual(main.today.askComplete, [{ localOnly: true, itemId: 'itemBBBB01', projectId: 'projShared1', title: 'Shared B', done: 1, total: 1 }]);
   await build({ entryPoints: [fileURLToPath(new URL('../plugins/tasks/src/lib/app-item.mjs', import.meta.url))], bundle: true, platform: 'browser', format: 'esm', write: false, logLevel: 'silent' });
+});
+
+test('カンバンの端末操作で会社の仕事・承認を完了できない。通常の移動だけ再読込で残る',async()=>{
+  const {bridge,sync}=connect();
+  const first=await sync([job,{...child,state:'review'}]);
+  const move=(x,i)=>bridge.act('owner1','c1',{actionId:'patch',clientActionId:'board-'+i,params:{itemId:x.id},input:{status:'doing'},rowVersion:x.updatedAt});
+  const locked=first.items.filter(t=>t.work);
+  assert.equal(locked.length,2);
+  for(const [i,t] of locked.entries()) assert.equal((await move(t,1000+i)).ok,false);
+  const manual=first.items.find(x=>x.kind==='task'&&x.status==='todo'&&!x.work&&x.can.status&&!x.handoff);
+  assert.ok(manual);
+  assert.equal((await move(manual,1002)).ok,true);
+  const fresh=await sync([]);
+  assert.equal(fresh.items.find(x=>x.id===manual.id).status,'doing');
+  for(const t of locked) assert.equal(fresh.items.find(x=>x.id===t.id).status,t.status);
+});
+
+test('方針回答の同期、すべての子が閉じた間、実行承認の到着と再同期を同じ親で追う',async()=>{
+  const {parseMain}=await import('../apps/mobile/src/tasks/logic.ts');
+  const {sync}=connect();
+  const policy={...child,state:'review'};
+  const execution={...policy,key:'card:execute',cardId:'execute',updatedAt:moment(4)};
+  const first=await sync([job,policy]);
+  const parent=first.items.find(i=>i.work?.key===job.key);
+  const answered={...policy,state:'done',updatedAt:moment(3)};
+  for(const [rows,count] of [[[answered],1],[[],1],[[policy],1],[[execution],2],[[execution],2]]){
+    const doc=await sync(rows);
+    const p=doc.items.find(i=>i.id===parent.id);
+    assert.equal(p.status,'todo');
+    assert.equal(p.progress.total,count);
+    assert.equal(p.progress.done,1);
+    assert.equal(p.progress.askComplete,false);
+    assert.ok(!doc.today.askComplete.some(a=>a.itemId===p.id));
+    const app=parseMain(doc);
+    assert.ok(!app.today.askComplete.some(a=>a.itemId===p.id));
+    const pending=personal(app.today).filter(x=>x.parentId===p.id);
+    assert.deepEqual(pending.map(x=>x.work.cardId),count===1?[]:['execute']);
+  }
+});
+
+test('コメントの保存は本体の日時が変わらなくても次の同期で共有相手の履歴まで更新する', async () => {
+  const { bridge, ev, open, fake } = setup();
+  const detail = async who => open(await bridge.handle(ev(who, { kind: 'read' })))
+    .find(p => p.value.docId === 'p-projShared1').value.body.items.find(i => i.id === 'itemAAAA01').detail;
+  const before = await detail('owner1');
+  await detail('mate2');
+  const post = n => bridge.handle(ev('mate2', { kind: 'action', row: {
+    id: 'row-comment-' + n, clientActionId: 'cid-comment-' + n, actionId: 'comment',
+    params: { itemId: 'itemAAAA01' }, input: { body: 'phone ' + n },
+  } }));
+  for (let n = 1; n <= 7; n++) {
+    await post(n);
+    await post(n);
+    for (const c of fake.D.comments.filter(c => c.body.startsWith('phone '))) c.createdAt = moment(100);
+    for (const who of ['mate2', 'owner1']) {
+      const after = await detail(who);
+      assert.equal(after.comments[0].body, 'phone ' + n);
+      assert.equal(after.comments.length, n + 1);
+      assert.equal(after.history.length, before.history.length + n);
+    }
+  }
+  assert.equal(fake.D.comments.filter(c => c.itemId === 'itemAAAA01').length, 8);
+});
+
+test('100件を超えた会話でも最新20件を新しい順に同期する', async () => {
+  const seed = structuredClone(SEED);
+  for (let n = 1; n <= 121; n++) seed.comments.push({ ...seed.comments[1], id: 'comment' + n, body: 'web ' + n, createdAt: moment(n) });
+  const { bridge, ev, open } = setup(seed);
+  const parts = open(await bridge.handle(ev('mate2', { kind: 'read' })));
+  const doc = parts.find(p => p.value.docId === 'p-projShared1').value.body;
+  const { comments } = doc.items.find(i => i.id === 'itemAAAA01').detail;
+  assert.deepEqual(comments.map(c => c.body), Array.from({ length: 20 }, (_, i) => 'web ' + (121 - i)));
+});
+
+test('コメントと履歴の保存の間に同期しても次の同期で履歴と同時刻の順序を取り直す', async () => {
+  const { bridge, ev, open, fake } = setup();
+  const read = async () => open(await bridge.handle(ev('mate2', { kind: 'read' })))
+    .find(p => p.value.docId === 'p-projShared1').value.body.items.find(i => i.id === 'itemAAAA01').detail;
+  const before = await read();
+  for (const id of ['commentZ01', 'commentA01']) fake.D.comments.push({ ...fake.D.comments[1], id, body: id, createdAt: moment(3) });
+  const interim = await read();
+  assert.equal(interim.comments.length, before.comments.length + 2);
+  for (const [idx, commentId] of ['commentZ01', 'commentA01'].entries()) fake.D.events.push({
+    ...fake.D.events[1], id: 'history00' + idx, seq: 10 + idx, action: 'comment', itemId: 'itemAAAA01', newValue: { commentId },
+  });
+  const final = await read();
+  assert.equal(final.history.length, before.history.length + 2);
+  assert.deepEqual(final.comments.slice(0, 2).map(x => x.body), ['commentA01', 'commentZ01']);
+});
+
+for (const state of ['todo', 'done']) test('古いタスクにコメントが付いたら詳細の取得対象に戻る ' + state, async () => {
+  const seed = structuredClone(SEED);
+  const item = seed.items.find(i => i.id === 'itemAAAA01');
+  for (let n = 1; n <= 61; n++) seed.items.push({ ...item, id: 'newertask' + n, updatedAt: moment(n) });
+  item.status = state;
+  const { bridge, ev, open, fake } = setup(seed);
+  const read = async () => open(await bridge.handle(ev('mate2', { kind: 'read' })))
+    .find(p => p.value.docId === 'p-projShared1').value.body.items.find(i => i.id === 'itemAAAA01').detail;
+  assert.equal(await read(), undefined);
+  fake.D.comments.push({ ...fake.D.comments[1], id: 'commentX99', body: 'recent', createdAt: moment(100) });
+  assert.equal((await read()).comments[0].body, 'recent');
 });

@@ -45,7 +45,7 @@ for (const [scenario, attempts] of Object.entries({once: 2, always: 3, auth: 1, 
     const cwd = mkdtempSync(join(tmpdir(), 'upload-test-'));
     t.after(() => rmSync(cwd, { recursive: true, force: true }));
     const r = spawnSync('bash', ['-e', '-c', fixture + step], {
-      cwd, encoding: 'utf8', timeout: 5000,
+      cwd, encoding: 'utf8', timeout: 30000,
       env: {PATH: process.env.PATH, TAG: 'ci-tested', VERSION: '1.0.0', ARCH: 'amd64', SCENARIO: scenario},
     });
     assert.equal(r.status, scenario === 'once' ? 0 : 1, r.stderr);

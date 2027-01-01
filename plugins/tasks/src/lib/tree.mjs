@@ -55,7 +55,7 @@ export function progressOf(index, children, self = null) {
     bar: total > 0,
     openChildren: open,
     parentDoneOpen: selfDone && total > 0 ? open : 0,
-    askComplete: selfOpen && total > 0 && open === 0,
+    askComplete: selfOpen && !self.work && total > 0 && open === 0,
   };
 }
 export const progressOfItem = (index, id) => progressOf(index, index.childrenOf(id), index.get(id));

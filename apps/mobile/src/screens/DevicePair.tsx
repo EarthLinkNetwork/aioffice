@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Linking, ScrollView, View } from 'react-native';
+import { Linking, ScrollView, Text, View } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import type { HttpClient } from '../notify/http';
 import type { Me } from '../notify/client';
@@ -82,7 +82,7 @@ export function DevicePair({
   }
   return (
     <ScrollView contentContainerStyle={{ padding: 24, gap: 18, justifyContent: 'center', flexGrow: 1 }}>
-      <T weight="heavy" style={{ fontSize: 23 }}>
+      <T weight="heavy" style={{ fontSize: 23, lineHeight: 36 }}>
         {pending && !error ? 'パソコンで確認' : 'QRコードで接続'}
       </T>
       {error ? (
@@ -91,9 +91,21 @@ export function DevicePair({
         <>
           <T>{pending.company} の「スマホとつなぐ」に表示される番号と照合してください。</T>
           <View style={{ paddingVertical: 20 }}>
-            <T weight="heavy" style={{ textAlign: 'center', fontSize: 36, letterSpacing: 5 }}>
+            {/* 本文用の固定行高を継承せず、数字の高さは端末のフォントに任せる。 */}
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              style={{
+                color: c.ink,
+                textAlign: 'center',
+                fontSize: 36,
+                fontWeight: '700',
+                fontVariant: ['tabular-nums'],
+                letterSpacing: 4,
+              }}
+            >
               {pending.comparison}
-            </T>
+            </Text>
           </View>
           <T>
             番号と会社が一致したら、パソコンで「つなぐ」を押してください。接続後は自動で受信箱が開きます。

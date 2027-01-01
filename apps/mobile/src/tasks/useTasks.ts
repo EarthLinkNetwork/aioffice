@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { NotifyClient } from '../notify/client';
 import {
-  TASKS_PLUGIN_KEY, TASKS_SCREEN, newClientActionId, parseMain, parseProject, settle,
+  COMMENT_CHECK_MS, checkComment, TASKS_PLUGIN_KEY, TASKS_SCREEN, newClientActionId, parseMain, parseProject, settle,
   type Denied, type MainDoc, type Pending, type ProjectDoc, type TItem,
 } from './logic';
 
@@ -26,7 +26,10 @@ export function useTasks(client: NotifyClient, bindingId: string | null, onToast
   const bRef = useRef(bindingId);
   bRef.current = bindingId;
   const pendRef = useRef(pending);
-  pendRef.current = pending;
+  const update = useCallback((rows: Pending[]) => {
+    pendRef.current = rows;
+    setPending(rows);
+  }, []);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   // 一覧の更新前に始まった取得が、後から古い工程・担当を上書きしないようにする。
@@ -63,15 +66,17 @@ export function useTasks(client: NotifyClient, bindingId: string | null, onToast
       }
       setMain(m); setVersion(e?.version ?? ''); setState('ready');
       const done = settle(pendRef.current, m.results, Date.now());
-      setPending(done.pending);
-      if (done.denied.length) setDenied(d => [...d.filter(x => Date.now() - x.at < 10 * 60_000), ...done.denied]);
+      update(done.pending);
+      setDenied(d => [...d.filter(x => x.clientActionId
+        ? !m.results.some(r => r.clientActionId === x.clientActionId && r.ok)
+        : Date.now() - x.at < 10 * 60_000), ...done.denied]);
       await Promise.all(projects.map(id => loadProject(id, m.projects.find(p => p.id === id)?.docId)));
     } catch { setState(s => (s === 'ready' ? s : 'failed')); onToast('予定とタスクを読めませんでした。引いてもう一度'); }
   }, [client, loadProject]);
 
   useEffect(() => {
     docVersion.current=null; reads.current.clear();
-    setMain(null); setDocs({}); setPending([]); setDenied([]); setState('loading');
+    setMain(null); setDocs({}); update([]); setDenied([]); setState('loading');
     if (bindingId) reload(); else setState('none');
     return () => { for (const t of timers.current) clearTimeout(t); timers.current = []; };
   }, [bindingId, reload]);
@@ -82,11 +87,38 @@ export function useTasks(client: NotifyClient, bindingId: string | null, onToast
     if (!b) return false;
     const clientActionId = newClientActionId();
     const params: Record<string, string> = a.itemId ? { itemId: a.itemId } : {};
+    const comment = a.actionId === 'comment' && a.itemId && typeof a.input.body === 'string' ? a.input.body : undefined;
+    const row: Pending = { clientActionId, itemId: a.itemId ?? null, patch: a.patch ?? {}, at: Date.now(),
+      ...(comment ? {comment} : {}), ...(typeof a.input.title === 'string' ? { title: a.input.title } : {}) };
+    if (comment) update([...pendRef.current, {...row, sending: true}]);
     const r = await client.screenAction(b, TASKS_PLUGIN_KEY, { screen: TASKS_SCREEN, actionId: a.actionId, params, input: a.input, docVersion: version || '0', ...(a.rowVersion ? { rowVersion: a.rowVersion } : {}), clientActionId })
       .catch(() => ({ ok: false as const, message: '送れませんでした。電波を確かめて、もう一度' }));
+    if (b !== bRef.current) return false;
+    if (comment) {
+      if (!checkComment(b, bRef.current, pendRef.current, clientActionId)) return r.ok;
+      if (!r.ok && a.itemId) {
+        const itemId = a.itemId;
+        update(pendRef.current.filter(p => p.clientActionId !== clientActionId));
+        setDenied(d => [...d, {itemId, clientActionId, comment, message: '送信を確認できません。再送前に履歴を確認してください', at: Date.now()}]);
+        return false;
+      }
+      update(pendRef.current.map(p => p.clientActionId === clientActionId ? row : p));
+      const check = (index: number) => {
+        if (index >= COMMENT_CHECK_MS.length || !checkComment(b, bRef.current, pendRef.current, clientActionId)) return;
+        const timer = setTimeout(async () => {
+          timers.current = timers.current.filter(t => t !== timer);
+          if (!checkComment(b, bRef.current, pendRef.current, clientActionId)) return;
+          await reload(openProjects);
+          check(index + 1);
+        }, COMMENT_CHECK_MS[index] - (COMMENT_CHECK_MS[index-1] ?? 0));
+        timers.current.push(timer);
+      };
+      check(0);
+      return true;
+    }
     if (!r.ok) { onToast(r.message); return false; }
-    setPending(p => [...p, { clientActionId, itemId: a.itemId ?? null, patch: a.patch ?? {}, at: Date.now(), ...(typeof a.input.title === 'string' ? { title: a.input.title } : {}) }]);
-    if (a.itemId) setDenied(d => d.filter(x => x.itemId !== a.itemId));
+    update([...pendRef.current, row]);
+    if (a.itemId) setDenied(d => d.filter(x => x.itemId !== a.itemId || x.comment));
     onToast('送りました。1〜2 分の内に確定します');
     for (const ms of RELOAD_AFTER_MS) timers.current.push(setTimeout(() => { reload(openProjects); }, ms));
     return true;

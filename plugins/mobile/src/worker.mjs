@@ -5,6 +5,7 @@
 // - 結びつけの画面（本体の「AI Office」の page・ui.mjs）が呼ぶ操作: link.*・keys.*
 // - アプリの話（チャット）: 発言を課題・comment に書き、担当の返事・話の状態・担当の一覧を通知 API へ渡す（chat.mjs）
 // - GET /v1/inbox・POST /v1/decide（v0.1.0）は、本体の画面から card を作る・決める部品として残す
+import { gateRoute } from '../../owner-gate.mjs';
 import { sidebarData } from '../../sidebar-gate.mjs';
 import { createSecretCache } from './secret-cache.mjs';
 import { makeHostFetch, allowedHostHeaderName } from './host-fetch.mjs';
@@ -177,6 +178,18 @@ export async function tickPart(lock, part, run, ms=BOARD_TICK_WAIT_MS) {
   return value===timedOut ? {pending:true} : value;
 }
 
+// 通常・操作専用で同じ取得を共有する。API の時間切れ後は次の行に着手せず、
+// 先行中の取得が解けるまでは tickPart の重複防止を維持する。
+export async function pollTasks(companyId, run, onFailure, ms = BOARD_TICK_WAIT_MS) {
+  const controller = new AbortController();
+  const result = await tickPart(companyId + '|poll', 'tasks', async () => {
+    try { return await run(controller.signal); }
+    catch { onFailure(); return { ok: false }; }
+  }, ms);
+  if (result?.pending) controller.abort();
+  return result;
+}
+
 const plugin = definePlugin({
   async setup(ctx) {
     C = ctx;
@@ -231,6 +244,11 @@ const plugin = definePlugin({
     ctx.actions.register('keys.revokeAll', async (_p, c) => { const w = who(c); return relay.decisionKeys.revokeAll(w.companyId, w.userId); });
   },
   async onApiRequest(input) {
+    // 標準イメージは起動係が会社ごとに ownerUserIds を同期する。
+    if (typeof AIOFFICE_STANDARD !== 'undefined' && AIOFFICE_STANDARD) {
+      const gate = await gateRoute('aioffice.mobile', input, cfgOf);
+      if (gate.deny) return gate.deny;
+    }
     const sendKeys = sendKeysOf(await cfgOf(input.companyId));
     if (input.routeKey === 'tick') {
       // 会社ごとの定期の 1 回。what=sync は判断待ちを探して送る（毎分）、what=poll は押された操作を取りに行く（15 秒おき）。
@@ -245,6 +263,11 @@ const plugin = definePlugin({
       if (what === 'watch') {
         const r = await relay.setWatch(input.companyId, input.body);
         return r.ok ? { status: 200, body: { v: 1, what, ok: true, rows: r.rows } } : { status: 400, body: { error: 'body must be { v: 1, at, rows: [{ key, label, gist, since, tried, fix }] }' } };
+      }
+      if (what === 'tasks-poll') {
+        const result = await pollTasks(input.companyId, signal => tasks.poll(input.companyId, signal),
+          () => C.logger.warn('mobile: tasks poll failed'));
+        return {status:200, body:{v:1, what, tasks:result}};
       }
       if (what !== 'sync' && what !== 'poll') return { status: 400, body: { error: 'what must be sync, poll, judge or watch' } };
       const lock = `${input.companyId}|${what}`;
@@ -270,7 +293,7 @@ const plugin = definePlugin({
             tickPart(lock, 'chat', () => chat.poll(input.companyId).catch(chatFailed('poll'))),
             tickPart(lock, 'board', () => board.poll(input.companyId).catch(boardFailed('poll'))),
             tickPart(lock, 'library', () => library.poll(input.companyId).catch(() => ({ ok: false }))),
-            tickPart(lock, 'tasks', () => tasks.poll(input.companyId).catch(tasksFailed('poll'))),
+            pollTasks(input.companyId, signal => tasks.poll(input.companyId, signal), () => C.logger.warn('mobile: tasks poll failed')),
           ]);
         return { status: 200, body: { v: 1, what, ...out, chat: chatOut, board: boardOut, tasks: tasksOut, library: libraryOut } };
       } finally { ticking.delete(lock); }

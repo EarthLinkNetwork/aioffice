@@ -134,11 +134,11 @@ test('口の形: 通知 API の chat の口は契約の path と一字一句同�
   assert.deepEqual(NOTIFY_API.createThread('b 1'), ['POST', '/api/v1/plugin/bindings/b%201/threads']);
 });
 
-test('manifest: 仕様の前提の権限を持ち、版は 0.18.0（直らない問いは印つきで出す・戻らないエラーは秘書に直させる）', () => {
+test('manifest: 仕様の前提の権限を持ち、版は 0.27.12（直らない問いは印つきで出す・戻らないエラーは秘書に直させる）', () => {
   for (const c of ['issues.read', 'issues.create', 'issues.update', 'issues.wakeup', 'issue.comments.read', 'issue.comments.create', 'issue.comments.create_human_attributed', 'issue.subtree.read', 'issues.orchestration.read', 'agents.read', 'events.subscribe']) {
     assert.ok(manifest.capabilities.includes(c), c);
   }
-  assert.equal(manifest.version, '0.27.8');
+  assert.equal(manifest.version, '0.27.12');
   assert.ok(manifest.instanceConfigSchema.properties.departments);
   assert.ok(manifest.instanceConfigSchema.properties.secretaryId);
 });

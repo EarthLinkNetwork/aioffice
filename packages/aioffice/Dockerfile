@@ -41,9 +41,16 @@ COPY plugins/notify /src/plugins/notify
 COPY plugins/library /src/plugins/library
 # 秘書の気づき（範囲 docs/review/2026-11-21-secretary-awareness-scope.md）
 COPY plugins/secretary /src/plugins/secretary
-# 秘書は件の形の判定を board の部品から取り込む（secretary/src/lib.mjs・board の plugin は image に入れないので部品の file だけ）
-COPY plugins/board/src/case-lib.mjs /src/plugins/board/src/case-lib.mjs
-COPY plugins/board/src/thread-lib.mjs /src/plugins/board/src/thread-lib.mjs
+COPY plugins/ai-company /src/plugins/ai-company
+COPY plugins/board /src/plugins/board
+COPY plugins/tasks /src/plugins/tasks
+COPY plugins/mobile /src/plugins/mobile
+COPY plugins/watch /src/plugins/watch
+COPY plugins/product-labels.mjs /src/plugins/product-labels.mjs
+COPY plugins/card-judge.mjs /src/plugins/card-judge.mjs
+COPY apps/mobile/src/tasks/logic.ts /src/apps/mobile/src/tasks/logic.ts
+COPY apps/mobile/src/chat/desk.ts /src/apps/mobile/src/chat/desk.ts
+COPY packages/aioffice/launcher/lib/business-rules /src/packages/aioffice/launcher/lib/business-rules
 # 回覧（office の間の質問と多段の承認・docs/design/2026-11-21-office-relay.md）
 COPY plugins/relay /src/plugins/relay
 # 業務ルールの記録（起動係の業務ルールの照合が読み書きする口）と、外の仕組みの質問の受け口（どちらも会社に固有の中身を持たない汎用の plugin・0.2.0）
@@ -55,9 +62,10 @@ COPY packages/aioffice/launcher/public/folder-pick.js /src/packages/aioffice/lau
 COPY packages/aioffice/launcher/lib/slack-url.mjs /src/packages/aioffice/launcher/lib/slack-url.mjs
 # メールの文の形（件名の辞書・アドレスの形・見本の hash）も同じ file を取り込む（範囲 docs/review/2026-11-19-mail-notify-scope.md）
 COPY packages/aioffice/launcher/lib/mail-core.mjs /src/packages/aioffice/launcher/lib/mail-core.mjs
-RUN set -e; for p in office design notify library secretary relay rules question-intake; do \
-      node plugins/build.mjs "$p"; \
+RUN set -e; for p in office design notify library secretary relay rules question-intake ai-company board tasks mobile watch; do \
+      node plugins/build.mjs "$p" --standard; \
       mkdir -p "/opt/aioffice/plugins/$p"; \
+      case "$p" in ai-company|board|tasks|mobile|watch) touch "/opt/aioffice/plugins/$p/OPTIONAL" ;; esac; \
       cp -R "plugins/$p/dist" "plugins/$p/package.json" "/opt/aioffice/plugins/$p/"; \
       if [ -d "plugins/$p/migrations" ]; then cp -R "plugins/$p/migrations" "/opt/aioffice/plugins/$p/"; fi; \
       (cd "/opt/aioffice/plugins/$p" && find dist package.json $(test -d migrations && echo migrations) -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-32 > BUILD_ID); \

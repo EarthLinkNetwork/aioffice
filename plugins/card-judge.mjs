@@ -203,6 +203,26 @@ function optionFails(q, checks, where = '') {
   return fails;
 }
 
+// 正式承認そのものや条件交渉を止めず、同じ合意を後でもう一度求める選択肢だけを戻す。
+function preliminaryAgreement(view) {
+  if (!['question', 'questions', 'decision', 'case', 'confirm'].includes(view.form)) return false;
+  const qs = view.form === 'questions' ? view.questions : [view];
+  return Array.isArray(qs) && qs.some(q => {
+    const note = str(view.authoredPremise);
+    const topic = [view.title, q?.ask, note].map(str).join(' ');
+    if (!/契約|agreement|contract/i.test(topic) || !Array.isArray(q?.options)) return false;
+    return q.options.some(o => {
+      const label = str(o?.label);
+      const agreement = /合意する|同意する|署名する|締結する|合意の方針|agree in principle|sign the contract/i;
+      const choice = agreement.test(label) ? label : str(q.ask);
+      const effect = [str(o?.effect), note, q.ask].join(' ');
+      return agreement.test(choice)
+        && !/閲覧|取得|利用規約|交渉|照会|下書き|見積/.test(choice)
+        && /(?:実行|正式|締結|署名|合意)(?:の)?承認(?:を|に)|(?:別途|改めて)承認[^。]{0,30}(?:合意|署名|締結)|request (?:formal |execution )?approval/i.test(effect);
+    });
+  });
+}
+
 // view → { ok, fails: [{ code, detail }], skipped: [code] }。form が表に無い時は判定しない（ok・unjudged: true）
 export function judgeCard(view) {
   const v = view && typeof view === 'object' ? view : {};
@@ -211,6 +231,8 @@ export function judgeCard(view) {
   const checks = new Set(list);
   const fails = []; const skipped = EVERY.filter(k => !checks.has(k)).map(k => CODES[k]);
   const title = str(v.title), ask = str(v.ask);
+  if (preliminaryAgreement(v)) fails.push({ code: CODES.a,
+    detail: '合意方針を先に聞かず、同じ契約本文の承認を照合し、必要な場合だけ正式な実行承認を一度提示してください。' });
   // 正式な送信承認や連問の編集・外部送信の本文には適用しない。
   if (v.form === 'question' && !v.external) {
     const labels = (Array.isArray(v.options) ? v.options : []).map(o => str(o?.label));

@@ -60,12 +60,18 @@ export function createNotifyClient({ baseUrl, getKey, fetch = globalThis.fetch, 
     const key = await getKey();
     if (!key) throw new NotifyError(op, 0, 'no-key');
     const ac = new AbortController();
-    const t = setTimeout(() => ac.abort(), timeoutMs);
-    let res;
+    // SDK の本文読み取りが signal を無視する場合にも、本文待ちに期限を設ける。
+    let timer;
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => { ac.abort(); reject(new Error('timeout')); }, timeoutMs);
+    });
+    let res, text;
     try {
-      res = await fetch(base + path, { method, signal: ac.signal, headers: { authorization: `Bearer ${key}`, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
-    } catch { throw new NotifyError(op, 0, 'unreachable'); } finally { clearTimeout(t); }
-    const text = await res.text().catch(() => '');
+      const request = fetch(base + path, { method, signal: ac.signal, headers: { authorization: `Bearer ${key}`, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+      res = await Promise.race([request, deadline]);
+      text = await Promise.race([res.text(), deadline]);
+    } catch { throw new NotifyError(op, res && !res.ok ? res.status : 0, 'unreachable'); }
+    finally { clearTimeout(timer); }
     let json = null;
     try { json = text ? JSON.parse(text) : null; } catch { json = null; }
     if (!res.ok) throw new NotifyError(op, res.status, typeof json?.code === 'string' ? json.code.slice(0, 60) : null);
