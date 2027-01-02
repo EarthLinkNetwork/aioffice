@@ -1,20 +1,20 @@
 {
-  "reviewed_diff_sha256": "1950301e1b6b479d7947090d8fbf04efd687c73ec328a2a3e2de23a238a9d6e6",
+  "reviewed_diff_sha256": "5e7227b2070e4d6ad41cad31ad2a1d9f10afe895b858a8aa332916958cea7a71",
   "verdict": "passed",
   "confirmed": 8,
-  "fixed": 2,
-  "reviewer": "indep:.eln/indep-r3.md(approve・3往復目) codex-pending:not-logged-in-headless-委譲先=配信パイプライン",
-  "reviewed_at": "2027-01-02T13:22:14+0000",
+  "fixed": 3,
+  "reviewer": "indep:.eln/indep-r4.md(コードは退行なし・会社固有語の記録は本 stamp で是正) codex-pending:未ログイン/headless/秘密管理CLI未設定-委譲先=配信パイプライン",
+  "reviewed_at": "2027-01-02T13:40:40+0000",
   "coverage": {
     "reviewed": [
       "keys.mjs 全経路（capabilities/describe/prepare/verify/commit/revoke/status の認可 gate・全冪等短絡の gate-before-return・同権限・staged/current/retiring の取り替え・秘密の一度だけ返却・存在非開示）",
       "通知 API 利用側 notify-client.mjs/worker.mjs（401/403・後方互換・retry・唯一 caller の退行なし）と台帳ガード（key-ledger-guard.test）",
-      "設計書 §1-§10 と scope 文書・試験件数の実測一致（library-keys 15/mobile 5/guard 2）・node --test 22/22・独立レビュー 3 段 approve"
+      "設計書 §1-§10 と scope 文書・試験件数の実測一致（library-keys 15/mobile 5/guard 2）・node --test 22/22・独立レビュー 4 段 approve（r4 は記録の会社固有語のみ指摘し本 stamp で是正）"
     ],
     "not_reviewed": [
-      "codex の最終確認（required だが本環境は未ログイン/headless/dotvault 未設定のため未実施→認証情報を持つ配信パイプラインへ委譲）",
+      "codex の最終確認（required だが本環境は未ログイン/headless・秘密管理 CLI が本 worktree で未設定のため未実施→認証情報を持つ配信パイプラインへ委譲）",
       "通知 API の別 repo 実物突合（本 worktree では模擬）・図書室 MCP 既存 OAuth への HTTP 結線（次段・未配線）",
-      "staging/本番 E2E（未実施・製品別に配備待ち）・Q6 board 鍵の expiresAt 運用（未着手）・P3 3 件（発行体の掃除/自己発行 scope/rotates 状態検査＝配線段の責務・wontfix）"
+      "staging/本番 E2E（未実施・製品別に配備待ち）・Q6 board 鍵の expiresAt 運用（未着手）・P3 6 件（発行体の掃除/自己発行 scope/rotates 状態検査/gone-before-gate＝配線段の責務・wontfix）"
     ]
   }
 }
