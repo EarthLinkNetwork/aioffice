@@ -138,7 +138,7 @@
 ## 9. 受け入れ条件（実装段階の Done）
 
 1. §2 の台帳が repo の実態と一致（新しい secret_ref の台帳同期ガード）。→ **達成**（`test/key-ledger-guard.test.mjs`: 全 plugin manifest の `capabilities` 配列を parse し、`secrets.read-ref`/`http.outbound` を宣言する集合が台帳 §2 の {mobile #1/#3, notify #4, watch #7} と一致することを機械強制。新しい plugin がこれらを足して台帳に行が無いと落ちる。§3 で「持たない」とした ai-company・library が実際に持たないことも裏で固定）。worker/src に外へ送る口が無いことは既存 `test/plugin-library.test.mjs`・`test/mobile-worker.test.mjs` でも実測。
-2. T1〜T6 が全部通り、T1・T2・T4（発行体の状態機械）・T5・T6 は実測、T3・T4（plugin 側）は模擬と明記した記録が残る。→ **達成**（`test/library-keys.test.mjs` に T4 追加。`node --test test/library-keys.test.mjs` = 15 件 pass / 0 fail。T3a/b/c は `test/mobile-notify-retry.test.mjs` に模擬で 5 件 pass）。
+2. T1〜T6 が全部通り、T1・T2・T4（発行体の状態機械）・T5・T6 は実測、T3・T4（plugin 側）は模擬と明記した記録が残る。→ **達成**（`test/library-keys.test.mjs` に T4 追加。`node --test test/library-keys.test.mjs` = 16 件 pass / 0 fail。T3a/b/c は `test/mobile-notify-retry.test.mjs` に模擬で 5 件 pass）。
 3. §3 の規則 1〜3 に反する口が無い（capabilities の静的検査）。→ **達成**（`test/library-keys.test.mjs` の「§3 規則1-3 の静的検査」= API 面に秘密の再取得口が無い・capabilities に値/ハッシュが無い・クライアント相当は status/describe 拒否）。
 4. 未実測（通知 API との実物突合・staging・本番）を製品別に報告し、完了扱いにしない。→ §10 に製品別の待ちとして記録。
 
@@ -148,7 +148,7 @@
 
 | 項目 | 変更保存場所 | 試験 | 状態 |
 |---|---|---|---|
-| 独自発行 API の 7 つの口（capabilities/describe/prepare/verify/commit/revoke/status）＋ `authenticate`（照合側）。冪等・同権限・認可限定・prepare の secret 単回＋再取得契約・rotates の holder 確認と同権限 | `packages/library-mcp/keys.mjs`（新規） | `test/library-keys.test.mjs`（T1/T2/T4/T5/T6 ＋ 確定修正1/2 ＋ レビュー指摘#2/#3 ＋ 認可の一貫性 ＋ §3 規則1-3 静的検査・15 件） | **実測 済み** |
+| 独自発行 API の 7 つの口（capabilities/describe/prepare/verify/commit/revoke/status）＋ `authenticate`（照合側）。冪等・同権限・認可限定・prepare の secret 単回＋再取得契約・rotates の holder 確認と同権限 | `packages/library-mcp/keys.mjs`（新規） | `test/library-keys.test.mjs`（T1/T2/T4/T5/T6 ＋ 確定修正1/2 ＋ レビュー指摘#2/#3/#rotates ＋ 認可の一貫性 ＋ §3 規則1-3 静的検査・16 件） | **実測 済み** |
 | レビュー指摘#3 修正: **prepare の冪等短絡も返す前に必ず `gate`（認可）を通す**。不変条件「冪等短絡でも返す前・存在を漏らす前に認可」を revoke/commit（#2）と prepare に揃えた。非 holder/非 admin が他人の `requestId` を再送しても prepareId も存在も漏らさない。失効した prepare は `byPrepareReq` からも掃除し、認可前の gone オラクルも閉じる | `packages/library-mcp/keys.mjs`（prepare 冪等短絡・`expirePrepares`） | `test/library-keys.test.mjs`（「レビュー指摘#3修正」「認可の一貫性: verify/commit も…」の 2 件） | **実測 済み** |
 | 通知 API 利用側の keyId ヘッダ（`x-notify-key-id`）と 401 の 1 回再試行（403 は非再試行・無限再取得しない） | `plugins/mobile/src/notify-client.mjs`・`plugins/mobile/src/worker.mjs`（変更） | `test/mobile-notify-retry.test.mjs`（T3a/b/c ＋ 後方互換・5 件） | **模擬 済み**（相手の通知 API は別 repo） |
 | 確定修正 1/2/3 の設計への反映 | この文書 §4.2・§5・§7 | — | 反映済み |

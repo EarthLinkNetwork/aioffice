@@ -44,5 +44,5 @@
 
 - この差分は新しい既定値や feature flag を導入しない。`keys.mjs` は新規モジュール（発行 API）で既存の経路からはまだ呼ばれない（HTTP 未配線）ため、発行 API の部分は本番の認証経路に変化を与えない。
 - ただし通知 API 利用側は**後方互換ではない**。mobile の通知 worker（`plugins/mobile/src/worker.mjs:45-46`）は `onAuthReject: () => secrets().forget(ref, companyId)` を**実際に渡している**。よってこの差分が merge・配備されれば、mobile の通知経路では 401 応答で鍵を捨てて 1 回だけ解き直して再送する挙動が本番で即有効になる（設計 §4.2 T3a/b/c の意図どおりの変更）。403 は解き直さず、連続 401 でも再取得は 1 回だけ。
-- keyId ヘッダ（`x-notify-key-id`）は getKey が `{ key, keyId }` 形を返す時だけ付く。現行の worker は文字列 getKey（`() => secrets().get(...)`）なので keyId ヘッダは付かないが、401 再送そのものは上記のとおり本番で有効になる。
+- keyId ヘッダ（`x-notify-key-id`）は getKey が `{ keyId, value }` 形を返す時だけ付く（`notify-client.mjs:64` の `asKey` は `k.value` を Bearer に載せる。`key` ではない）。現行の worker は文字列 getKey（`() => secrets().get(...)`）なので keyId ヘッダは付かないが、401 再送そのものは上記のとおり本番で有効になる。
 - `createNotifyClient` を自作の設定（`onAuthReject` 未指定）で呼ぶ他の利用側があれば、そちらは従来どおり 401 再送しない（`onAuthReject` 未指定は後方互換）。本差分で配線されるのは上記 mobile worker の 1 経路。
