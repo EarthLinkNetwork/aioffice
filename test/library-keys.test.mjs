@@ -148,6 +148,40 @@ test('T4: 判断 key の入替の状態機械（staged は通らない→current
   assert.equal(issuer.authenticate(p2.secret).keyId, c2.keyId, '新鍵だけ通る（再試行は新 key で成功）');
 });
 
+test('レビュー指摘#2修正: revoke は requestId を別 keyId に使い回せない（偽成功・未認可素通りを防ぐ）', () => {
+  const issuer = createKeyIssuer();
+  const a = issueCurrent(issuer, ALICE, { requestId: 'ra', holder: 'alice' });
+  const b = issueCurrent(issuer, ALICE, { requestId: 'rb', holder: 'alice' });
+  assert.equal(issuer.revoke(ALICE, a.keyId, { requestId: 'R' }).ok, true);
+  // 同じ R を別の keyId に使い回す → bad_request（偽の ok:true を返さない）
+  assert.throws(
+    () => issuer.revoke(ALICE, b.keyId, { requestId: 'R' }),
+    (e) => e instanceof KeyError && e.code === 'bad_request',
+  );
+  assert.equal(issuer.describe(ALICE, b.keyId).state, 'current', 'b は失効していない（偽成功でなく拒否された）');
+  // 未認可 caller が R を使い回しても、冪等短絡より前の gate で unauthorized
+  assert.throws(() => issuer.revoke(BOB, b.keyId, { requestId: 'R' }), (e) => e instanceof KeyError && e.code === 'unauthorized');
+  // 同じ keyId への再送は従来どおり冪等
+  assert.equal(issuer.revoke(ALICE, a.keyId, { requestId: 'R' }).ok, true);
+});
+
+test('レビュー指摘#2修正: commit は requestId を別 prepare に使い回せない（他鍵の誤返却を防ぐ）', () => {
+  const issuer = createKeyIssuer();
+  const pa = issuer.prepare(ALICE, { requestId: 'pa', kind: 'notify-project', scopes: ['notify.plugin'], holder: 'alice' });
+  issuer.verify(ALICE, pa.prepareId, { secret: pa.secret });
+  const ca = issuer.commit(ALICE, pa.prepareId, { requestId: 'SHARED' });
+  const pb = issuer.prepare(ALICE, { requestId: 'pb', kind: 'notify-project', scopes: ['notify.plugin'], holder: 'alice' });
+  issuer.verify(ALICE, pb.prepareId, { secret: pb.secret });
+  // SHARED を別の prepare に使い回す → bad_request（ca.keyId を誤返却しない）
+  assert.throws(
+    () => issuer.commit(ALICE, pb.prepareId, { requestId: 'SHARED' }),
+    (e) => e instanceof KeyError && e.code === 'bad_request',
+  );
+  assert.equal(issuer.authenticate(pb.secret), null, 'pb は commit されていない（偽成功でなく拒否された）');
+  // 同じ prepare + 同じ requestId の再送は従来どおり冪等
+  assert.equal(issuer.commit(ALICE, pa.prepareId, { requestId: 'SHARED' }).keyId, ca.keyId);
+});
+
 test('§3 規則1-3 の静的検査: クライアントが秘密を持てる口が無い・値は prepare の 1 回だけ', () => {
   const issuer = createKeyIssuer();
   // 規則: 再取得の口（getSecret/reveal/export 等）が API 面に存在しない

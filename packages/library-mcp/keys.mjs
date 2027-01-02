@@ -145,8 +145,9 @@ export function createKeyIssuer({ now = () => Date.now(), kinds = KINDS, prepare
         const k = keys.get(p.committedKeyId);
         return { keyId: k.keyId, expiresAt: k.expiresAt };
       }
-      const already = byCommitReq.get(requestId);
-      if (already) { const k = keys.get(already); return { keyId: k.keyId, expiresAt: k.expiresAt }; }
+      // p.committedKeyId が null なのに byCommitReq に requestId がある = 別 prepare での使い回し。
+      // （byCommitReq は下の確定時に p.committedKeyId と同時にしか書かれないため、同一 prepare の再送なら上の分岐で返る）
+      if (byCommitReq.has(requestId)) throw new KeyError('bad_request', 'requestId reused with a different prepare');
 
       const keyId = newId('key');
       const expiresAt = now() + kinds[p.kind].ttl * 1000;
@@ -163,11 +164,15 @@ export function createKeyIssuer({ now = () => Date.now(), kinds = KINDS, prepare
     // POST /keys/{keyId}/revoke — 失効。失効済みへの再送も { ok: true }（エラーにしない）。
     revoke(caller, keyId, { requestId, reason } = {}) {
       if (!requestId) throw new KeyError('bad_request', 'requestId required');
-      const prior = revokedReq.get(requestId);
-      if (prior) return { ok: true }; // 冪等: 同じ requestId の再送
       const k = keys.get(keyId);
       if (!k) throw new KeyError('unauthorized'); // 存在を漏らさない
-      gate(caller, k.holder);
+      gate(caller, k.holder); // 冪等短絡より前に必ず認可（未認可の requestId 使い回しを拒否）
+      const prior = revokedReq.get(requestId);
+      if (prior !== undefined) {
+        // 冪等は「同じ requestId で同じ keyId」の時だけ。別 keyId への使い回しは偽成功を返さず拒否する。
+        if (prior !== keyId) throw new KeyError('bad_request', 'requestId reused with a different keyId');
+        return { ok: true };
+      }
       k.state = 'revoked';
       k.revokedReason = reason ? String(reason).slice(0, 200) : null;
       revokedReq.set(requestId, keyId);
