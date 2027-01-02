@@ -182,6 +182,40 @@ test('レビュー指摘#2修正: commit は requestId を別 prepare に使い�
   assert.equal(issuer.commit(ALICE, pa.prepareId, { requestId: 'SHARED' }).keyId, ca.keyId);
 });
 
+test('レビュー指摘#3修正: prepare の冪等短絡も認可を通す（他人の requestId 再送で prepareId・存在を漏らさない）', () => {
+  const issuer = createKeyIssuer();
+  // alice が requestId 'R' で prepare（live・未 commit）
+  const pa = issuer.prepare(ALICE, { requestId: 'R', kind: 'notify-project', scopes: ['notify.plugin'], holder: 'alice' });
+  // bob（非 holder・非 admin）が同じ 'R' を、holder を alice と偽って再送 → unauthorized（prepareId も存在も漏らさない）
+  assert.throws(
+    () => issuer.prepare(BOB, { requestId: 'R', kind: 'notify-project', scopes: ['notify.plugin'], holder: 'alice' }),
+    (e) => e instanceof KeyError && e.code === 'unauthorized',
+  );
+  // bob が holder を自分にしても、'R' は alice のものなので unauthorized（gate が先・bad_request の引数オラクルにもしない）
+  assert.throws(
+    () => issuer.prepare(BOB, { requestId: 'R', kind: 'notify-project', scopes: ['notify.plugin'], holder: 'bob' }),
+    (e) => e instanceof KeyError && e.code === 'unauthorized',
+  );
+  // 正規の holder(alice) の再送は従来どおり冪等（同じ prepareId・secret は返さない）
+  const again = issuer.prepare(ALICE, { requestId: 'R', kind: 'notify-project', scopes: ['notify.plugin'], holder: 'alice' });
+  assert.equal(again.prepareId, pa.prepareId);
+  assert.equal(again.secret, undefined);
+  // admin は冪等短絡でも通る
+  const byAdmin = issuer.prepare(ADMIN, { requestId: 'R', kind: 'notify-project', scopes: ['notify.plugin'], holder: 'alice' });
+  assert.equal(byAdmin.prepareId, pa.prepareId);
+});
+
+test('認可の一貫性: verify / commit も holder でない呼び出しは拒否（存在を漏らさない）', () => {
+  const issuer = createKeyIssuer();
+  const pa = issuer.prepare(ALICE, { requestId: 'r', kind: 'notify-project', scopes: ['notify.plugin'], holder: 'alice' });
+  // bob は alice の prepareId に対して verify / commit できない
+  assert.throws(() => issuer.verify(BOB, pa.prepareId, { secret: pa.secret }), (e) => e.code === 'unauthorized');
+  assert.throws(() => issuer.commit(BOB, pa.prepareId, { requestId: 'r-c' }), (e) => e.code === 'unauthorized');
+  // 正規の holder は verify→commit できる（認可は holder を妨げない）
+  assert.equal(issuer.verify(ALICE, pa.prepareId, { secret: pa.secret }).ok, true);
+  assert.equal(issuer.commit(ALICE, pa.prepareId, { requestId: 'r-c' }).keyId.startsWith('key_'), true);
+});
+
 test('§3 規則1-3 の静的検査: クライアントが秘密を持てる口が無い・値は prepare の 1 回だけ', () => {
   const issuer = createKeyIssuer();
   // 規則: 再取得の口（getSecret/reveal/export 等）が API 面に存在しない

@@ -57,7 +57,10 @@ export function createKeyIssuer({ now = () => Date.now(), kinds = KINDS, prepare
     return k;
   }
   function expirePrepares() {
-    for (const [id, p] of prepares) if (!p.committedKeyId && p.expiresAt <= now()) prepares.delete(id);
+    // 期限切れ（未 commit）の prepare は prepares と byPrepareReq の両方から消す。
+    // byPrepareReq に残すと、失効した requestId の再送で「かつて存在した」ことが認可前に漏れる（gone オラクル）。
+    for (const [id, p] of prepares)
+      if (!p.committedKeyId && p.expiresAt <= now()) { prepares.delete(id); byPrepareReq.delete(p.requestId); }
   }
 
   return {
@@ -86,10 +89,14 @@ export function createKeyIssuer({ now = () => Date.now(), kinds = KINDS, prepare
       if (scopes.some((s) => !spec.scopes.includes(s))) throw new KeyError('scope_mismatch', 'scope not allowed for kind');
 
       // 冪等: 同じ requestId は同じ prepareId を返す（secret は最初の 1 回だけ。再送では secret を返さない）。
+      // 認可: 冪等短絡でも、返す前・存在を漏らす前に必ず gate を通す（revoke/commit と同型・追随漏れ修正）。
+      // 非 holder/非 admin が他人の requestId を再送しても prepareId も存在も漏らさない。
       const existingId = byPrepareReq.get(requestId);
       if (existingId) {
         const p = prepares.get(existingId);
-        if (!p || p.expiresAt <= now()) throw new KeyError('gone', 'prepare expired; use a new requestId');
+        if (!p) throw new KeyError('gone', 'prepare expired; use a new requestId'); // 通常は expirePrepares で掃除済み
+        gate(caller, p.holder); // ← 認可を冪等短絡より前に（未認可の requestId 使い回しを拒否・存在非開示）
+        if (!p.committedKeyId && p.expiresAt <= now()) throw new KeyError('gone', 'prepare expired; use a new requestId');
         if (p.holder !== holder || p.kind !== kind || [...p.scopes].sort().join() !== [...scopes].sort().join())
           throw new KeyError('bad_request', 'requestId reused with different args');
         return { prepareId: p.prepareId, expiresAt: p.expiresAt }; // 再送には secret を返さない
