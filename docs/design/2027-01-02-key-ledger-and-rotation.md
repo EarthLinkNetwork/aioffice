@@ -137,7 +137,7 @@
 
 ## 9. 受け入れ条件（実装段階の Done）
 
-1. §2 の台帳が repo の実態と一致（worker / src に外へ送る口が無いことの既存試験＝`test/plugin-library.test.mjs`・`test/mobile-worker.test.mjs` 等で実測。新しい secret_ref の台帳同期ガードは未追加＝残作業）。
+1. §2 の台帳が repo の実態と一致（新しい secret_ref の台帳同期ガード）。→ **達成**（`test/key-ledger-guard.test.mjs`: 全 plugin manifest の `capabilities` 配列を parse し、`secrets.read-ref`/`http.outbound` を宣言する集合が台帳 §2 の {mobile #1/#3, notify #4, watch #7} と一致することを機械強制。新しい plugin がこれらを足して台帳に行が無いと落ちる。§3 で「持たない」とした ai-company・library が実際に持たないことも裏で固定）。worker/src に外へ送る口が無いことは既存 `test/plugin-library.test.mjs`・`test/mobile-worker.test.mjs` でも実測。
 2. T1〜T6 が全部通り、T1・T2・T4（発行体の状態機械）・T5・T6 は実測、T3・T4（plugin 側）は模擬と明記した記録が残る。→ **達成**（`test/library-keys.test.mjs` に T4 追加。16 件 pass / 0 fail）。
 3. §3 の規則 1〜3 に反する口が無い（capabilities の静的検査）。→ **達成**（`test/library-keys.test.mjs` の「§3 規則1-3 の静的検査」= API 面に秘密の再取得口が無い・capabilities に値/ハッシュが無い・クライアント相当は status/describe 拒否）。
 4. 未実測（通知 API との実物突合・staging・本番）を製品別に報告し、完了扱いにしない。→ §10 に製品別の待ちとして記録。
