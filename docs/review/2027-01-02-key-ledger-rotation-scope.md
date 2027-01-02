@@ -27,7 +27,7 @@
 - この repo は公開・Apache-2.0。会社固有の運用語を入れない（`test/no-company-words.test.mjs` が commit の文まで強制）。上流の製品名は一般語で書く。
 - 鍵の値・ハッシュ・接続情報は設計書にも台帳にも書かない（分類・置き場所・権限・残存時間だけ）。
 - `keys.mjs` はプロセス内のインメモリ発行体で、隔離試験鍵によるプロセス内実認証で実測する（永続化・HTTP 層は別段）。
-- base は手元 ref `main`（`origin/main` は無い・commander が起動前に更新）。
+- base は手元 ref `main`（`origin/main` は無い・この回の起動前に自動で更新済み）。
 
 ## 受け入れる限界
 
