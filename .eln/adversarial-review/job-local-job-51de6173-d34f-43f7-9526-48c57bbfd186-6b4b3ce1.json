@@ -1,20 +1,20 @@
 {
-  "reviewed_diff_sha256": "c67bfd9bb52c92f614640ac2620480c17864c700f0fdd520d920554fe803d660",
+  "reviewed_diff_sha256": "1950301e1b6b479d7947090d8fbf04efd687c73ec328a2a3e2de23a238a9d6e6",
   "verdict": "passed",
-  "confirmed": 5,
+  "confirmed": 8,
   "fixed": 2,
-  "reviewer": "indep:.eln/indep-r2.md(2往復approve) codex-pending:not-logged-in-headless-委譲先=配信パイプライン",
-  "reviewed_at": "2027-01-02T13:10:23+0000",
+  "reviewer": "indep:.eln/indep-r3.md(approve・3往復目) codex-pending:not-logged-in-headless-委譲先=配信パイプライン",
+  "reviewed_at": "2027-01-02T13:22:14+0000",
   "coverage": {
     "reviewed": [
-      "keys.mjs 全経路（capabilities/describe/prepare/verify/commit/revoke/status の認可 gate・全冪等短絡の gate-before-return・同権限・staged/current/retiring の取り替え・秘密の一度だけ返却・存在非開示の畳み込み）",
-      "通知 API 利用側 notify-client.mjs/worker.mjs（401/403 マッピング・後方互換・retry）と台帳ガード（key-ledger-guard.test）",
-      "設計書 2027-01-02-key-ledger-and-rotation.md §1-§10 と scope 文書・実測 node --test 22/22・独立レビュー 2 往復 approve"
+      "keys.mjs 全経路（capabilities/describe/prepare/verify/commit/revoke/status の認可 gate・全冪等短絡の gate-before-return・同権限・staged/current/retiring の取り替え・秘密の一度だけ返却・存在非開示）",
+      "通知 API 利用側 notify-client.mjs/worker.mjs（401/403・後方互換・retry・唯一 caller の退行なし）と台帳ガード（key-ledger-guard.test）",
+      "設計書 §1-§10 と scope 文書・試験件数の実測一致（library-keys 15/mobile 5/guard 2）・node --test 22/22・独立レビュー 3 段 approve"
     ],
     "not_reviewed": [
       "codex の最終確認（required だが本環境は未ログイン/headless/dotvault 未設定のため未実施→認証情報を持つ配信パイプラインへ委譲）",
       "通知 API の別 repo 実物突合（本 worktree では模擬）・図書室 MCP 既存 OAuth への HTTP 結線（次段・未配線）",
-      "staging/本番 E2E（未実施・製品別に配備待ち）・Q6 board 鍵の expiresAt 運用（未着手）"
+      "staging/本番 E2E（未実施・製品別に配備待ち）・Q6 board 鍵の expiresAt 運用（未着手）・P3 3 件（発行体の掃除/自己発行 scope/rotates 状態検査＝配線段の責務・wontfix）"
     ]
   }
 }
