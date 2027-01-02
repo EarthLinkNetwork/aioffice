@@ -51,14 +51,20 @@ export class NotifyError extends Error {
   constructor(op, status, code) { super(`notify ${op} failed: ${status}${code ? ` ${code}` : ''}`); this.op = op; this.status = status; this.code = code || null; }
 }
 
-// baseUrl: 通知 API の URL。getKey: キーを返す関数（呼ぶたびに secrets から読む・持ち続けない）。fetch: ctx.http.fetch など。
-export function createNotifyClient({ baseUrl, getKey, fetch = globalThis.fetch, timeoutMs = 10_000 }) {
+// baseUrl: 通知 API の URL。getKey: キーを返す関数（呼ぶたびに secrets から読む・持ち続けない）。
+//   返す形は文字列（現行・そのまま Bearer に載せる）か { keyId, value }（段階取り替え・keyId をヘッダに足す・設計 §4.2）。
+// onAuthReject: 401 で鍵を断られた時に、その秘密だけ解き直させる関数（secretCache.forget を渡す。省略可）。
+// fetch: ctx.http.fetch など。
+// 設計 docs/design/2027-01-02-key-ledger-and-rotation.md §4.2・§7 T3a/b/c:
+//   - 401（鍵が古い）: onAuthReject() で解き直して 1 回だけ再送（T3a 回復）。再送の 401 はもう解き直さない（T3b 無限再取得しない）。
+//   - 403（権限）: 鍵の差し替えでは直らないので解き直さず・再送せず、そのまま権限エラーを返す（T3c 401 と区別）。
+export function createNotifyClient({ baseUrl, getKey, onAuthReject, fetch = globalThis.fetch, timeoutMs = 10_000 }) {
   if (!baseUrl) throw new Error('notify url is not configured');
   const base = String(baseUrl).replace(/\/+$/, '');
-  async function call(op, args, body) {
-    const [method, path] = NOTIFY_API[op](...args);
-    const key = await getKey();
-    if (!key) throw new NotifyError(op, 0, 'no-key');
+  const asKey = (k) => (k && typeof k === 'object' ? { value: k.value, keyId: k.keyId } : { value: k, keyId: null });
+  async function attempt(op, method, path, body, refresh) {
+    const { value, keyId } = asKey(await getKey({ refresh }));
+    if (!value) throw new NotifyError(op, 0, 'no-key');
     const ac = new AbortController();
     // SDK の本文読み取りが signal を無視する場合にも、本文待ちに期限を設ける。
     let timer;
@@ -67,15 +73,26 @@ export function createNotifyClient({ baseUrl, getKey, fetch = globalThis.fetch, 
     });
     let res, text;
     try {
-      const request = fetch(base + path, { method, signal: ac.signal, headers: { authorization: `Bearer ${key}`, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+      const headers = { authorization: `Bearer ${value}`, ...(keyId ? { 'x-notify-key-id': keyId } : {}), ...(body ? { 'content-type': 'application/json' } : {}) };
+      const request = fetch(base + path, { method, signal: ac.signal, headers, body: body ? JSON.stringify(body) : undefined });
       res = await Promise.race([request, deadline]);
       text = await Promise.race([res.text(), deadline]);
     } catch { throw new NotifyError(op, res && !res.ok ? res.status : 0, 'unreachable'); }
     finally { clearTimeout(timer); }
     let json = null;
     try { json = text ? JSON.parse(text) : null; } catch { json = null; }
-    if (!res.ok) throw new NotifyError(op, res.status, typeof json?.code === 'string' ? json.code.slice(0, 60) : null);
-    return json;
+    return { ok: res.ok, status: res.status, json };
+  }
+  async function call(op, args, body) {
+    const [method, path] = NOTIFY_API[op](...args);
+    let r = await attempt(op, method, path, body, false);
+    // 401 だけ、鍵を 1 回だけ解き直して再送する（403 は権限なので解き直さない）。
+    if (r.status === 401 && onAuthReject) {
+      await onAuthReject();
+      r = await attempt(op, method, path, body, true); // 再送。この回の 401 はもう解き直さない（無限再取得しない）
+    }
+    if (!r.ok) throw new NotifyError(op, r.status, typeof r.json?.code === 'string' ? r.json.code.slice(0, 60) : null);
+    return r.json;
   }
   return {
     putResolved: (bindingId, cardId, body) => call('putResolved', [bindingId, cardId], body),
