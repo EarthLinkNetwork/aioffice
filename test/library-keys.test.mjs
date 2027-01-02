@@ -126,3 +126,51 @@ test('verify 前の commit は拒否（疎通の確認を強制）', () => {
   const p = issuer.prepare(ALICE, { requestId: 'r', kind: 'notify-project', scopes: ['notify.plugin'], holder: 'alice' });
   assert.throws(() => issuer.commit(ALICE, p.prepareId, { requestId: 'r-c' }), (e) => e.code === 'bad_request');
 });
+
+test('T4: 判断 key の入替の状態機械（staged は通らない→current→retiring→revoked・失効列の再試行）', () => {
+  const issuer = createKeyIssuer();
+  // staged: prepare しただけの段階では照合で通らない（まだ有効化していない）
+  const p1 = issuer.prepare(ALICE, { requestId: 'r1', kind: 'notify-project', scopes: ['notify.plugin'], holder: 'alice' });
+  assert.equal(issuer.authenticate(p1.secret), null, 'staged（未 commit）は authenticate で通らない');
+  issuer.verify(ALICE, p1.prepareId, { secret: p1.secret });
+  const c1 = issuer.commit(ALICE, p1.prepareId, { requestId: 'r1-c' });
+  assert.equal(issuer.authenticate(p1.secret).state, 'current', 'commit 後は current で通る');
+  // 入替: 新しい鍵を rotates で用意 → 新旧併用（両方通る）
+  const p2 = issuer.prepare(ALICE, { requestId: 'r2', kind: 'notify-project', scopes: ['notify.plugin'], holder: 'alice', rotates: c1.keyId });
+  assert.equal(issuer.authenticate(p2.secret), null, '入替の staged も未 commit では通らない');
+  issuer.verify(ALICE, p2.prepareId, { secret: p2.secret });
+  const c2 = issuer.commit(ALICE, p2.prepareId, { requestId: 'r2-c' });
+  assert.equal(issuer.authenticate(c1.keyId && p1.secret).state, 'retiring', '旧鍵は retiring で当分通る（新旧併用）');
+  assert.equal(issuer.authenticate(p2.secret).state, 'current', '新鍵が current');
+  // 失効列の処理: 旧鍵を revoke → 旧は通らず新だけ通る（再試行は新 keyId で成功）
+  assert.equal(issuer.revoke(ALICE, c1.keyId, { requestId: 'rev-old', reason: 'rotation settled' }).ok, true);
+  assert.equal(issuer.authenticate(p1.secret), null, '失効列に入れた旧鍵は通らない');
+  assert.equal(issuer.authenticate(p2.secret).keyId, c2.keyId, '新鍵だけ通る（再試行は新 key で成功）');
+});
+
+test('§3 規則1-3 の静的検査: クライアントが秘密を持てる口が無い・値は prepare の 1 回だけ', () => {
+  const issuer = createKeyIssuer();
+  // 規則: 再取得の口（getSecret/reveal/export 等）が API 面に存在しない
+  const surface = Object.keys(issuer);
+  assert.deepEqual(
+    surface.sort(),
+    ['authenticate', 'capabilities', 'commit', 'describe', 'prepare', 'revoke', 'status', 'verify'].sort(),
+    'API 面は 7 口 + 照合側 authenticate のみ（秘密を取り直す口は無い）',
+  );
+  for (const bad of ['getSecret', 'reveal', 'exportSecret', 'fetchSecret', 'secret']) {
+    assert.equal(typeof issuer[bad], 'undefined', `再取得の口 ${bad} は無い`);
+  }
+  // 規則: capabilities は誰でも読めるが、値・ハッシュを一切返さない
+  const caps = issuer.capabilities();
+  const capsStr = JSON.stringify(caps);
+  assert.ok(!/secret|secretHash|value/i.test(capsStr), 'capabilities に secret/hash/value が無い');
+  // 規則: クライアント相当（caller 無し）は status / describe を呼べない（秘密を持たせない）
+  const v = issueCurrent(issuer, ALICE, { requestId: 'r', holder: 'alice' });
+  assert.throws(() => issuer.status(null), (e) => e instanceof KeyError && e.code === 'unauthorized');
+  assert.throws(() => issuer.status(undefined), (e) => e.code === 'unauthorized');
+  assert.throws(() => issuer.describe(null, v.keyId), (e) => e.code === 'unauthorized');
+  // 規則: describe / status / commit / capabilities は値もハッシュも返さない（再取得不可）
+  const d = issuer.describe(ALICE, v.keyId);
+  assert.ok(!('secret' in d) && !('secretHash' in d) && !('value' in d));
+  for (const k of issuer.status(ADMIN).keys) assert.ok(!('secret' in k) && !('secretHash' in k) && !('value' in k));
+});

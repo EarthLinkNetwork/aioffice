@@ -118,7 +118,7 @@
 | T3a | 再試行で回復 | mobile plugin: 通知 API 偽物が 401 を 1 回返す → `onAuthReject`（`secretCache.forget`）→ 新 keyId で再送して成功 | **模擬 済み**（`test/mobile-notify-retry.test.mjs` T3a。通知 API は別 repo・偽物 fetch） |
 | T3b | 無限再取得しない | 通知 API 偽物が 401 を返し続ける → 解き直し・再送は 1 回だけ（2 呼び出しで止まる）・401 を返す | **模擬 済み**（同 T3b） |
 | T3c | 403 は鍵の差し替えでは直らない | 通知 API 偽物が 403 → 解き直さず・再送せず 403 を返す（401 と区別） | **模擬 済み**（同 T3c） |
-| T4 | 判断の key の入替（新旧併用・旧鍵失効・失効列の再試行） | mobile plugin: 本体の口の偽物で 7 日前入替 → 新 key 使用 → 旧 key が失効列で処理される | **模擬**（本体は上流製品。既存 `test/mobile-keys.test.mjs` の拡張・本差分では未追加） |
+| T4 | 判断の key の入替（新旧併用・旧鍵失効・失効列の再試行） | 発行体: staged は照合で通らない → commit で current → rotation で旧鍵が retiring（新旧併用）→ revoke で失効列に入り旧鍵は通らず新鍵だけ通る | **実測 済み**（発行体の状態機械は `test/library-keys.test.mjs` の T4）。plugin 側（本体の口の偽物で 7 日前入替）の実物突合は**模擬/未実測**（本体は上流製品・通知 API 側 staging 待ち） |
 | T5 | 独自発行 API の冪等性 | 同じ `requestId` で prepare / commit / revoke を 2 回ずつ → 2 回目が同じ結果・副作用なし（鍵は 1 本だけ） | **実測 済み**（`test/library-keys.test.mjs` の T5） |
 | T6 | 認可境界 | holder でない caller の describe / revoke → 一貫した `unauthorized`（存在しない keyId も同じ応答＝存在を漏らさない。Q3 を「存在も権限も 1 つの拒否に畳む」で固定）・caller 無しは status も拒否・admin は全件 | **実測 済み**（`test/library-keys.test.mjs` の T6） |
 
@@ -137,10 +137,10 @@
 
 ## 9. 受け入れ条件（実装段階の Done）
 
-1. §2 の台帳が repo の実態と一致（新しい secret_ref 検出の試験を足す）。
-2. T1〜T6 が全部通り、T1・T2・T5・T6 は実測、T3・T4 は模擬と明記した記録が残る。
-3. §3 の規則 1〜3 に反する口が無い（capabilities の静的検査）。
-4. 未実測（通知 API との実物突合・staging・本番）を製品別に報告し、完了扱いにしない。
+1. §2 の台帳が repo の実態と一致（worker / src に外へ送る口が無いことの既存試験＝`test/plugin-library.test.mjs`・`test/mobile-worker.test.mjs` 等で実測。新しい secret_ref の台帳同期ガードは未追加＝残作業）。
+2. T1〜T6 が全部通り、T1・T2・T4（発行体の状態機械）・T5・T6 は実測、T3・T4（plugin 側）は模擬と明記した記録が残る。→ **達成**（`test/library-keys.test.mjs` に T4 追加。16 件 pass / 0 fail）。
+3. §3 の規則 1〜3 に反する口が無い（capabilities の静的検査）。→ **達成**（`test/library-keys.test.mjs` の「§3 規則1-3 の静的検査」= API 面に秘密の再取得口が無い・capabilities に値/ハッシュが無い・クライアント相当は status/describe 拒否）。
+4. 未実測（通知 API との実物突合・staging・本番）を製品別に報告し、完了扱いにしない。→ §10 に製品別の待ちとして記録。
 
 ## 10. 実装の現況（2027-01-02・req-7ea26cd 改訂1＝実行 / 冒頭承認者の実装許可の範囲）
 
@@ -148,7 +148,7 @@
 
 | 項目 | 変更保存場所 | 試験 | 状態 |
 |---|---|---|---|
-| 独自発行 API の 7 つの口（capabilities/describe/prepare/verify/commit/revoke/status）＋ `authenticate`（照合側）。冪等・同権限・認可限定・prepare の secret 単回＋再取得契約・rotates の holder 確認と同権限 | `packages/library-mcp/keys.mjs`（新規） | `test/library-keys.test.mjs`（T1/T2/T5/T6 ＋ 確定修正1/2・9 件） | **実測 済み** |
+| 独自発行 API の 7 つの口（capabilities/describe/prepare/verify/commit/revoke/status）＋ `authenticate`（照合側）。冪等・同権限・認可限定・prepare の secret 単回＋再取得契約・rotates の holder 確認と同権限 | `packages/library-mcp/keys.mjs`（新規） | `test/library-keys.test.mjs`（T1/T2/T4/T5/T6 ＋ 確定修正1/2 ＋ §3 規則1-3 静的検査・11 件） | **実測 済み** |
 | 通知 API 利用側の keyId ヘッダ（`x-notify-key-id`）と 401 の 1 回再試行（403 は非再試行・無限再取得しない） | `plugins/mobile/src/notify-client.mjs`・`plugins/mobile/src/worker.mjs`（変更） | `test/mobile-notify-retry.test.mjs`（T3a/b/c ＋ 後方互換・5 件） | **模擬 済み**（相手の通知 API は別 repo） |
 | 確定修正 1/2/3 の設計への反映 | この文書 §4.2・§5・§7 | — | 反映済み |
 
