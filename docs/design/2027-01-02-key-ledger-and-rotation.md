@@ -77,7 +77,7 @@
 |---|---|---|---|
 | capabilities | `GET /keys/capabilities` → `{ kinds: [{kind, ops, ttl, scopes}] }` | 発行できる鍵の種類と上限 | 読むだけ |
 | describe | `GET /keys/{keyId}` → `{ keyId, kind, scopes, state, expiresAt, holder }` | 1 つの鍵の状態（値は返さない） | 読むだけ |
-| prepare | `POST /keys/prepare` 本文 `{ requestId, kind, scopes, holder, rotates? }` → `{ prepareId, secret, expiresAt }` | 発行の下準備（staged）。`rotates` に取り替える keyId を渡すと (a) 新しい鍵の scopes が取り替え対象と**一致**すること（同権限・権限の釣り上げを拒否）、(b) 呼び出し元が取り替え対象の **holder 本人**（または admin）であることを検査する。`secret` は発行を頼んだ holder に**ちょうど 1 回**だけ返す。値はまだ有効にしない | 同じ `requestId` は同じ `prepareId` を返す。**再送では `secret` を返さない**（取りこぼしたら当該 prepare を revoke/expire し、新しい `requestId` で prepare し直す＝再取得の口は無い） |
+| prepare | `POST /keys/prepare` 本文 `{ requestId, kind, scopes, holder, rotates? }` → `{ prepareId, secret, expiresAt }` | 発行の下準備（staged）。`rotates` に取り替える keyId を渡すと (a) 新しい鍵の scopes が取り替え対象と**一致**すること（同権限・権限の釣り上げを拒否）、(b) 呼び出し元が取り替え対象の **holder 本人**（または admin）であることを検査する。`secret` は発行を頼んだ holder に**ちょうど 1 回**だけ返す。値はまだ有効にしない | 同じ `requestId` は同じ `prepareId` を返す。**再送では `secret` を返さない**（取りこぼしたら当該 prepare の expire（`prepareTtlMs` 既定 5 分）を待って新しい `requestId` で prepare し直す＝再取得の口も未 commit prepare の取消口も無い。staged secret は commit 前で `authenticate` を通らないため失効操作は不要） |
 | verify | `POST /keys/{prepareId}/verify` 本文 `{ secret }` → `{ ok, reason? }` | 新しい鍵が届いて使えることの確認（疎通・commit の前に必須） | 何度呼んでも状態を変えない |
 | commit | `POST /keys/{prepareId}/commit` 本文 `{ requestId }` → `{ keyId, expiresAt }` | 新しい鍵を current にし、古い鍵を retiring にする | 同じ `requestId` の再送は同じ結果を返し、二重に切り替えない |
 | revoke | `POST /keys/{keyId}/revoke` 本文 `{ requestId, reason }` → `{ ok }` | 失効。失効済みへの再送も `{ ok }`（エラーにしない） | 再送で副作用なし |
@@ -87,7 +87,7 @@
 
 - **同権限**: commit で出る新しい鍵の scopes は prepare の指定のまま・古い鍵と同じ権限で通る。権限は値でなく鍵の名前（住所）に結びつけ、値のハッシュを権限の key にしない。
 - **認可限定**: これらの口を呼べるのは、その鍵の holder 本人（自分の鍵のみ）と、設置の管理者（owner-gate）だけ。クライアント（アプリ・画面）には出さない。
-- **秘密の扱い**: 値（`secret`）を返すのは prepare の応答 1 回だけ（それも発行を頼んだ holder にだけ）。describe / status / commit は値もハッシュも返さない。**再取得契約**: 取りこぼした値は再取得できない。holder は当該 prepare を revoke（または expire 待ち）し、新しい `requestId` で prepare し直す（再 fetch の口は設けない）。
+- **秘密の扱い**: 値（`secret`）を返すのは prepare の応答 1 回だけ（それも発行を頼んだ holder にだけ）。describe / status / commit は値もハッシュも返さない。**再取得契約**: 取りこぼした値は再取得できない。holder は当該 prepare の expire（`prepareTtlMs` 既定 5 分）を待ち、新しい `requestId` で prepare し直す（再 fetch の口も未 commit prepare の取消口も設けない。未 commit の staged secret は `authenticate` を通らないため失効は不要。`revoke` は commit 済みの keyId のみを対象とする）。
 - 図書室 MCP への写像（差分実装の見取り）: 既存の OAuth の code / access / refresh の発行が prepare + commit に、token revocation が revoke に相当する。capabilities / describe / status と `requestId` の冪等化が不足分。静的クライアント資格（§2 #5b・設定の hash 照合）はこの口の外にあり、取り替えは設定の差し替えのまま（§6 で記録）。将来この口に寄せるかは Q5 と一緒に決める。
 
 ## 6. 外部鍵の再発行の記録テンプレート

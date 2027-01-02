@@ -79,7 +79,7 @@ export function createKeyIssuer({ now = () => Date.now(), kinds = KINDS, prepare
 
     // POST /keys/prepare — 発行の下準備（staged）。値はまだ有効にしない。
     // 確定済み修正1: rotates（取り替える keyId）・同権限・holder 確認。
-    // 確定済み修正2: 応答に secret を 1 回だけ返す。再取得は不可（取りこぼしたら revoke/expire → 新 requestId で prepare し直す）。
+    // 確定済み修正2: 応答に secret を 1 回だけ返す。再取得は不可（取りこぼしたら当該 prepare の expire=prepareTtlMs 待ち → 新 requestId で prepare し直す。未 commit prepare の取消口は無い・staged secret は authenticate を通らない）。
     prepare(caller, { requestId, kind, scopes, holder, rotates } = {}) {
       expirePrepares();
       if (!requestId || !kind || !Array.isArray(scopes) || !scopes.length || !holder)
@@ -97,7 +97,12 @@ export function createKeyIssuer({ now = () => Date.now(), kinds = KINDS, prepare
         if (!p) throw new KeyError('gone', 'prepare expired; use a new requestId'); // 通常は expirePrepares で掃除済み
         gate(caller, p.holder); // ← 認可を冪等短絡より前に（未認可の requestId 使い回しを拒否・存在非開示）
         if (!p.committedKeyId && p.expiresAt <= now()) throw new KeyError('gone', 'prepare expired; use a new requestId');
-        if (p.holder !== holder || p.kind !== kind || [...p.scopes].sort().join() !== [...scopes].sort().join())
+        // rotates も引数の一部。取り替え対象が違う再送を黙って元の prepare で返すと、commit 時に意図と違う鍵が
+        // retiring になり（または無回転になり）、取り替えたかった旧鍵が current のまま残る（レビュー指摘#rotates）。
+        if (
+          p.holder !== holder || p.kind !== kind || (rotates ?? null) !== p.rotates ||
+          [...p.scopes].sort().join() !== [...scopes].sort().join()
+        )
           throw new KeyError('bad_request', 'requestId reused with different args');
         return { prepareId: p.prepareId, expiresAt: p.expiresAt }; // 再送には secret を返さない
       }

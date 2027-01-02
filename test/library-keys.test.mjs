@@ -205,6 +205,35 @@ test('レビュー指摘#3修正: prepare の冪等短絡も認可を通す（�
   assert.equal(byAdmin.prepareId, pa.prepareId);
 });
 
+test('レビュー指摘#rotates修正: 同一 requestId を別の rotates で再送したら bad_request（旧鍵残留を防ぐ）', () => {
+  const issuer = createKeyIssuer();
+  // 取り替え対象になる current 鍵を 2 本用意（alice 所有・同権限）
+  const a = issueCurrent(issuer, ALICE, { requestId: 'ra', holder: 'alice' });
+  const b = issueCurrent(issuer, ALICE, { requestId: 'rb', holder: 'alice' });
+  // requestId 'R' で a を rotates 指定して prepare（staged・未 commit）
+  const p1 = issuer.prepare(ALICE, { requestId: 'R', kind: 'notify-project', scopes: ['notify.plugin'], holder: 'alice', rotates: a.keyId });
+  assert.ok(p1.secret);
+  // 同じ 'R' を別の rotates(b) で再送 → 黙って p1 を返さず bad_request（意図と違う鍵の retiring 化を防ぐ）
+  assert.throws(
+    () => issuer.prepare(ALICE, { requestId: 'R', kind: 'notify-project', scopes: ['notify.plugin'], holder: 'alice', rotates: b.keyId }),
+    (e) => e instanceof KeyError && e.code === 'bad_request',
+  );
+  // rotates を外した（無回転）再送も引数違いとして bad_request
+  assert.throws(
+    () => issuer.prepare(ALICE, { requestId: 'R', kind: 'notify-project', scopes: ['notify.plugin'], holder: 'alice' }),
+    (e) => e instanceof KeyError && e.code === 'bad_request',
+  );
+  // 同じ rotates(a) の再送は従来どおり冪等（同じ prepareId・secret は返さない）
+  const again = issuer.prepare(ALICE, { requestId: 'R', kind: 'notify-project', scopes: ['notify.plugin'], holder: 'alice', rotates: a.keyId });
+  assert.equal(again.prepareId, p1.prepareId);
+  assert.equal(again.secret, undefined);
+  // commit まで通すと、取り替え対象は最初に指定した a だけが retiring（b は current のまま）
+  issuer.verify(ALICE, p1.prepareId, { secret: p1.secret });
+  issuer.commit(ALICE, p1.prepareId, { requestId: 'R-c' });
+  assert.equal(issuer.describe(ALICE, a.keyId).state, 'retiring', '指定した a が retiring');
+  assert.equal(issuer.describe(ALICE, b.keyId).state, 'current', 'b は取り替え対象でないので current のまま');
+});
+
 test('認可の一貫性: verify / commit も holder でない呼び出しは拒否（存在を漏らさない）', () => {
   const issuer = createKeyIssuer();
   const pa = issuer.prepare(ALICE, { requestId: 'r', kind: 'notify-project', scopes: ['notify.plugin'], holder: 'alice' });
