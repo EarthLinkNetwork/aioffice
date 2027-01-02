@@ -1,0 +1,20 @@
+{
+  "reviewed_diff_sha256": "5af655f10fed8aa998d66c6fdbd37d3c333561dd46bc1114f92563e410140973",
+  "verdict": "passed",
+  "confirmed": 3,
+  "fixed": 2,
+  "reviewer": "indep:.eln/indep-r5.md(approve・現HEAD cac2036 delta中心・rotates冪等比較検証) codex-delegated:本環境は未ログイン/認証情報なし→配信パイプラインへ委譲(危険変更=credential rotation)",
+  "reviewed_at": "2027-01-02T15:02:58+0000",
+  "coverage": {
+    "reviewed": [
+      "現 HEAD の diff 全体: keys.mjs 全経路の認可 gate(全冪等短絡 gate-before-return)・同権限・staged/current/retiring 取り替え・secret 単回・存在非開示・cac2036 の rotates 冪等比較の追加",
+      "通知 API 利用側 notify-client.mjs/worker.mjs(401→1回再送/403非再送/無限再取得なし/後方互換)と台帳ガード key-ledger-guard",
+      "設計書 §1-§10・scope 文書と実コード/件数の一致(library-keys 16・mobile 5・guard 2)・node --test 23/23・r5 独立レビュー approve(P3 doc 2件 fixed・boundary 1件 wontfix)"
+    ],
+    "not_reviewed": [
+      "codex の最終確認(危険変更=credential rotation で required だが本環境は未ログイン/認証情報なし→認証情報を持つ配信パイプラインへ委譲)",
+      "通知 API(別 repo)の実物突合・図書室 MCP 既存 OAuth への HTTP 結線(次段・未配線)",
+      "staging/本番 E2E(未実施・製品別配備待ち)・Q6 起動係 board 鍵の expiresAt 運用(未着手)・keys.mjs の P3 boundary(掃除/自己発行 scope/rotates 状態検査/gone-before-gate=配線段の責務・wontfix)"
+    ]
+  }
+}

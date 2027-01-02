@@ -40,9 +40,10 @@ async function notifyFor(companyId) {
   const ref = (cfg.notifyKeysByCompany && cfg.notifyKeysByCompany[companyId]) || cfg.notifyKey;
   if (!cfg.notifyUrl || !ref) return null;
   // キーは呼ぶたびに secrets から読む（持ち続けない・ログに出さない）
-  // 通知 API に鍵を断られたら（401）覚えた鍵を捨てる（次の呼び出しで解き直す・入れ替えに追いつく）
+  // 通知 API に鍵を断られたら（401）覚えた鍵を捨てて 1 回だけ解き直して再送する（入れ替えに追いつく・設計 §4.2 T3a/b/c）。
+  // 403（権限）は鍵の差し替えでは直らないので解き直さない。
   return createNotifyClient({ baseUrl: cfg.notifyUrl, getKey: () => secrets().get(ref, companyId),
-    fetch: async (u, i) => { const r = await C.http.fetch(u, i); if (r?.status === 401) secrets().forget(ref, companyId); return r; } });
+    onAuthReject: () => secrets().forget(ref, companyId), fetch: (u, i) => C.http.fetch(u, i) });
 }
 // 本体の URL は https だけを受ける（判断の key を載せて呼ぶため。http は設定の時点で断る）
 export const isHttpsUrl = u => { try { return new URL(String(u)).protocol === 'https:'; } catch { return false; } };

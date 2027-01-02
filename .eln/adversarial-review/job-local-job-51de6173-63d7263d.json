@@ -1,0 +1,20 @@
+{
+  "reviewed_diff_sha256": "63d7263df5f99907c9605fbe92f19384d3d6fcb2dd64458a9bf56f7871da605b",
+  "verdict": "passed",
+  "confirmed": 8,
+  "fixed": 8,
+  "reviewer": "independent-claude-agent(2 rounds)",
+  "reviewed_at": "2027-01-02T05:56:46+0900",
+  "coverage": {
+    "reviewed": [
+      "docs/design/2027-01-02-key-ledger-and-rotation.md 全文（台帳 #1〜#11・#5b、分離の規則、staged/current/retiring の流れ、発行 API 7 本、再発行の記録テンプレート、試験 T1〜T6、未決 Q1〜Q6）",
+      "コードとの突合: plugins/mobile（manifest/worker/relay/secret-cache/notify-client/host-auth-client）, plugins/watch/src/manifest.mjs, plugins/ai-company/src/manifest.mjs, packages/aioffice/launcher（board-key/server/ai-catalog/smtp）, packages/library-mcp（oauth/grant-store）, .github/workflows",
+      "公開語ゲート test/no-company-words.test.mjs 2/2 通過（レビュー前後で計 3 回）と commit message の語の確認"
+    ],
+    "not_reviewed": [
+      "実装（人間の承認後に別 PR）",
+      "通知 API 実物との契約の突合（通知 API 側の repo で行う）",
+      "staging/本番での実測（未実施・親票は閉じない）"
+    ]
+  }
+}
