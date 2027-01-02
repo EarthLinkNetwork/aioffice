@@ -4,6 +4,7 @@
 // - docker stop の SIGTERM は本体へ渡し、組み込みの PostgreSQL が止まるのを待つ（RUN.txt の --stop-timeout 60 の内側の 50 秒）
 // 置き場: /data/paperclip（本体）・/data/aioffice（wizard の状態）・/data/codex-home（AI の契約のつなぎ・全担当で共有）
 import { spawn } from 'node:child_process';
+import { prepareRestoreLocks } from '../launcher/lib/restore-locks.mjs';
 import fs from 'node:fs';
 import { createLauncher } from '../launcher/server.mjs';
 import { createPluginInstaller } from '../launcher/lib/plugins.mjs';
@@ -31,6 +32,7 @@ function runBackup() {
 }
 
 const DATA = process.env.AIOFFICE_DATA_ROOT || '/data';
+if (!process.env.DATABASE_URL) prepareRestoreLocks(DATA);
 const PC_PORT = Number(process.env.AIOFFICE_PAPERCLIP_PORT || 3101);
 const PORT = Number(process.env.AIOFFICE_PORT || 3100);
 const CODEX_HOME = `${DATA}/codex-home`;
@@ -87,6 +89,18 @@ const extraRounds = process.env.AIOFFICE_WATCH === '1' ? ['aioffice.watch'] : []
 rounds = createRounds({ fetchFn: pcFetch, pcUrl: `http://127.0.0.1:${PC_PORT}`, dataDir: `${DATA}/aioffice`, getState: () => store.get(), installed: () => [...Object.keys(plugins.readRecord()), ...extraRounds], ready: () => [...Object.entries(plugins.readRecord()).filter(([, v]) => v.status === 'ready').map(([k]) => k), ...extraRounds], limits, mail });
 let relayMailBusy = false;
 let caseSynced = false, caseBusy = false, caseTries = 0; // 判断の書き方を揃えるのは起動の後に成功するまで（範囲 docs/review/2026-11-25-case-format-in-public-scope.md）
+// 最後の会社が終わってから次の回を予約。仕事が無い時は最大1分まで間を延ばす。
+const indexInterval = { busy: 250, initial: 5000, max: 60000 };
+let indexDelay = indexInterval.initial;
+let indexTimer = setTimeout(indexLibrary, indexDelay);
+async function indexLibrary() {
+  if (stopping) return;
+  let worked = false;
+  try { if (!launcher.keyless()) worked = await rounds.embed(); }
+  catch { console.warn('aioffice: library indexing unavailable'); }
+  indexDelay = worked ? indexInterval.busy : Math.min(indexInterval.max, Math.max(indexInterval.initial, indexDelay * 2));
+  if (!stopping) indexTimer = setTimeout(indexLibrary, indexDelay);
+}
 const roundsTimer = setInterval(() => {
   // 鍵が断られたら（401・403・admin でない）、見回りを止め、本体を scheduler を止めて起こし直す（設計 2.3・保証 7）
   launcher.checkKey().then(bad => { if (bad) restartPaperclip(); }, () => {});
@@ -110,7 +124,7 @@ const ollama = createOllama();
 ollama.start();
 
 function shutdown(sig) {
-  if (stopping) return; stopping = true; clearTimeout(restartTimer); clearInterval(roundsTimer); if (roundsFastTimer) clearInterval(roundsFastTimer);
+  if (stopping) return; stopping = true; clearTimeout(restartTimer); clearInterval(roundsTimer); clearTimeout(indexTimer); if (roundsFastTimer) clearInterval(roundsFastTimer);
   console.log(`aioffice: ${sig}, stopping`);
   server.close();
   const ollamaDone = ollama.stop();

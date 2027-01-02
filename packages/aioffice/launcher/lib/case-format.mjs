@@ -51,7 +51,7 @@ export async function syncCaseFormat(pc, { lang, log = () => {} }) {
     }
     for (const p of planCase(agents.filter(a => files[a.id] !== undefined), files, block)) {
       if (p.op === 'insert' || p.op === 'replace') {
-        try { await pc.putInstructionsFile(p.id, p.next); } catch (e) { out.failed++; log(`aioffice: case-format write failed for an agent: ${e.status || e.message}`); continue; }
+        try { await pc.putInstructionsFile(p.id, p.next, files[p.id]); } catch (e) { out.failed++; log(`aioffice: case-format write failed for an agent: ${e.status || e.message}`); continue; }
       }
       out[p.op]++;
     }

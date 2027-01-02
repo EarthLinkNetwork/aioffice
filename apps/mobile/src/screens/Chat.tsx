@@ -13,8 +13,7 @@ import {
 } from '../chat/logic';
 import { useVisibleThread, useThread, type PushSignal } from '../chat/useThread';
 import { useColors } from '../theme';
-import { Briefing } from './Work';
-import { personalWork,type TItem } from '../tasks/logic';
+import { personalWork } from '../tasks/logic';
 import { Btn, Sheet, Opt, Chip, T } from '../ui';
 
 export type { PushSignal };
@@ -24,9 +23,9 @@ const dayKey = (iso: string) => { const d = new Date(Date.parse(iso)); return `$
 import {BriefCard,Materials,useMaterials,type DeskProps} from './Desk';
 import {brief,parentOf,originatingRequest} from '../chat/desk';
 import type {Entry} from './Desk';
-export function Chat({ cards,openCard,openHistory,review,desk,client, bindingId, agentId, agentName, secretary, threadId: initial, latest, push, onThread, onToast, onCard, draft }: {
-  cards?:Card[];openCard?:(id:string)=>void;openHistory?:()=>void;
-  review?:(x:TItem)=>void;desk?:DeskProps; client: NotifyClient; bindingId: string; agentId: string; agentName: string; secretary: boolean;
+export function Chat({ pending,blocked,openPending,refreshInbox,desk,client, bindingId, agentId, agentName, secretary, threadId: initial, latest, push, onThread, onToast, onCard, draft }: {
+  pending?:Card[]; blocked?:string; openPending?:()=>void; refreshInbox?:()=>void;
+  desk?:DeskProps; client: NotifyClient; bindingId: string; agentId: string; agentName: string; secretary: boolean;
   threadId: string | null; latest?: boolean; // latest: その担当との直前の話の続きを開く（下のタブ「秘書」）
   push: PushSignal; onThread: (threadId: string) => void; onToast: (m: string) => void;
   onCard?: () => void; // 札「判断の件から」を押した時: 元の判断カードを開く（docs/design/2026-11-22-app-card-ux.md 2.3）
@@ -34,7 +33,6 @@ export function Chat({ cards,openCard,openHistory,review,desk,client, bindingId,
 }) {
   const c = useColors();
   const [thread, setThread] = useState<Thread | null>(null);
-  const [conversation,setConversation]=useState(!review);
   const [text, setText] = useState(draft ?? '');
   const outgoing=useRef('');
   const [sent,setSent]=useState(0);
@@ -63,7 +61,6 @@ export function Chat({ cards,openCard,openHistory,review,desk,client, bindingId,
     if (body.length>MAX_TEXT) { onToast('依頼文を少し短くしてください'); return false; }
     if (await t.send(body, x => client.createThread(bindingId, { agentId, text: x }))) {
       setText('');
-      setConversation(true);
       desk?.tasks.reload();history.end();setSent(v=>v+1);return true;
     }
     return false;
@@ -71,13 +68,11 @@ export function Chat({ cards,openCard,openHistory,review,desk,client, bindingId,
 
   const [entry,show]=useState<Entry|null>(null);
   const data=useMaterials({client,bindingId,agentId},!!desk&&secretary&&entry?.mode==='files');
-  const today=desk?.tasks.main?.today;
   const main=desk?.tasks.main;
   const mine=main?personalWork(main).all:[];
-  const linked=mine.filter(x=>x.work?.threadId===threadId);
-  const summary=!!review&&!!desk&&!!main&&!conversation&&!thinking;
-  useVisibleThread(bindingId,threadId,!summary);
-  const history=useHistory(t,!summary);
+  useVisibleThread(bindingId,threadId,true);
+  const history=useHistory(t,true);
+  const prompt=pending?.length===1?pending[0].title:'受信箱で回答する';
   const request='【タスク依頼】';
   const requestFor=(msg?:ChatMessage)=>originatingRequest(messages,msg)?.text??'';
   const chip = cardChip(messages);
@@ -92,12 +87,18 @@ export function Chat({ cards,openCard,openHistory,review,desk,client, bindingId,
         <Opt label="登録して依頼する" note="予定とタスクから進み具合を確認できます" selected={false} onPress={()=>void send('task')}/>
         <Opt label="会話だけ送る" note="タスクには登録しません" selected={false} onPress={()=>void send('chat')}/>
       </Sheet>
+      {blocked?<Pressable accessibilityRole="button" onPress={()=>{desk?.tasks.reload();refreshInbox?.()}}
+        style={{marginHorizontal:18,minHeight:48,justifyContent:'center'}}>
+        <T style={{color:c.green,fontSize:14}}>{blocked}　再読み込み ›</T>
+      </Pressable>:pending?.length&&openPending?<Pressable accessibilityRole="button" onPress={openPending}
+        style={{flexDirection:'row',alignItems:'center',marginHorizontal:18,marginBottom:6,paddingHorizontal:14,minHeight:48,gap:10,borderRadius:15,backgroundColor:c.tint}}>
+        <T weight="bold" style={{color:c.accent,fontSize:14}}>要対応 {pending.length}件</T>
+        <T numberOfLines={1} style={{flex:1,fontSize:14}}>{prompt}</T>
+        <T style={{color:c.green,fontSize:20}}>›</T>
+      </Pressable>:null}
       <ScrollView {...history.props} keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal:22, paddingVertical:6, gap:15 }}
 
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={()=>{t.refresh();desk?.tasks.reload()}} />}>
-        {summary?<><Briefing m={main} open={desk.openItem} review={review} cards={cards} openCard={openCard} openHistory={openHistory}/>
-          {shown.length?<Btn label="直前の会話を開く" onPress={()=>setConversation(true)}/>:null}
-        </>:<>
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={()=>{t.refresh();desk?.tasks.reload();refreshInbox?.()}} />}>
         {history.older}
         {chip ? <Pressable style={{ alignSelf: 'center' }} onPress={onCard} disabled={!onCard} accessibilityRole={onCard ? 'button' : undefined} accessibilityLabel={onCard ? `${chip}（判断カードを開く）` : chip}>
           <Chip label={onCard ? `${chip} ›` : chip} />
@@ -111,17 +112,12 @@ export function Chat({ cards,openCard,openHistory,review,desk,client, bindingId,
             {!secretary && m.id === lastAgent ? <T style={{ fontSize: 12, color: c.sub }}>{rulesNote(agentName)}</T> : null}
           </View>
         ))}
-        {secretary&&desk?linked.map(x=><Pressable key={x.id} accessibilityRole="button" onPress={()=>desk.openItem(x)}
-          style={{backgroundColor:c.tint,borderRadius:18,padding:16}}>
-          <T weight="bold" style={{color:c.green}}>{x.title}　›</T>
-        </Pressable>):null}
-        </>}
         {thinking ? <View style={{ alignSelf: 'flex-start', maxWidth: '82%', backgroundColor: c.card, borderWidth: 1, borderColor: c.line, borderRadius: 16, borderBottomLeftRadius: 4, paddingHorizontal: 11, paddingVertical: 8 }}>
           <T style={{ fontSize: 13, color: c.sub }}>{THINKING}</T>
         </View> : null}
         {ready && !threadId && !messages.length ? <T style={{ alignSelf: 'center', fontSize: 12, color: c.sub, paddingVertical: 24 }}>{`${agentName}に話すと、新しい話が始まります`}</T> : null}
       </ScrollView>
-      {history.newer&&!summary?<Btn label={`↓ 新しい発言 ${history.newer}`} onPress={history.end}/>:null}
+      {history.newer?<Btn label={`↓ 新しい発言 ${history.newer}`} onPress={history.end}/>:null}
       <Composer sent={sent} client={client} bindingId={bindingId} agentId={agentId} t={t} report={onToast} placeholder={talkPlaceholder(agentName,secretary)}
         value={text} change={setText} send={v=>send(undefined,v)} disabled={text.trim()===request}
         extra={secretary&&desk?[

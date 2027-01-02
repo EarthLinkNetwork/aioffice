@@ -3,7 +3,7 @@ import {failureOf} from '../tasks/receipt';
 
 import {Composer,MessageMeta,useHistory} from '../chat/Conversation';
 import {ConversationArea} from './ConversationArea';
-import {canAcknowledge,decisionFacts,isResult} from './lifecycle';
+import {canAcknowledge,canAnswer,decisionFacts,isResult} from './lifecycle';
 import {timeLabel} from '../tasks/logic';
 import { Seg } from './Seg';
 // ③ 送信の承認・④ 判断カード（mock の renderSend・renderDecide）。card の種類で出し分ける。
@@ -39,8 +39,8 @@ export type Talk = {
   start: CreateThread; onStarted: (threadId: string) => void; openFull: (threadId: string | null) => Promise<void>; onToast: (m: string) => void;
 };
 
-export function Detail({ card, taskTitle, steps, original, onAct, onBack, onClose, talk }: {
-  card: Card; taskTitle?:string; steps?:ReactNode; original?: ReactNode; onAct: OnAct; onBack: () => void; onClose?: () => Promise<void>; talk?: Talk;
+export function Detail({ foreground=true, card, taskTitle, steps, original, onAct, onBack, onClose, talk }: {
+  foreground?:boolean; card: Card; taskTitle?:string; steps?:ReactNode; original?: ReactNode; onAct: OnAct; onBack: () => void; onClose?: () => Promise<void>; talk?: Talk;
 }) {
   const openLink = useOpenLink();
   const linkTitle = useMemo(()=>namesForText([
@@ -59,7 +59,7 @@ export function Detail({ card, taskTitle, steps, original, onAct, onBack, onClos
   const uncertain=failed?.label==='回答の反映を確認できません';
   const colors=useColors();
 
-  if (isResult(card)) return <>{original}<Notice card={card} onBack={onBack} onClose={onClose} talk={talk} /></>;
+  if (isResult(card)||(!uncertain&&!canAnswer(card))) return <>{original}<Notice card={card} onBack={onBack} onClose={onClose} talk={talk} /></>;
   const isChoice = card.kind === 'decision' || card.kind === 'interaction';
   const tabs: [string, string][] = [['answer',isChoice?'回答':'承認'],['source','元の情報']];
   if(talk) tabs.splice(1,0,['chat','会話履歴']);
@@ -101,7 +101,7 @@ export function Detail({ card, taskTitle, steps, original, onAct, onBack, onClos
       {card.links?.map(l=><Btn key={l.url} label={linkTitle(l.url,l.label)} onPress={()=>openLink(l.url)}/>)}
     </ScrollView>:null}
     {pane==='steps'?<ScrollView contentContainerStyle={{padding:17,gap:16}}>{steps}</ScrollView>:null}
-    {talk?<CardTalk talk={talk} cardId={card.id} hideComposer={writingAnswer && pane==='answer'} visible={pane==='chat'} show={()=>setPane('chat')}/>:null}
+    {talk?<CardTalk talk={talk} cardId={card.id} foreground={foreground} hideComposer={writingAnswer && pane==='answer'} visible={pane==='chat'} show={()=>setPane('chat')}/>:null}
   </ConversationArea></ExactText.Provider></LinkTitles.Provider>;
 }
 
@@ -136,7 +136,7 @@ function TalkButton({ talk, label, quiet }: { talk?: Talk; label?: string; quiet
 }
 
 // 会話と入力を同じインスタンスで維持し、回答のタブからも直接書ける。
-export function CardTalk({talk,cardId,visible,show,blocked,notice,resolved,hideComposer}:{hideComposer?:boolean;resolved?:string;blocked?:boolean;notice?:ReactNode;talk:Talk;cardId?:string;visible:boolean;show:()=>void}) {
+export function CardTalk({talk,cardId,visible,show,blocked,notice,resolved,hideComposer,foreground=true}:{foreground?:boolean;hideComposer?:boolean;resolved?:string;blocked?:boolean;notice?:ReactNode;talk:Talk;cardId?:string;visible:boolean;show:()=>void}) {
   const c=useColors();
   const [text,setText]=useState('');
   const t=useThread({...talk,onThread:id=>talk.onStarted(id)});
@@ -153,7 +153,7 @@ export function CardTalk({talk,cardId,visible,show,blocked,notice,resolved,hideC
     </ScrollView>:null}
     {visible&&history.newer?<Btn label={`↓ 新しい発言 ${history.newer}`} onPress={history.end}/>:null}
     {notice}
-    <Composer {...talk} visible={!hideComposer} resolved={resolved} blocked={blocked} t={t} cardId={cardId} value={text} change={setText} placeholder={'この依頼を'+talk.name+'に相談'}
+    <Composer {...talk} visible={foreground&&!hideComposer} onEdit={show} resolved={resolved} blocked={blocked} t={t} cardId={cardId} value={text} change={setText} placeholder={'この依頼を'+talk.name+'に相談'}
       report={talk.onToast} send={async body=>{const ok=await t.send(body,talk.start);if(ok){show();history.end()}return ok}}/>
   </View>;
 }
@@ -237,11 +237,16 @@ function Premise({ text, fold }: { text: string; fold: boolean }) {
 }
 
 // 送る物: 宛先・件名・本文を 1 つの箱に（承認する物が一目で分かる）。本文は全文を出す（外へ出る物は畳まない）
+function sendHeaders(out:Outgoing) {
+  return [{label:'送信方法',value:out.channel??''},{label:'差出人',value:out.sender??''},
+    {label:'宛先',value:out.to},{label:'CC',value:out.cc??''},{label:'BCC',value:out.bcc??''},
+    {label:'件名',value:out.subject}].filter(f => f.value);
+}
 function SendBox({ out }: { out: Outgoing }) {
   const c = useColors();
-  const fields = [{ label: '宛先', value: out.to }, { label: '件名', value: out.subject }].filter(f => f.value);
+  const fields=sendHeaders(out);
   return (
-    <ExactText.Provider value={true}><Sec title="送る物（承認すると、このまま送られます）" variant="warn">
+    <ExactText.Provider value={true}><Sec title="送信予定の文面" variant="warn">
       {fields.length ? <Kv fields={fields} /> : null}
       <View style={{ backgroundColor: c.screen, borderWidth: 1, borderColor: c.line, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10 }}>
         <T selectable style={READ}>{out.body}</T>
@@ -347,38 +352,44 @@ function Approval({ card, onAct }: { card: Card; onAct: OnAct; talk?: Talk }) {
     lock.current = true; setBusy(true); setErr(null);
     try { const r = await onAct(a, v); if (r.ok) setSheet(null); else setErr(r.message); } finally { lock.current = false; setBusy(false); }
   };
-  const to = detailLayout(card).outgoing?.to || card.sections.find(s => s.kind === 'outgoing')?.fields?.find(f => f.label === '宛先')?.value;
+  const out=detailLayout(card).outgoing;
+  const to=out?.to;
   const consent = consentScope(card);
+  const approval=card.actions.some(a=>a.id==='approve');
+  const rejection=card.actions.some(a=>a.id==='reject');
   const fx = approvalEffects(card, to ?? '');
   return (
     <View style={{ flex: 1 }}>
       <ScrollView contentContainerStyle={{ paddingHorizontal: 12, paddingBottom: 14, gap: GAP }} keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive">
         {consent?<T weight="bold" style={READ}>閲覧方法は選択済みです。今回は契約書を開くための規約への同意だけです。個別契約への合意は別途承認が必要です。</T>:null}
-        {card.risk==='external-send'?<T weight="bold" style={READ}>承認の対象は、以下の宛先への本文の送信です。</T>:null}
+        {card.risk==='external-send'?<T weight="bold" style={READ}>{to?'承認すると担当が送信します。':'宛先を特定できません。承認前に担当へ確認してください。'}</T>:null}
         <Body card={card} /></ScrollView>
       <ActionBar>
         {/* 各ボタンの下に、押した後に起きる事を 1 行 */}
         <View style={{ flexDirection: 'row', gap: 8 }}>
-          <View style={{ flex: 1, gap: 3 }}>
-            <Btn label="却下する" disabled={busy} variant="danger" onPress={() => open('reject')} />
+          {rejection?<View style={{ flex: 1, gap: 3 }}>
+            <Btn label={card.risk==='external-send'?'修正を依頼・却下':'却下する'} disabled={busy} variant="danger" onPress={() => open('reject')} />
             <T style={{ fontSize: 11.5, lineHeight: 16, color: c.sub, textAlign: 'center' }}>{fx.reject}</T>
-          </View>
-          <View style={{ flex: 1, gap: 3 }}>
+          </View>:null}
+          {approval?<View style={{ flex: 1, gap: 3 }}>
             <Btn label={busy ? '送っています…' : '承認内容を確認'} variant="primary" onPress={() => (isGuarded(card) ? open('confirm') : run('approve'))} disabled={busy} />
             <T style={{ fontSize: 11.5, lineHeight: 16, color: c.sub, textAlign: 'center' }}>{fx.approve}</T>
-          </View>
+          </View>:null}
         </View>
       </ActionBar>
       <Sheet visible={sheet === 'confirm'} onClose={() => {if(!lock.current)setSheet(null)}}>
-        <T weight="bold" style={{ fontSize: 15 }}>{card.risk === 'external-send' ? `自分の名前で${to ? ` ${to} に` : ''}送ります` : card.risk === 'money' ? 'お金がかかる判断を承認します' : consent ? '閲覧に必要な規約への同意を承認します' : card.title}</T>
+        <T weight="bold" style={{ fontSize: 15 }}>{card.risk === 'external-send' ? (to?'この宛先と文面で送信を承認しますか？':'宛先を担当に確認しましたか？') : card.risk === 'money' ? 'お金がかかる判断を承認します' : consent ? '閲覧に必要な規約への同意を承認します' : card.title}</T>
         <T style={{ color: c.sub, fontSize: 12.5 }}>{consent?'担当が同意し、契約書を取得・確認します。個別契約への合意は別途承認が必要です。':fx.approve}</T>
-        <ExactText.Provider value={true}><ScrollView style={{maxHeight:160}}><T selectable style={READ}>{card.risk==='external-send'?detailLayout(card).outgoing?.subject||card.title:card.summary}</T></ScrollView></ExactText.Provider>
+        <ExactText.Provider value={true}><ScrollView style={{maxHeight:260}} contentContainerStyle={{gap:10}}>
+          {card.risk==='external-send'&&out?<><Kv fields={sendHeaders(out)}/><T selectable style={READ}>{out.body}</T>
+            {out.cut?<T style={{color:c.urgent}}>本文の続きは担当に確認してください。</T>:null}</>:<T selectable style={READ}>{card.summary||card.title}</T>}
+        </ScrollView></ExactText.Provider>
         {err ? <T style={{ color: c.urgent, fontSize: 12.5 }}>{err}</T> : null}
         <Btn label={busy?"送っています…":consent?"閲覧のための同意を承認":card.risk==="external-send"?"この本文の送信を承認":"承認する"} variant="primary" disabled={busy} onPress={() => run('approve')} />
         <Btn label="やめる" disabled={busy} onPress={() => setSheet(null)} />
       </Sheet>
       <Sheet visible={sheet === 'reject'} onClose={() => {if(!lock.current)setSheet(null)}}>
-        <T weight="bold" style={{ fontSize: 15 }}>却下の理由（担当に返す）</T>
+        <T weight="bold" style={{ fontSize: 15 }}>{card.risk==='external-send'?'この案を却下して担当に返します。修正点や理由を書いてください。':'却下の理由（担当に返す）'}</T>
         {err ? <T style={{ color: c.urgent, fontSize: 12.5 }}>{err}</T> : null}
         <TextInput value={why} onChangeText={setWhy} multiline placeholder="例: 料金の段落を消して出し直して" placeholderTextColor={c.sub}
           style={{ minHeight: 70, maxHeight: 160, borderWidth: 1, borderColor: c.line, borderRadius: 10, padding: 8, backgroundColor: c.screen, color: c.ink, fontSize: 13, textAlignVertical: 'top' }} />

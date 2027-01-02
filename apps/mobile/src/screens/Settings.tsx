@@ -4,6 +4,7 @@ import { useContext, useEffect, useState, type ReactNode } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import type { Binding, Me, NotifyClient, Prefs } from '../notify/client';
 import { useColors, Theme, themes, type Mode } from '../theme';
+import {SpeechSettings} from '../chat/Speech';
 import { Btn, Sec, T } from '../ui';
 
 function Switch({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
@@ -51,6 +52,7 @@ export function Settings({ previous, client, me, onBind, onSignOut, onToast }: {
   };
   return (
     <ScrollView contentContainerStyle={{ paddingHorizontal: 12, paddingBottom: 24, gap: 10 }}>
+      <SpeechSettings/>
       <Sec title="外観">
         {(Object.keys(themes) as Mode[]).map(k=>
           <Pressable key={k} accessibilityRole="radio" accessibilityState={{checked:mode===k}}

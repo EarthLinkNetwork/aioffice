@@ -89,9 +89,13 @@ function Page({ ctx: { companyId, companyPrefix }, host }) {
 
   const scopeQuery = useCallback(v => (projectIdOf(v.scope) ? { projectId: projectIdOf(v.scope) } : { scope: 'all' }), []);
   const seq = useRef(0);
+  // 定期更新と複数行の完了後の再取得が重なっても、古い応答に戻さない。
+  const baseRead = useRef(0);
   const loadBase = useCallback(async () => {
+    const read = ++baseRead.current;
     // 今日の分が読めない時は「読めなかった」を持つ（読み込み中のままにしない）
     const [m, ps, ls, td] = await Promise.all([api.me(), api.projects(), api.labels().catch(() => null), api.today().catch(() => ({ failed: true }))]);
+    if (read !== baseRead.current) return null;
     setMe(m); setProjects(ps?.projects || []); if (ls) setLabels(ls); setTodayData(td); setLastOp(m?.lastOp || null);
     return ps?.projects || [];
   }, [api]);
@@ -108,7 +112,7 @@ function Page({ ctx: { companyId, companyPrefix }, host }) {
   const loadPlans = useCallback(() => api.workPlans().then(r => setPlans(p => ({ state: r.ready ? 'ok' : 'pending', list: r.ready ? r.plans : p.list })), () => setPlans(p => ({ state: 'failed', list: p.list }))), [api]);
   const loadAll = useCallback(async () => {
     loadPlans(); // 別の plugin の口なので、返事を待たずにほかを出す
-    try { const ps = await loadBase(); const s = settleScope(vsRef.current.scope, ps); if (s !== vsRef.current.scope) setVs(v => ({ ...v, scope: s }), false); await loadScope(); setLoadErr(null); }
+    try { const ps = await loadBase(); if (!ps) return; const s = settleScope(vsRef.current.scope, ps); if (s !== vsRef.current.scope) setVs(v => ({ ...v, scope: s }), false); await loadScope(); setLoadErr(null); }
     catch (err) { setLoadErr(err?.status === 403 ? errorKey(err, hasKey) : 'tasks_err_load'); }
   }, [loadBase, loadScope, loadPlans, setVs]);
 

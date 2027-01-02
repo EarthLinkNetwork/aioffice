@@ -10,7 +10,7 @@ const route = (routeKey, method, path) => ({ routeKey, method, path, auth: 'boar
 export default {
   id: 'aioffice.notify',
   apiVersion: 1,
-  version: '0.4.2',
+  version: '0.4.4',
   displayName: 'AI Office notices',
   description: 'Keeps one list of what is waiting for the owner (approvals, decisions, failed runs, stuck tasks) and a morning and evening summary. Sends them to the owner\'s Slack or mail only after the owner turns it on.',
   author: 'AI Office',
@@ -34,7 +34,10 @@ export default {
     properties: {
       ownerUserIds: OWNER_SCHEMA,
       stuckIdleMin: { type: 'integer', minimum: 1, maximum: 10080, default: 60 },
-      slack: { type: 'object', properties: { webhook: { type: 'object', format: 'secret-ref' } }, additionalProperties: false },
+      // 本体は secret_ref のオブジェクトを検証時だけ UUID に変換する。保存する参照は変えない。
+      slack: { type: 'object', properties: { webhook: {
+        type: 'string', format: 'secret-ref', pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$',
+      } }, additionalProperties: false },
     },
     additionalProperties: false,
   },

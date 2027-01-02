@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {readFileSync} from 'node:fs';
 import {ownsPush} from '../apps/mobile/src/notify/push-logic.ts';
-import * as logic from '../apps/mobile/src/tasks/receipt.ts';
+import {inboxScope} from '../apps/mobile/src/screens/lifecycle.ts';
+import {visibleCards,entryFor} from '../apps/mobile/src/tasks/receipt.ts';
 const require=createRequire(import.meta.url);
 const config=require('../apps/mobile/app.json').expo;
 const configure=require('../apps/mobile/app.config.js');
@@ -24,11 +25,14 @@ test('通常版のIDと通知を維持し、社内βは別アプリ・別スキ�
  } finally {delete process.env.AIOFFICE_BETA_IOS}
 });
 test('回答済みの古い行を件数・一覧から除き、別の依頼や作業結果は残す',()=>{
- const task=id=>({work:{state:'review',cardId:id}});
- const a=task('a'),b=task('b'),c=task(null);
- const rows=logic.extraReviews([a,b,c],[],x=>logic.receipt(x,[],x===a));
- assert.deepEqual(rows,[b,c]);
- assert.deepEqual(logic.extraReviews([a,b,c],[{id:'b'}],x=>logic.receipt(x,[],x===a)),[c]);
+ const task=id=>({id,work:{state:'review',cardId:id}});
+ const a={bindingId:'o',id:'a',kind:'approval',requestVersion:'v',title:'申請',actions:[{id:'approve',label:'承認'}]};
+ const b={...a,id:'b'}, c={...a,kind:'notice',id:'c'};
+ const work=[task('a'),task('b'),task('missing')];
+ const view=inboxScope(work,visibleCards([a,b,c],[{...entryFor(a,'approve'),state:'accepted'}]));
+ assert.deepEqual(view.answers,[b]);
+ assert.deepEqual(view.updates,[c]);
+ assert.deepEqual(inboxScope(work,[]).answers,[]);
  const inbox=readFileSync(new URL('../apps/mobile/src/screens/Inbox.tsx',import.meta.url),'utf8');
  assert.doesNotMatch(inbox,/反映状況を見る/);
 });

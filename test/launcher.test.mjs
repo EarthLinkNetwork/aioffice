@@ -191,8 +191,8 @@ function fakePaperclip(dir, { delayMs = 0 } = {}) {
       if (req.method === 'GET' && req.url === '/api/companies') return json(200, companies);
       if (req.method === 'GET' && m) return json(200, agents.filter(a => !m[1] || companies.some(c => c.id === m[1])));
       const f = req.url.match(/^\/api\/agents\/([^/]+)\/instructions-bundle\/file(\?path=AGENTS\.md)?$/), fa = f && agents.find(a => a.id === f[1]);
-      if (f && fa && req.method === 'GET') { try { return json(200, { content: fs.readFileSync(fa.adapterConfig.instructionsFilePath, 'utf8') }); } catch { return json(404, { error: 'nf' }); } }
-      if (f && fa && req.method === 'PUT') { fs.writeFileSync(fa.adapterConfig.instructionsFilePath, JSON.parse(b).content); return json(200, {}); }
+      if (f && fa && req.method === 'GET') { try { return json(200, { content: fs.readFileSync(fa.adapterConfig.instructionsFilePath, 'utf8'), revision: { id: 'v-' + fa.id } }); } catch { return json(404, { error: 'nf' }); } }
+      if (f && fa && req.method === 'PUT') { if (JSON.parse(b).baseRevisionId !== 'v-' + fa.id) return json(422, {}); fs.writeFileSync(fa.adapterConfig.instructionsFilePath, JSON.parse(b).content); return json(200, {}); }
       if (req.url === '/hello') return json(200, { from: 'paperclip' });
       if (req.url === '/hold') return holds.push(() => json(200, { held: true })); // 書き込みの関所の試験: 放すまで返さない
       // 本体が版上げで CORS の header を返し始めた時の形（範囲の保証 8 の否定の試験）
@@ -419,23 +419,30 @@ test('失敗にした後で遅れて終わりの知らせが来ても、押し�
   assert.deepEqual([c.view().state, c.view().running], ['failed', false]);
 });
 
-test('中継の書き込みは関所を通る: 同時 2 本の関所で 3 本目は本体に届かず、1 本終わると届く・読みは絞らない', { timeout: 5000 }, async () => {
+test('中継の書き込みは関所を通る: 同時 2 本の関所で 3 本目は本体に届かず、1 本終わると届く・読みは絞らない', { timeout: 20000 }, async t => {
   const { createGate } = await import('../packages/aioffice/launcher/lib/gate.mjs');
-  const L = await readyLauncher({ gate: createGate({ max: 2 }) }); const { port, cookie, pc } = L;
+  const gate = createGate({ max: 2 });
+  const L = await readyLauncher({ gate }); const { port, cookie, pc } = L;
   try {
     await req(port, 'POST', '/setup/api/company', { body: { name: 'A' }, cookie });
     await req(port, 'POST', '/setup/api/secretary', { body: {}, cookie });
     await req(port, 'POST', '/setup/api/finish', { cookie });
-    const origin = `http://127.0.0.1:${port}`;
-    const ps = [1, 2, 3].map(() => req(port, 'POST', '/hold', { body: {}, cookie, origin }));
-    const until = async f => { for (let i = 0; i < 100 && !f(); i++) await new Promise(r => setTimeout(r, 10)); };
-    await until(() => pc.holds.length === 2); await new Promise(r => setTimeout(r, 50));
-    assert.equal(pc.holds.length, 2, '3 本目は関所で待っている');
-    assert.equal((await req(port, 'GET', '/hello', { cookie })).status, 200, '読みは待たない');
-    pc.holds[0](); await until(() => pc.holds.length === 3);
-    assert.equal(pc.holds.length, 3, '1 本終わると 3 本目が届く');
-    pc.holds[1](); pc.holds[2]();
-    assert.deepEqual((await Promise.all(ps)).map(r => r.status), [200, 200, 200]);
+    // 持ち主の認証と会社作成にかかる時間を、同時実行の検証時間に含めない。
+    await t.test('2 本の処理中に読み出しと待ち行列を確認する', { timeout: 5000 }, async () => {
+      const origin = `http://127.0.0.1:${port}`;
+      const ps = [1, 2, 3].map(() => req(port, 'POST', '/hold', { body: {}, cookie, origin }));
+      const until = async f => { for (let i = 0; i < 100 && !f(); i++) await new Promise(r => setTimeout(r, 10)); };
+      await until(() => pc.holds.length === 2 && gate.waiting === 1);
+      assert.equal(gate.active, 2);
+      assert.equal(gate.waiting, 1, '3 本目が関所まで届いている');
+      assert.equal(pc.holds.length, 2, '3 本目は関所で待っている');
+      assert.equal((await req(port, 'GET', '/hello', { cookie })).status, 200, '読みは待たない');
+      pc.holds[0](); await until(() => pc.holds.length === 3);
+      assert.equal(gate.waiting, 0);
+      assert.equal(pc.holds.length, 3, '1 本終わると 3 本目が届く');
+      pc.holds[1](); pc.holds[2]();
+      assert.deepEqual((await Promise.all(ps)).map(r => r.status), [200, 200, 200]);
+    });
   } finally { L.close(); L.server.closeAllConnections?.(); }
 });
 

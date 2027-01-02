@@ -37,11 +37,12 @@ export type TProject = {
   audience: { userId: string; name: string | null; role: string }[]; progress: Progress | null; counts: Counts; docId: string; trimmed: boolean;
 };
 export type ActionResult = { clientActionId: string | null; ok: boolean; reason: string | null; at: string };
-export type Assigned={id:string;title:string;status:string;ref?:string;project?:string;due?:string;ai?:boolean};
+export type Assigned={canToggle?:boolean;updatedAt?:string;id:string;title:string;status:string;ref?:string;project?:string;due?:string;ai?:boolean};
 export type AssignmentBoard={current:string;incomplete:boolean;personal:Assigned[];companies:{id:string;name:string;expires:number;items:Assigned[]}[]};
 function parseAssignments(v:unknown): AssignmentBoard|undefined {
   if(!isObj(v)||!sn(v.current)||!Array.isArray(v.companies))return undefined;
   const row=(i:any):Assigned|null=>isObj(i)&&sn(i.id)&&sn(i.title)&&sn(i.status)?{
+    canToggle:i.local===true&&i.ai===false&&i.canToggle===true&&!!sn(i.updatedAt),updatedAt:s(i.updatedAt),
     id:i.id,title:i.title,status:i.status,ref:s(i.ref),project:s(i.project),due:s(i.due),ai:i.ai===true
   }:null;
   return {current:v.current,incomplete:v.incomplete===true,personal:arr(v.personal,row),

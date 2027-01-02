@@ -1,4 +1,4 @@
-import {readable, briefOf, isNotice, type Card} from '../card.ts';
+import {readable, briefOf, isNotice, isCommonAction, type Card} from '../card.ts';
 import {failureOf} from '../tasks/receipt.ts';
 import {detailLayout} from '../layout.ts';
 import {isWithAI, lockedStep, parentPending, planView, type TItem} from '../tasks/logic.ts';
@@ -7,6 +7,15 @@ export const isResult = (card: Card) => isNotice(card) || card.kind === 'report'
 export const awaitingReceipt = (card:Card) => failureOf(card)?.label==='回答の反映を確認できません';
 export const canAcknowledge = (card: Card) =>
   isResult(card) && !awaitingReceipt(card) && !!card.day?.trim() && !card.actions?.length && !card.options?.length && !card.questions?.length;
+
+// 有効な回答先のない進捗や、すでに送信して照合中のものを再び回答として数えない。
+export function canAnswer(card:Card) {
+  if(isResult(card)||awaitingReceipt(card))return false;
+  if(card.questions?.length)return true;
+  if(card.kind==='decision'||card.kind==='interaction')return !!card.options?.length ||
+    !!card.actions?.some(a=>!isCommonAction(a.id)||a.needsNote);
+  return card.actions?.some(a=>a.id==='approve'||a.id==='reject')??false;
+}
 
 // 要点には届いた文だけを使う。本文の見出しは表示にだけ使い、状態や回答先の判定には使わない。
 export function decisionFacts(card: Card) {
@@ -78,7 +87,7 @@ export function caseGroups(items:TItem[], cardFor:(x:TItem)=>Card|null, accepted
       if(!x.work?.cardId)return false;
       if(plan&&x!==root&&!plan.remaining.includes(x)&&!plan.rows.some(r=>r.choices.includes(x)))return false;
       const card=cardFor(x);
-      return !!card&&!isResult(card)&&!awaitingReceipt(card);
+      return !!card&&canAnswer(card);
     });
     const mine=available.some(x=>{
       if(x.work?.state==='failed')return true;
@@ -95,7 +104,13 @@ export function caseGroups(items:TItem[], cardFor:(x:TItem)=>Card|null, accepted
 }
 
 // 一覧に出すのは同じ親のうち今答えられる工程だけ。単独の質問・結果は残す。
-export function inboxScope(items:TItem[],cards:Card[]){
+type TaskState='loading'|'ready'|'none'|'failed';
+function stepAvailability(state:TaskState) {
+  if(state==='loading')return '作業の順番を確認しています';
+  if(state==='failed')return '作業の順番を確認できません。もう一度読み込んでください。';
+  return '';
+}
+export function inboxScope(items:TItem[],cards:Card[],state:TaskState='ready'){
   const locked=new Set<string>();
   for(const {root,children} of caseGroups(items,()=>null)){
     const family=[root,...children];
@@ -103,15 +118,24 @@ export function inboxScope(items:TItem[],cards:Card[]){
       if(x.work?.cardId&&(lockedStep(x,family)||parentPending(x,family)))locked.add(x.work.cardId);
     }
   }
+  // 端末と履歴の受付を除いたカードをここで一度だけ分ける。工程だけでは回答先にならない。
+  const available=cards.filter(c=>isResult(c)||!locked.has(c.id));
+  const answers:Card[]=[], updates:Card[]=[];
+  const blocked=available.some(canAnswer)?stepAvailability(state):'';
+  for(const card of available){
+    if(!canAnswer(card))updates.push(card);
+    else if(!blocked)answers.push(card);
+  }
   return {
+    answers,updates,blocked,
     work:items.filter(x=>x.work?.state==='review'&&(!x.work.cardId||!locked.has(x.work.cardId))),
-    cards:cards.filter(c=>isResult(c)||!locked.has(c.id)),
+    cards:available,
   };
 }
 
-export function stepMessage(state:'loading'|'ready'|'none'|'failed',items:TItem[],card:Card){
-  if(isResult(card)||state==='none')return '';
-  if(state==='loading')return '作業の順番を確認しています';
-  if(state==='failed')return '作業の順番を確認できません。もう一度読み込んでください。';
+export function stepMessage(state:TaskState,items:TItem[],card:Card){
+  if(!canAnswer(card)||state==='none')return '';
+  const status=stepAvailability(state);
+  if(status)return status;
   return inboxScope(items,[card]).cards.length?'':'前の工程が終わってから回答できます。';
 }

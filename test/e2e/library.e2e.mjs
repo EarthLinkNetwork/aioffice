@@ -75,6 +75,7 @@ assert.equal(plugins['aioffice.library']?.status, 'ready', '図書室の plugin 
 // ---- L1: 図書室の部屋（ここでできること・所蔵の数）----
 await tick();
 await page.goto(`${BASE}/${prefix}/office`);
+await page.waitForSelector('[data-office="root"] [data-people] li', { timeout: 60000 });
 await page.click('[data-room="library"]');
 await page.waitForSelector('[data-about="library"]');
 assert.equal(await page.textContent('[data-panel="about-library"] h2'), D[ABOUT.library[0]]);
@@ -213,8 +214,16 @@ if (p95 > 3000) log(`L8 注意: 問いの p95 が提案の線 3000ms を超え�
 for (let i = 0; i < 12; i++) await api('POST', `${LB}/documents/remove?${cq(companyId)}`, { name: `bulk-${RUN}-${i}.md` });
 log('L8 ok');
 
+// L6 で完了した課題が増えると、再訪時に本体が星を勧める場合がある。
+const starPrompt = page.getByTestId('github-star-prompt');
+await page.addLocatorHandler(starPrompt, async () => {
+  await starPrompt.getByRole('button', { name: 'Not now', exact: true }).click();
+  log('GitHub star prompt: Not now');
+}, { times: 1 });
+
 // 画面の部屋に置いた文書を外す（後片付け・外す button の確かめ）
 await page.goto(`${BASE}/${prefix}/office`);
+await page.waitForSelector('[data-office="root"] [data-people] li', { timeout: 60000 });
 await page.click('[data-room="library"]');
 await page.click(`[data-library-remove="${docName}"]`);
 await page.waitForSelector(`[data-library-doc="${docName}"]`, { state: 'detached' });

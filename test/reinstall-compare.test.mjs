@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compareStates, searchHitsDoc } from './e2e/reinstall-compare.mjs';
+import { compareStates, searchHitsDoc, rosterOf } from './e2e/reinstall-compare.mjs';
 
-const before = { cid: 'c1', docs: ['a.md'], chunks: 10, briefs: 2, read: ['n1'], unread: ['n2', 'n3'] };
+const before = { roster: { current: ['a','b','c'], retired: ['d'] }, cid: 'c1', docs: ['a.md'], chunks: 10, briefs: 2, read: ['n1'], unread: ['n2', 'n3'] };
 
 test('入れ直しの比べ: 同じなら合格・所蔵が増えるのは合格', () => {
   assert.deepEqual(compareStates(before, { ...before }), []);
@@ -23,4 +23,23 @@ test('網なしの検索: 置いた文書そのものが当たった時だけ合
   assert.equal(searchHitsDoc([{ srcId: 'doc:unrelated.md' }], 'a.md'), false);
   assert.equal(searchHitsDoc([], 'a.md'), false);
   assert.equal(searchHitsDoc([{ srcId: 'doc:unrelated.md' }, { srcId: 'doc:a.md' }], 'a.md'), true);
+});
+
+test('再導入で担当の入れ替わり・退職・退職履歴の消失を拒否する', () => {
+  for (const roster of [
+    { current: ['a','b','x'], retired: ['d'] },
+    { current: ['a','b'], retired: ['c','d'] },
+    { current: ['a','b','c'], retired: [] },
+    undefined,
+  ]) assert.ok(compareStates(before, { ...before, roster }).length);
+});
+
+test('担当一覧の順序を揃え、別会社・重複・欠損を拒否する', () => {
+  const a = { id: 'a', companyId: 'co', status: 'idle' };
+  const b = { ...a, id: 'b', status: 'running' };
+  const c = { ...a, id: 'c', status: 'terminated' };
+  assert.deepEqual(rosterOf([b,c,a], 'co'), { current: ['a','b'], retired: ['c'] });
+  for (const rows of [[a,a], [{ ...a, companyId: 'other' }], [{ ...a, id: '' }], [{ ...a, status: null }], null]) {
+    assert.throws(() => rosterOf(rows, 'co'));
+  }
 });

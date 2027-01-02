@@ -1,44 +1,35 @@
-import {useReceipts} from '../tasks/ReceiptContext';
-import {failureOf,extraReviews} from '../tasks/receipt';
+import {failureOf} from '../tasks/receipt';
 // ② 受信箱（mock の renderInbox）。段 1 の範囲: 件数の要約・すべて／急ぎ／返信・行・右へ送る＝見た。
 // 担当の帯は段 2、「左へ送る＝あとで」は段 3（設計の段階の表で分けた）。
 // 上の「判断待ち／片付いた」の切り替えは mock docs/mocks/mobile-board-history-rules.html の「受信箱の片付いた分」（2026-11-27 承認）。
 import { useMemo, useRef, useState } from 'react';
 import { Animated, PanResponder, Pressable, RefreshControl, ScrollView, View } from 'react-native';
-import { readable, briefOf, isGuarded, isNotice, isUrgent, kindIcon, originLabel, originOf, pillsOf, relTime, shortDate, type Card } from '../card';
+import { briefOf, isGuarded, isNotice, isUrgent, kindIcon, originLabel, originOf, pillsOf, relTime, shortDate, type Card } from '../card';
 import type { NotifyClient, Summary } from '../notify/client';
 import {Seg} from './Seg';
-import {decisionFacts} from './lifecycle';
+import {decisionFacts,canAnswer,awaitingReceipt,type inboxScope} from './lifecycle';
 import type { InboxSeg } from '../inbox/history';
 import { KIND_SEGS, ORIGIN_SEGS, inboxRows, originCount, shownBecauseUrgent, toggleKind, type KindSeg, type OriginSeg } from '../inbox/order';
 import { useColors } from '../theme';
-import type { TItem } from '../tasks/logic';
-import { workStatus } from './Work';
 import { Chip, Pill, T } from '../ui';
 import { History } from './History';
 
 // big: 上の大きい切り替え（判断待ち／片付いた・mock の .big-seg）。片付いたは History が出す（期間を区切らない・下へ送ると前の分を読む）
-import {inboxScope} from "./lifecycle";
-export function Inbox({ work:allWork,openItem,client, officeId, big, onBig, cards:allCards, summary, refreshing, onRefresh, onOpen, onSeen, onToast }: {
-  work:TItem[]; openItem:(x:TItem)=>void;
+export function Inbox({ inbox,client, officeId, big, onBig, summary, refreshing, onRefresh, onOpen, onSeen, onToast }: {
+  inbox:ReturnType<typeof inboxScope>;
   client: NotifyClient; officeId: string | null; big: InboxSeg; onBig: (s: InboxSeg) => void;
-  cards: Card[]; summary: Summary | null; refreshing: boolean; onRefresh: () => void;
+  summary: Summary | null; refreshing: boolean; onRefresh: () => void;
   onOpen: (c: Card) => void; onSeen: (c: Card) => void; onToast: (m: string) => void;
 }) {
   const c = useColors();
-  const {work,cards}=useMemo(()=>inboxScope(allWork,allCards),[allWork,allCards]);
+  const [results,setResults]=useState(false);
+  const cards=results?inbox.updates:inbox.answers;
   // 出どころ（すべて・秘書・開発・報告）と種類（急ぎだけ・返信だけ）。急ぎの物はどの絞り込みでも一番上に出る
   const [origin, setOrigin] = useState<OriginSeg>('all');
   const [kind, setKind] = useState<KindSeg>('all');
   const rows = useMemo(() => inboxRows(cards, origin, kind), [cards, origin, kind]);
   const [filter,setFilter]=useState(false);
-  const {read}=useReceipts();
-  const extra=extraReviews(work,cards,read);
-  const reviews=rows.filter(x=>!isNotice(x)&&x.kind!=='report');
-  const notices=rows.filter(x=>isNotice(x)||x.kind==='report');
-  const pending = summary?.pending ?? cards.length;
-  const [results,setResults]=useState(false);
-  const head=officeId?<Seg items={[['wait','要対応'],['results','作業結果 '+notices.length],['done','回答履歴']]}
+  const head=officeId?<Seg items={[['wait','要対応'],['results','結果・状況 '+inbox.updates.length],['done','回答履歴']]}
     value={big==='done'?'done':results?'results':'wait'} onPick={key=>{
       setResults(key==='results');onBig(key==='done'?'done':'wait');
     }}/>:null;
@@ -49,11 +40,11 @@ export function Inbox({ work:allWork,openItem,client, officeId, big, onBig, card
       {head}
       <Pressable accessibilityRole="button" accessibilityState={{expanded:filter}} accessibilityLabel="確認待ちの絞り込み" onPress={()=>setFilter(v=>!v)}
         style={{flexDirection:'row',alignItems:'center',justifyContent:'space-between',minHeight:44}}>
-        <T weight="bold" style={{color:c.sub}}>{results?'お知らせ':'要対応'}　{results?notices.length:reviews.length+extra.length}件</T>
+        <T weight="bold" style={{color:c.sub}}>{!results&&inbox.blocked?'要対応　件数未確認':(results?'結果・状況':'要対応')+'　'+rows.length+'件'}</T>
         <T style={{color:c.sub,fontSize:13}}>{filter?'閉じる':'絞り込み　⌄'}</T>
       </Pressable>
       {filter?<>
-      <T style={{color:c.sub}}>全体 {pending}件　急ぎ {summary?.urgent ?? cards.filter(x=>isUrgent(x)).length}件</T>
+      <T style={{color:c.sub}}>全体 {cards.length}件　急ぎ {cards.filter(x=>isUrgent(x)).length}件</T>
       {summary?.resolvedToday?<T style={{color:c.sub}}>今日片付いた {summary.resolvedToday.ai+summary.resolvedToday.me}件（AI {summary.resolvedToday.ai}・自分 {summary.resolvedToday.me}）</T>:null}
       <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }} accessibilityRole="tablist">
         {ORIGIN_SEGS.map(({ key: k, label: l }) => (
@@ -67,20 +58,10 @@ export function Inbox({ work:allWork,openItem,client, officeId, big, onBig, card
         <T style={{ fontSize: 11, color: c.sub }}>急ぎはどの絞り込みでも一番上に出ます</T>
       </View>
       </>:null}
-      {!results?<>{extra.map(x=><Pressable key={x.id} accessibilityRole="button" onPress={()=>openItem(x)}
-        style={{borderRadius:20,padding:19,gap:12,borderWidth:1,borderColor:c.line,backgroundColor:c.card}}>
-        <T style={{color:c.accent}}>{read(x)?.title??workStatus(x)}</T>
-        <T weight="heavy" style={{fontSize:19,lineHeight:29}}>{readable(x.title)}</T>
-        {x.note?<T numberOfLines={3} style={{fontSize:15,lineHeight:26}}>{readable(x.note)}</T>:null}
-        <T weight="bold" style={{color:c.green}}>タスクで確認する ›</T>
-      </Pressable>)}
-      {reviews.map(x=><Row key={x.id} card={x} urgentOnly={shownBecauseUrgent(x, origin, kind)} onOpen={onOpen} onSeen={onSeen} onToast={onToast}/>)}
-      {!reviews.length&&!extra.length?<T style={{color:c.sub}}>対応が必要な依頼はありません</T>:null}
-      </>:null}
-      {results||!officeId?<>
-      {notices.map(x=><Row key={x.id} card={x} urgentOnly={shownBecauseUrgent(x, origin, kind)} onOpen={onOpen} onSeen={onSeen} onToast={onToast}/>)}
-      {!notices.length?<T style={{color:c.sub}}>お知らせはありません</T>:null}
-      </>:null}
+      {rows.map(x=><Row key={x.id} card={x} urgentOnly={shownBecauseUrgent(x, origin, kind)} onOpen={onOpen} onSeen={onSeen} onToast={onToast}/>)}
+      {!results&&inbox.blocked?<Pressable accessibilityRole="button" onPress={onRefresh} style={{paddingVertical:14,gap:8}}>
+        <T style={{color:c.sub}}>{inbox.blocked}</T><T weight="bold" style={{color:c.green}}>再読み込み</T>
+      </Pressable>:!rows.length?<T style={{color:c.sub}}>{cards.length?'絞り込みに合う項目がありません':results?'お知らせはありません':'対応が必要な依頼はありません'}</T>:null}
     </ScrollView>
   );
 }
@@ -115,10 +96,11 @@ function Row({ card, urgentOnly, onOpen, onSeen, onToast }: { card: Card; urgent
     },
     onPanResponderTerminate: () => Animated.spring(x, { toValue: 0, useNativeDriver: true }).start(),
   }), [card, guarded]);
-  if(isNotice(card)||card.kind==='report')return <Pressable accessibilityRole="button" onPress={()=>onOpen(card)}
+  if(!canAnswer(card))return <Pressable accessibilityRole="button" onPress={()=>onOpen(card)}
     style={{flexDirection:'row',alignItems:'center',gap:12,paddingVertical:12}}>
     <T style={{fontSize:20,color:c.green}}>ⓘ</T>
     <View style={{flex:1,gap:6}}>
+      {awaitingReceipt(card)?<T style={{color:c.accent}}>受付を照合中・再送は不要です</T>:null}
       <T weight="bold" style={{fontSize:16,lineHeight:24}}>{card.title}</T>
       <T style={{color:c.sub,fontSize:13}}>{originLabel(originOf(card))}　{relTime(card.createdAt)}</T>
     </View><T style={{color:c.sub}}>›</T>
@@ -147,7 +129,7 @@ function Row({ card, urgentOnly, onOpen, onSeen, onToast }: { card: Card; urgent
           {card.deadline?<T style={{color:c.accent}}>締切　{shortDate(card.deadline)}</T>:null}
           {urgentOnly?<T style={{color:c.urgent}}>急ぎなので出しています</T>:null}
           <View style={{borderRadius:16,minHeight:48,alignItems:'center',justifyContent:'center',backgroundColor:c.action}}>
-            <T weight="bold" style={{fontSize:15,color:c.card}}>{failed?'前回の回答を確認する':'内容を確認する'}</T>
+            <T weight="bold" style={{fontSize:15,color:c.card}}>{failed?'前回の回答を確認する':card.kind==='approval'?'承認内容を確認する':'回答する'}</T>
           </View>
         </Pressable>
       </Animated.View>

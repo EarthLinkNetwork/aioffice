@@ -193,7 +193,19 @@ export async function limitsTick(deps, companyId, ctx) {
   const runs = settings.quotaRuns?.runs || [];
 
   // 1. 開いた記録: 期限の上書き → 閉じる・止め直す・自動で戻す（閉じるは flag OFF でも行う）
-  for (const rec of await deps.store.openPauses(companyId)) {
+  const records = await deps.store.openPauses(companyId);
+  const waiting = new Set(ls.pendingResumes || []);
+  ls.pendingResumes = records.filter(r => waiting.has(r.id)).map(r => r.id);
+  const finishResume = async rec => {
+    const current = await deps.agents.get(rec.agentId, companyId);
+    if (!current || current.id !== rec.agentId || current.pausedAt != null || current.lifecycleError ||
+        !Array.isArray(current.lifecycleHolds) || current.lifecycleHolds.length || current.lifecycleState !== 'ready' ||
+        !['idle', 'running', 'active'].includes(current.status)) return;
+    await deps.store.closePause(companyId, rec.id, 'auto_resumed');
+    ls.pendingResumes = ls.pendingResumes.filter(id => id !== rec.id);
+    out.resumed.push({ recId: rec.id, agentId: rec.agentId, issueIds: splitIds(rec.issueIds) });
+  };
+  for (const rec of records) {
     if (rec.reason === 'provider_quota' && rec.sourceRunId) {
       const run = runs.find(r => r.runId === rec.sourceRunId);
       const logResetsAt = run?.logResetsAt ?? (cl && cl.runId === rec.sourceRunId && cl.status === 'rejected' ? cl.resetsAt : null);
@@ -228,15 +240,22 @@ export async function limitsTick(deps, companyId, ctx) {
       if (action === 'keep') continue;
     }
     try {
+      // 再開受付後は次の見回りでも再送しない。別の停止・退職は既存の終了処理へ。
+      if (waiting.has(rec.id) && !['close_repaused', 'close_gone', 'close_changed'].includes(action)) {
+        await finishResume(rec);
+        continue;
+      }
       if (action.startsWith('close_')) { await deps.store.closePause(companyId, rec.id, action); out.closed.push(rec.agentId); }
       else if (action === 'repause') {
         const p = await deps.agents.pause(rec.agentId, companyId);
         await deps.store.setPauseAgentAt(companyId, rec.id, toIso(p?.pausedAt));
         out.repaused.push(rec.agentId);
       } else if (action === 'resume') {
+        if (!deps.agents.get) continue;
         await deps.agents.resume(rec.agentId, companyId);
-        await deps.store.closePause(companyId, rec.id, 'auto_resumed');
-        out.resumed.push({ recId: rec.id, agentId: rec.agentId, issueIds: splitIds(rec.issueIds) });
+        ls.pendingResumes.push(rec.id);
+        await deps.state.set(LIMSTATE(companyId), ls);
+        await finishResume(rec);
       }
     } catch (e) { warn(deps, `limit ${action} failed`, e); }
   }

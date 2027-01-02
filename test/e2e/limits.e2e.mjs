@@ -5,7 +5,7 @@
 // AIOFFICE_CI_TEST_HOOKS=1 がある時だけ開く（launcher/lib/limits.mjs の TEST_HOOK_ENV）。RUN.txt の行には無いので、この e2e の前に
 // 同じ volume で container を env つきで起こし直す（終わったら RUN.txt の行で起こし直す・container-stage.sh の「AI の使用量の上限」の段）:
 //   docker rm -f aioffice
-//   docker run -d --name aioffice --stop-timeout 60 -p 127.0.0.1:3100:3100 -v aioffice:/data -e AIOFFICE_CI_TEST_HOOKS=1 ghcr.io/earthlinknetwork/aioffice:<TAG>
+//   docker run -d --name aioffice --stop-timeout 60 -p 127.0.0.1:3100:3100 -v aioffice:/data -v "$PWD/test/e2e/stubs/claude-quota-cli:/usr/local/bin/claude:ro" -e AIOFFICE_CI_TEST_HOOKS=1 ghcr.io/earthlinknetwork/aioffice:<TAG>
 // 使い方: AIO_BASE=http://localhost:3100 AIO_LANG=en AIO_CONTAINER=aioffice AIO_SHOTS=<撮る先> node test/e2e/limits.e2e.mjs
 //   PLAYWRIGHT_MODULE・PW_EXE は wizard の e2e と同じ。AIO_LIMIT_G5_SEC（既定 30）は上限の失敗の run の終わりから担当が paused になるまでの上限の秒数
 //
@@ -22,6 +22,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { waitForLimitResume } from '../../plugins/office/src/api.mjs';
 import { DICT } from '../../plugins/office/src/i18n.mjs';
 import { defaultAiLimits, TEST_HOOK_ENV } from '../../packages/aioffice/launcher/lib/limits.mjs';
 import { dockerSync } from './docker.mjs';
@@ -38,7 +39,8 @@ const D = DICT[LANG];
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const STUB_SRC = path.join(HERE, 'stubs', 'claude-quota-cli');
 const STUB_DIR = '/tmp/aio-limits-e2e';
-const STUB = `${STUB_DIR}/claude-quota-cli`;
+const STUB = '/usr/local/bin/claude'; // 本体が実行確認する場所。上限試験でのみ読み取り専用で置く
+const CODEX = `${STUB_DIR}/codex`;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const log = (...a) => console.log('[limits e2e]', ...a);
 const iso = sec => new Date(sec * 1000).toISOString();
@@ -67,7 +69,7 @@ const pluginsReady = () => { try { const j = JSON.parse(dx(['exec', C, 'cat', '/
 async function waitUp() {
   for (let i = 0; i < 120; i++) {
     let ok = false; try { node(`const r=await fetch('http://127.0.0.1:3101/api/health');process.exit(r.ok?0:1)`); ok = true; } catch { ok = false; }
-    if (ok && pluginsReady()) return;
+    if (ok && pluginsReady() && (await getState()).stage === 'ready') return;
     await sleep(2000);
   }
   throw new Error('本体か plugin が ready にならない');
@@ -139,7 +141,8 @@ const pauseOf = async id => ((await limitsView()).pauses || []).find(p => p.agen
 const runsOf = id => { const r = core('GET', `/companies/${companyId}/heartbeat-runs?agentId=${encodeURIComponent(id)}&limit=200`); return Array.isArray(r) ? r : r?.items || []; };
 // 画面の持ち主の「再開」と同じ順: 本体の resume → notify の /limit/resume
 async function resumeAgents(ids) {
-  for (const id of ids) core('POST', `/agents/${id}/resume`, {}, { allow: true });
+  const accepted = ids.map(id => ({ id, response: core('POST', `/agents/${id}/resume`, {}) }));
+  for (const { id, response } of accepted) await waitForLimitResume(response, () => agentOf(id));
   return api('POST', `${NB}/limit/resume?${q}`, { agentIds: ids });
 }
 async function waitFor(fn, ms, what) {
@@ -159,10 +162,10 @@ assert.equal(outside.status(), 404, '11: loopback でない呼び手には、ロ
 log('11 (loopback only) ok');
 
 dx(['exec', C, 'mkdir', '-p', STUB_DIR, `${STUB_DIR}/codex-home`]);
-dx(['cp', STUB_SRC, `${C}:${STUB}`]);
+dx(['cp', STUB_SRC, `${C}:${CODEX}`]);
 assert.match(dx(['exec', C, STUB, '--version']), /\b2\.\d+\.\d+\b/, 'stub が --version に答える');
-// codex の担当の資格の置き場（CODEX_HOME を明示した担当は本体の管理の外になり、この偽物で起動する）
-writeJson(`${STUB_DIR}/codex-home/auth.json`, { OPENAI_API_KEY: null, tokens: { e2e: 'placeholder' } });
+// codex の担当の資格の置き場（新版が実行用に写す購読形式。外部には通用しない試験値のみ）
+writeJson(`${STUB_DIR}/codex-home/auth.json`, { OPENAI_API_KEY: null, tokens: { account_id: 'test.invalid', access_token: 'placeholder' } });
 
 await setLimits(defaultAiLimits());
 const agents0 = core('GET', `/companies/${companyId}/agents`);
@@ -170,15 +173,24 @@ const startPaused = new Set(agents0.filter(a => a.status === 'paused').map(a => 
 const made = [], issues = [];
 const secretOf = name => core('POST', `/companies/${companyId}/secrets`, { name: `Limits E2E ${name} ${RUN}`, key: `LIMITS_E2E_${name}_${RUN}`.toUpperCase().replace(/[^A-Z0-9_]/g, '_'), value: `e2e-placeholder-${name}` }).id;
 const approveIfNeeded = a => { if (a.status === 'pending_approval') core('POST', `/agents/${a.id}/approve`, {}); return a; };
+async function readyAgent(id) {
+  made.push(id);
+  await waitFor(() => {
+    const a = agentOf(id);
+    if (a.lifecycleError) throw Error('担当の実行設定の確認に失敗');
+    return a.lifecycleState === 'ready' && a.status === 'idle' && a.lifecycleHolds?.length === 0;
+  }, 120000, '新規担当の準備');
+  return id;
+}
 function claudeAgent(name, secretId, cfgName, env = {}) {
   const a = approveIfNeeded(core('POST', `/companies/${companyId}/agents`, { name: `${name} ${RUN}`, title: 'Limits E2E', role: 'general', adapterType: 'claude_local',
     adapterConfig: { engine: 'cli', command: STUB, env: { ...(secretId ? { CLAUDE_CODE_OAUTH_TOKEN: { type: 'secret_ref', secretId } } : {}), AIO_STUB_CONFIG: { type: 'plain', value: `${STUB_DIR}/${cfgName}.json` }, ...env } } }));
-  made.push(a.id); return a.id;
+  return readyAgent(a.id);
 }
 function codexAgent(name, { stub = false } = {}) {
-  const adapterConfig = stub ? { engine: 'cli', command: STUB, env: { CODEX_HOME: { type: 'plain', value: `${STUB_DIR}/codex-home` }, AIO_STUB_CONFIG: { type: 'plain', value: `${STUB_DIR}/codex.json` } } } : { engine: 'cli' };
+  const adapterConfig = stub ? { engine: 'cli', command: CODEX, env: { CODEX_HOME: { type: 'plain', value: `${STUB_DIR}/codex-home` }, AIO_STUB_CONFIG: { type: 'plain', value: `${STUB_DIR}/codex.json` } } } : { engine: 'cli', command: CODEX };
   const a = approveIfNeeded(core('POST', `/companies/${companyId}/agents`, { name: `${name} ${RUN}`, title: 'Limits E2E', role: 'general', adapterType: 'codex_local', adapterConfig }));
-  made.push(a.id); return a.id;
+  return readyAgent(a.id);
 }
 function assign(agentId, title) { const i = core('POST', `/companies/${companyId}/issues`, { title: `${title} ${RUN}`, status: 'todo', assigneeAgentId: agentId }); issues.push(i.id); return i; }
 const closeIssue = i => core('PATCH', `/issues/${i.id}`, { status: 'done' }, { allow: true });
@@ -205,7 +217,20 @@ async function afterCreate(ids) {
 }
 async function oneRun(agentId, title) {
   const t0 = Date.now(); const i = assign(agentId, title);
-  const r = await firstRunDone(agentId, t0, i); closeIssue(i); await settle([agentId]); return r;
+  const r = await firstRunDone(agentId, t0, i);
+  // 最初の成功と課題を閉じる間に本体が続きの実行を始める。開始中の取消を作らない。
+  let last;
+  await waitFor(() => {
+    const rows = runsOf(agentId).filter(row => ofIssue(row, i));
+    const snapshot = rows.map(row => row.id + ':' + row.status).sort().join(',');
+    const stable = snapshot && last === snapshot;
+    last = snapshot;
+    return stable && rows.every(row => TERMINAL.has(row.status) || (row.status === 'scheduled_retry' && !row.startedAt));
+  }, 120000, '続きの実行が終わる');
+  closeIssue(i);
+  await settle([agentId]);
+  assert.ok(!runsOf(agentId).some(row => ofIssue(row, i) && row.startedAt && row.errorCode === 'continuation_task_ownership_changed'), '課題を閉じる際に開始済みの実行を取り消さない');
+  return r;
 }
 const nearOf = async prefixKey => {
   const all = await ofKind('ai_limit_near'), hit = all.filter(x => String(x.originId).startsWith(prefixKey));
@@ -233,7 +258,7 @@ stubCfg('codex', { mode: 'sleep', runSeconds: 900 });
 // ======== 1. ChatGPT（差し替え口で quota-windows を流す）========
 const RW = iso(futureHour(72)), R5 = iso(futureHour(3));
 const quota = ({ h5 = 10, week = 10, credits = '$250.80 remaining', source = 'codex-wham' } = {}) => [{ provider: 'openai', ok: true, source, windows: [{ label: '5h limit', usedPercent: h5, resetsAt: R5 }, { label: 'Weekly limit', usedPercent: week, resetsAt: RW }, { label: 'Credits', usedPercent: null, resetsAt: null, valueLabel: credits }] }];
-const o1 = codexAgent('Limits ChatGPT 1'), o2 = codexAgent('Limits ChatGPT 2');
+const o1 = await codexAgent('Limits ChatGPT 1'), o2 = await codexAgent('Limits ChatGPT 2');
 await setHook({ quotaWindows: quota({ week: 79 }) }); await forceRound('1: 79%');
 const wkey = `openai:week:${RW.slice(0, 13)}`;
 assert.equal((await nearOf(wkey)).length, 0, '1: 79% では知らせない');
@@ -247,7 +272,7 @@ assert.equal((await nearOf(wkey)).length, 1, '1: 知らせは 1 件のまま');
 await openOffice(); await page.waitForSelector('[data-banner="ai_limit_paused"]', { timeout: 60000 }); await shot('chatgpt-banner');
 // 追加料金の枠: 同じ source で Credits が減ったら知らせて止める（追加料金の扱いの既定は never）
 await setHook({ quotaWindows: quota({ week: 50 }) }); await resumeAgents([o1, o2]); await forceRound('1: 戻した');
-assert.ok(!isPaused(o1) && !(await pauseOf(o1)), '1: 戻した後は記録が閉じる');
+for (const id of [o1, o2]) assert.ok(!isPaused(id) && !(await pauseOf(id)), '1: 戻した後は記録が閉じる');
 await setHook({ quotaWindows: quota({ week: 50, credits: '$249.10 remaining' }) }); await forceRound('1: Credits の減り');
 const credits = await ofKind('ai_credits_spent');
 assert.ok(credits.some(x => x.title.includes('$250.80') && x.title.includes('$249.10')), '1: 追加料金の知らせに前と今の残り');
@@ -293,7 +318,7 @@ log('1b ok');
 // ======== 2. Claude の上限の失敗（同じ token の 2 人）========
 const R2 = futureHour(48);
 const sec2 = secretOf('s2');
-const a2 = claudeAgent('Limits Claude A', sec2, 's2'), b2 = claudeAgent('Limits Claude B', sec2, 's2');
+const a2 = await claudeAgent('Limits Claude A', sec2, 's2'), b2 = await claudeAgent('Limits Claude B', sec2, 's2');
 await afterCreate([a2, b2]);
 await forceRound('2: 同じ契約の一覧'); // event の処理が同じ契約の担当を知るのは /tick で写した一覧から
 stubCfg('s2', { mode: 'rejected', resetsAt: R2 });
@@ -339,7 +364,7 @@ log('2 ok');
 
 // ======== 3. Claude の使用率（stub の rate_limit_event を本物のログの口で読む）========
 const sec3 = secretOf('s3');
-const a3 = claudeAgent('Limits Claude C', sec3, 's3'), b3 = claudeAgent('Limits Claude D', sec3, 's3');
+const a3 = await claudeAgent('Limits Claude C', sec3, 's3'), b3 = await claudeAgent('Limits Claude D', sec3, 's3');
 await afterCreate([a3, b3]);
 await forceRound('3: 同じ契約の一覧');
 const R3 = futureHour(50), R3w = futureHour(51), R3h = futureHour(2);
@@ -379,8 +404,8 @@ log('3 ok');
 
 // ======== 4. Claude の追加料金・読めない形 ========
 const sec4 = secretOf('s4');
-const a4 = claudeAgent('Limits Claude E', sec4, 's4'), b4 = claudeAgent('Limits Claude F', sec4, 's4');
-const c4 = claudeAgent('Limits Claude G', secretOf('s4b'), 's4b');
+const a4 = await claudeAgent('Limits Claude E', sec4, 's4'), b4 = await claudeAgent('Limits Claude F', sec4, 's4');
+const c4 = await claudeAgent('Limits Claude G', secretOf('s4b'), 's4b');
 await afterCreate([a4, b4, c4]);
 await forceRound('4: 同じ契約の一覧');
 stubCfg('s4', { mode: 'overage', utilization: 0.3, resetsAt: futureHour(52) });
@@ -405,8 +430,8 @@ log('4 ok');
 
 // ======== 12. 追加料金の印が出た走っている run の取り消し ========
 const sec12 = secretOf('s12');
-const a12 = claudeAgent('Limits Claude H', sec12, 's12'), b12 = claudeAgent('Limits Claude I', sec12, 's12');
-const c12 = claudeAgent('Limits Claude J', secretOf('s12b'), 's12b');
+const a12 = await claudeAgent('Limits Claude H', sec12, 's12'), b12 = await claudeAgent('Limits Claude I', sec12, 's12');
+const c12 = await claudeAgent('Limits Claude J', secretOf('s12b'), 's12b');
 await afterCreate([a12, b12, c12]);
 await forceRound('12: 同じ契約の一覧');
 stubCfg('s12', { mode: 'overage', utilization: 0.2, resetsAt: futureHour(54), runSeconds: 900 });
@@ -447,7 +472,7 @@ assert.ok(!isPaused(c12), '12: allow では止めない');
 core('POST', `/heartbeat-runs/${run12b.id}/cancel`, {}); closeIssue(i12b);
 await setLimits({ spend: 'never' });
 // ChatGPT: Credits が同じ source で減った回に、走っている codex の run を取り消す
-const o3 = codexAgent('Limits ChatGPT 3', { stub: true });
+const o3 = await codexAgent('Limits ChatGPT 3', { stub: true });
 await forceRound('12: codex の担当');
 let t12c = Date.now(); const i12c = assign(o3, 'Limits E2E codex long run');
 const run12c = await firstRunRunning(o3, t12c, i12c);
@@ -481,7 +506,7 @@ log('12 ok');
 
 // ======== 5. event の落ち（notify を止めた間の失敗を見回りで拾う）========
 const sec5 = secretOf('s5');
-const a5 = claudeAgent('Limits Claude K', sec5, 's5'), b5 = claudeAgent('Limits Claude L', sec5, 's5');
+const a5 = await claudeAgent('Limits Claude K', sec5, 's5'), b5 = await claudeAgent('Limits Claude L', sec5, 's5');
 await afterCreate([a5, b5]);
 await forceRound('5: 同じ契約の一覧'); // この回の後 5 分は次の見回りが来ないので、止めている間の失敗は次の回で読まれる
 cli(['disable', 'aioffice.notify']);
@@ -515,7 +540,7 @@ log('6 ok');
 
 // ======== 7. 再開（自動で戻る・画面の再開・flag OFF の後の人の再開）========
 // 自動で戻る: 期限（ログの resetsAt）を過ぎたら戻し、「再開しました」の知らせに課題を出す
-const a7 = claudeAgent('Limits Claude M', secretOf('s7'), 's7');
+const a7 = await claudeAgent('Limits Claude M', secretOf('s7'), 's7');
 await afterCreate([a7]);
 await forceRound('7: 同じ契約の一覧');
 const R7 = Math.floor(Date.now() / 1000) + 150;
@@ -528,7 +553,9 @@ await forceRound('7: 期限をログの値に');
 assert.equal((await pauseOf(a7))?.untilAt, iso(R7));
 while (Date.now() < R7 * 1000 + 5000) await sleep(2000);
 await forceRound('7: 期限を過ぎた');
-assert.ok(!isPaused(a7), '7: 期限を過ぎたら自動で戻す');
+await waitForLimitResume(agentOf(a7), () => agentOf(a7));
+await forceRound('7: 自動再開の完了を読み戻す');
+assert.ok(!isPaused(a7) && !(await pauseOf(a7)), '7: 期限を過ぎたら自動で戻す');
 const back = (await ofKind('agent_resumed_limit')).find(x => x.originId === a7);
 assert.ok(back && String(back.body || '').includes(i7.identifier), '7: 再開の知らせに課題');
 await openInbox(); await page.waitForSelector('[data-notice="agent_resumed_limit"]', { timeout: 60000 }); await shot('auto-resumed');
@@ -544,7 +571,7 @@ for (let k = 0; k < 20; k++) {
   const pick = ids.find(id => id !== a5 && id !== b5);
   if (!pick) break;
   await page.click(`[data-limit-resume="${pick}"]`);
-  await page.waitForSelector('[data-limit-resume-result]', { timeout: 60000 });
+  await page.waitForSelector('[data-limit-resume-result]', { timeout: 150000 });
   assert.equal(await page.getAttribute('[data-limit-resume-result]', 'data-limit-resume-result'), 'limit_resumed', `7: 再開の結果（${pick}）`);
   // ボタンは担当ごとに出る。同じ組（a2・b2）のどちらを押しても、その 1 回で 2 人とも戻る（先に b2 が選ばれると a2 のボタンは消え、撮り損ねていた）
   if (pick === a2 || pick === b2) { assert.ok(!isPaused(a2) && !isPaused(b2), '7: まとめて止めた 2 人とも 1 回の再開で戻る'); await shot('resume-done'); }
@@ -552,7 +579,7 @@ for (let k = 0; k < 20; k++) {
 assert.ok(!isPaused(a2) && !isPaused(b2) && !isPaused(a3) && !isPaused(a4), '7: 画面の再開で戻る');
 // flag を OFF にした後に人が本体で再開しても、記録が閉じて帯が消える
 await setLimits({ guard: false }); await forceRound('7: flag OFF');
-for (const id of [a5, b5]) core('POST', `/agents/${id}/resume`, {});
+for (const id of [a5, b5]) await waitForLimitResume(core('POST', `/agents/${id}/resume`, {}), () => agentOf(id));
 await forceRound('7: 人の再開');
 assert.equal(((await limitsView()).pauses || []).length, 0, '7: 記録が全部閉じる');
 await openOffice(); await page.waitForSelector('[data-banners]', { timeout: 60000 });
@@ -562,7 +589,7 @@ log('7 ok');
 
 // ======== 9. 対照（flag OFF）: 守りが無いと本体の再試行の run が実際に始まる ========
 const sec9 = secretOf('s9');
-const a9 = claudeAgent('Limits Claude N', sec9, 's9'), b9 = claudeAgent('Limits Claude O', sec9, 's9');
+const a9 = await claudeAgent('Limits Claude N', sec9, 's9'), b9 = await claudeAgent('Limits Claude O', sec9, 's9');
 await afterCreate([a9, b9]);
 await forceRound('9: 同じ契約の一覧（flag OFF のまま）');
 stubCfg('s9', { mode: 'rejected', resetsAt: futureHour(56) });
@@ -579,7 +606,7 @@ await settle([a9, b9]);
 log('9 ok');
 
 // ======== 10. API キーの担当で予算が無い時の帯 ========
-const k10 = claudeAgent('Limits API key', null, 'k10', { ANTHROPIC_API_KEY: { type: 'plain', value: 'e2e-placeholder-not-a-key' } });
+const k10 = await claudeAgent('Limits API key', null, 'k10', { ANTHROPIC_API_KEY: { type: 'plain', value: 'e2e-placeholder-not-a-key' } });
 await afterCreate([k10]);
 await forceRound('10: 予算なし');
 assert.ok((await ofKind('budget_unset')).length >= 1, '10: budget_unset の知らせ');

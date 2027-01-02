@@ -177,12 +177,38 @@ export function BriefCard({
     b = brief(m)!,
     [step, pick] = useState<number | null>(null);
   const last = b.steps.findIndex((s) => !s.done);
+  const [expanded, setExpanded] = useState(false);
+  const preview = m.text
+    .split('\n')
+    .filter((l) => l.trim() && !l.match(/^(?:#{1,3} |[-*] \[|親タスクID[：:])/))
+    .join('\n')
+    .trim();
+  const more = b.steps.length || b.proposal || (request && b.material);
+  // 読み返すたびに工程を広げない。会話には要旨と、資料・タスクへの入口を置く。
+  if (!expanded) return (
+    <View style={{backgroundColor:c.card,borderRadius:18,paddingHorizontal:15,paddingTop:13,paddingBottom:4,gap:6}}>
+      <T weight="heavy" style={{fontSize:17,lineHeight:25}} numberOfLines={2}>{b.title}</T>
+      {preview && preview!==b.title?<T selectable numberOfLines={4} style={{fontSize:15,lineHeight:24}}>{preview}</T>:null}
+      <View style={{flexDirection:'row',alignItems:'center',flexWrap:'wrap',gap:14}}>
+        <Pressable accessibilityRole="button" style={{minHeight:44,justifyContent:'center'}} onPress={()=>show({mode:'doc',msg:m})}>
+          <T weight="bold" style={{color:c.green}}>全文を読む</T>
+        </Pressable>
+        {parent?<Pressable accessibilityRole="button" style={{minHeight:44,justifyContent:'center'}} onPress={()=>openItem(parent)}>
+          <T style={{color:c.green}}>タスクを見る</T>
+        </Pressable>:null}
+        {more?<Pressable accessibilityRole="button" accessibilityState={{expanded:false}} style={{minHeight:44,justifyContent:'center'}} onPress={()=>setExpanded(true)}>
+          <T style={{color:c.green}}>{b.proposal?'提案・詳細':'詳細'} ⌄</T>
+        </Pressable>:null}
+      </View>
+    </View>
+  );
   return (
     <View style={{ gap: 10, marginVertical: 6 }}>
       <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-        <Brand />
-        <T weight="bold">秘書</T>
-
+        <Pressable accessibilityRole="button" accessibilityState={{expanded:true}} onPress={()=>setExpanded(false)}
+          style={{minHeight:44,justifyContent:'center'}}>
+          <T weight="bold" style={{color:c.green}}>詳細を閉じる ⌃</T>
+        </Pressable>
         {parent ? (
           <Pressable style={{ marginLeft: 'auto', paddingVertical: 9 }} onPress={() => openItem(parent)}>
             <T style={{ color: c.accent }}>親タスク ›</T>
@@ -262,11 +288,7 @@ export function BriefCard({
           </>
         ) : null}
         <T selectable numberOfLines={4} style={{ fontSize: 14, lineHeight: 23 }}>
-          {m.text
-            .split('\n')
-            .filter((l) => l.trim() && !l.match(/^(?:#{1,3} |[-*] \[|親タスクID[：:])/))
-            .join('\n')
-            .trim() || '本文で詳細を確認できます。'}
+          {preview || '本文で詳細を確認できます。'}
         </T>
         <Pressable
           accessibilityRole="button"

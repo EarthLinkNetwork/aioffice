@@ -252,6 +252,20 @@ export function limitGroup(limits, agentId) {
   return [...new Set([agentId, ...ids])];
 }
 
+// 再開受付時に停止処理が残ることがある。再送せず、別の保留があれば閉じない。
+export async function waitForLimitResume(agent, read) {
+  // 実行環境の確認（1件45秒）が先に並ぶ場合もある。
+  const end = Date.now() + 120000;
+  if (!agent?.lifecycleState || !agent.status || !Array.isArray(agent.lifecycleHolds)) agent = await read();
+  while (agent?.lifecycleState === 'pausing' || agent?.lifecycleState === 'resuming') {
+    if (agent.lifecycleHolds?.length || agent.lifecycleError || Date.now() >= end) throw Error('resume pending');
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    agent = await read();
+  }
+  if (agent?.lifecycleState !== 'ready' || agent.lifecycleError || !['idle', 'running', 'active'].includes(agent.status) ||
+      !Array.isArray(agent.lifecycleHolds) || agent.lifecycleHolds.length) throw Error('resume incomplete');
+}
+
 // 「再開」: 担当ごとに本体の担当を読み直し、notify の記録の pausedAt（agentPausedAt）と同じ時刻で paused の担当だけを
 // 本体の resume（持ち主の cookie）で戻し、続けて notify に記録を閉じさせる（G6・7 の 7）。
 // limits.pauses は最後の見回りの写しで最大 5 分古いので、その後に予算や人が止め直した担当（pausedAt が違う）は戻さず changed に入れる
@@ -261,14 +275,22 @@ export function limitGroup(limits, agentId) {
 const sameAt = (a, b) => a != null && b != null && Date.parse(a) === Date.parse(b);
 export async function resumeLimitGroup({ api, companyId, agentIds, limits }) {
   const pauses = Array.isArray(limits?.pauses) ? limits.pauses : [];
-  const resumed = [], failed = [], changed = [];
+  const resumed = [], failed = [], changed = [], accepted = [];
   for (const id of agentIds || []) {
     const rec = pauses.find(p => p.agentId === id);
     if (!rec || rec.agentPausedAt == null) { changed.push(id); continue; }
     let a;
     try { a = await api.getAgent(id); } catch (e) { failed.push({ id, status: e?.status ?? null }); continue; }
     if (!a || a.status !== 'paused' || !sameAt(a.pausedAt, rec.agentPausedAt)) { changed.push(id); continue; }
-    try { await api.resumeAgent(id); resumed.push(id); } catch (e) { failed.push({ id, status: e?.status ?? null }); }
+    try {
+      accepted.push({ id, response: await api.resumeAgent(id) });
+    } catch (e) { failed.push({ id, status: e?.status ?? null }); }
+  }
+  for (const { id, response } of accepted) {
+    try {
+      await waitForLimitResume(response, () => api.getAgent(id));
+      resumed.push(id);
+    } catch (e) { failed.push({ id, status: e?.status ?? null }); }
   }
   let closed = [], stillPaused = [];
   if (resumed.length) { const r = await api.limitResume(companyId, resumed); closed = r?.closed || []; stillPaused = r?.stillPaused || []; }

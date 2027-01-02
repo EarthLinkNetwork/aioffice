@@ -68,7 +68,7 @@ else
 fi
 
 echo "### 2/4 expo prebuild (android 再生成) ###"
-node scripts/prepare-speech.mjs
+SPEECH_ANDROID_ONLY=1 node scripts/prepare-speech.mjs
 CI=1 npx expo prebuild -p android --clean --no-install
 # 長い build の前に、prebuild が app.json の versionCode をそのまま入れたかを照らす（行の終わりまで一致）
 grep -qE "^[[:space:]]*versionCode ${CODE}[[:space:]]*$" android/app/build.gradle || { echo "build.gradle の versionCode が $CODE ではありません"; exit 1; }

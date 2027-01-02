@@ -244,6 +244,38 @@ test('(2) 読む: 見えない物は出ない（相手 2 人・名簿の外の�
   }
 });
 
+test('封は往復で開くが、切り詰めた・書き換えた認証タグと別の id の封は開かず null を返す', () => {
+  const opener = newOpener();
+  const sealed = seal(opener.pub, 'req-seal-1', { secret: 'Shared' });
+  // 正常な往復は開く
+  assert.deepEqual(opener.open(sealed, 'req-seal-1'), { secret: 'Shared' });
+  const tag = Buffer.from(sealed.tag, 'base64');
+  assert.equal(tag.length, 16, 'AES-256-GCM の認証タグは 16 byte');
+  // 切り詰めた認証タグは開かない（GCM の認証が不一致になり open は null を返す）。
+  // ※ Node 現行 runtime は既定でも非 16 byte タグを拒否するため、この behavioral
+  //   確認は authTagLength:16 の有無を判別しない。明示の回帰ガードは末尾の source テスト。
+  for (const len of [15, 12, 8]) {
+    const short = { ...sealed, tag: tag.subarray(0, len).toString('base64') };
+    assert.equal(opener.open(short, 'req-seal-1'), null, `${len} byte の切り詰めタグは拒否`);
+  }
+  // 1 bit 書き換えた 16 byte のタグも開かない（GCM の認証）
+  const flipped = Buffer.from(tag); flipped[0] ^= 0xff;
+  assert.equal(opener.open({ ...sealed, tag: flipped.toString('base64') }, 'req-seal-1'), null);
+  // 別の requestId では鍵が変わり開かない
+  assert.equal(opener.open(sealed, 'req-seal-2'), null);
+});
+
+test('bridge-seal は GCM の authTagLength を 16 byte に固定する（切り詰めタグ回帰ガード）', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../plugins/bridge-seal.mjs', import.meta.url), 'utf8');
+  // gcm-no-tag-length（secpatrol）対策。実行時挙動は authTagLength:16 の有無で同一
+  // （実測: Node v26 は既定で非 16 byte タグを拒否）なため behavioral では判別できない。
+  // createCipheriv/createDecipheriv の双方で authTagLength:16 の明示を source で回帰ガードする。
+  const gcm = src.split('\n').filter((l) => l.includes("'aes-256-gcm'"));
+  assert.ok(gcm.length >= 2, 'aes-256-gcm の構築が 2 か所見つからない');
+  for (const line of gcm) assert.match(line, /authTagLength:\s*16/, 'authTagLength:16 が無い: ' + line.trim());
+});
+
 test('(2) 持ち主には全部が出る。完了率は plugin が数えた物・繰り返しの予定は回を並べる・今日の物', async () => {
   const { bridge, ev, open } = setup();
   const parts = open(await bridge.handle(ev('owner1', { kind: 'read' })));

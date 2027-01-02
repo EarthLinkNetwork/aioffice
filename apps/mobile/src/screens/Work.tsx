@@ -1,6 +1,6 @@
 import {useReceipts} from '../tasks/ReceiptContext';
-import { caseGroups, decisionFacts, isResult, awaitingReceipt, type CaseGroup } from './lifecycle';
-import {readable, type Card} from '../card';
+import { caseGroups, decisionFacts, type CaseGroup } from './lifecycle';
+import {readable} from '../card';
 import {detailLayout} from '../layout';
 import {lockedStep,planView} from '../tasks/logic';
 import { useState } from 'react';
@@ -91,8 +91,8 @@ export function DayList({m,tasks,nav,filter,add,quick}:{m:MainDoc;tasks:Tasks;na
   </>;
 }
 
-function CaseTile({group,date,open,quick,error,brief=false}:{group:CaseGroup;date:string;open:(x:TItem)=>void;
-  quick?:(x:TItem)=>void;error?:(x:TItem)=>string|undefined;brief?:boolean}){
+function CaseTile({group,date,open,quick,error}:{group:CaseGroup;date:string;open:(x:TItem)=>void;
+  quick?:(x:TItem)=>void;error?:(x:TItem)=>string|undefined}){
   const c=useColors();
   const {read,cardFor}=useReceipts();
   const {root,children,requests,section}=group;
@@ -123,12 +123,13 @@ function CaseTile({group,date,open,quick,error,brief=false}:{group:CaseGroup;dat
         <T style={{fontSize:13,color:c.sub,flexShrink:1}}>{agent&&!label.includes(agent)?agent+'　':''}›</T>
       </View>
       <T weight="heavy" style={{fontSize:18,lineHeight:27}}>{readable(root.title)}</T>
+      {section==='waiting'&&!state?<T style={{fontSize:14,color:c.sub}}>今は操作不要です</T>:null}
       {context&&context!==root.title&&context!==question?<T numberOfLines={3} style={{fontSize:15,lineHeight:23}}>{context}</T>:null}
       {question&&question!==root.title&&question!==active?.title?<T weight="bold" numberOfLines={3} style={{lineHeight:23}}>{question}</T>:null}
-      {!brief&&p?<View accessibilityLabel={p.done+' / '+p.rows.length+' 完了'} style={{flexDirection:'row',gap:4}}>
+      {p?<View accessibilityLabel={p.done+' / '+p.rows.length+' 完了'} style={{flexDirection:'row',gap:4}}>
         {p.rows.map((r,i)=><View key={i} style={{flex:1,height:5,borderRadius:3,backgroundColor:r.done?c.green:p.sequential&&i===p.current?c.accent:c.line}}/>)}
-      </View>:!brief&&progress?.total?<T style={{color:c.sub}}>{progress.done} / {progress.total} 完了{progress.done===progress.total && !root.completedAt?"・親の完了条件を確認":""}</T>:null}
-      {caption&&!brief&&!state?.accepted?<T weight="bold" style={{borderLeftWidth:2,borderColor:c.line,paddingLeft:10,lineHeight:22}}>{caption}</T>:null}
+      </View>:progress?.total?<T style={{color:c.sub}}>{progress.done} / {progress.total} 完了{progress.done===progress.total && !root.completedAt?"・親の完了条件を確認":""}</T>:null}
+      {caption&&!state?.accepted?<T weight="bold" style={{borderLeftWidth:2,borderColor:c.line,paddingLeft:10,lineHeight:22}}>{caption}</T>:null}
       {(root as TItem&{sent?:boolean}).sent?<T style={{color:c.green}}>送りました</T>:null}
       {due(root,date)?<T style={{color:root.dueDate&&root.dueDate<date?c.accent:c.sub}}>{due(root,date)}</T>:null}
       {message?<T style={{color:c.urgent}}>{message}</T>:null}
@@ -138,10 +139,10 @@ function CaseTile({group,date,open,quick,error,brief=false}:{group:CaseGroup;dat
       onPress={()=>open(root.work?.plan&&p?.decision===x?root:x)} onLongPress={long(x)} style={{minHeight:44,justifyContent:'center'}}>
       <T weight="bold" style={{color:tone}}>{requests.length>1?x.title+'　':''}回答する　›</T>
     </Pressable>)}
-    {!brief&&children.some(x=>!requests.includes(x))?<Pressable accessibilityRole="button" accessibilityState={{expanded}} onPress={()=>toggle(v=>!v)} style={{minHeight:44,justifyContent:'center',borderTopWidth:1,borderColor:c.line}}>
+    {children.some(x=>!requests.includes(x))?<Pressable accessibilityRole="button" accessibilityState={{expanded}} onPress={()=>toggle(v=>!v)} style={{minHeight:44,justifyContent:'center',borderTopWidth:1,borderColor:c.line}}>
       <T style={{color:c.sub}}>子タスク {children.length}件　{expanded?'閉じる ⌃':'見る ⌄'}</T>
     </Pressable>:null}
-    {!brief&&expanded?children.filter(x=>!requests.includes(x)).map(x=>{
+    {expanded?children.filter(x=>!requests.includes(x)).map(x=>{
       const locked=lockedStep(x,family);
       return <Pressable accessibilityRole="button" disabled={locked} key={x.id} onPress={()=>open(x)} onLongPress={long(x)}
         style={{minHeight:48,paddingVertical:8,gap:5,borderLeftWidth:2,borderColor:c.line,paddingLeft:12}}>
@@ -149,40 +150,5 @@ function CaseTile({group,date,open,quick,error,brief=false}:{group:CaseGroup;dat
         <T style={{color:c.sub}}>{locked?'前の工程待ち':[read(x)?.title||workStatus(x),due(x,date),'›'].filter(Boolean).join('　')}</T>
       </Pressable>;
     }):null}
-  </View>;
-}
-
-export function Briefing({m,open,review,cards=[],openCard,openHistory}:{m:MainDoc;open:(x:TItem)=>void;review:(x:TItem)=>void;cards?:Card[];openCard?:(id:string)=>void;openHistory?:()=>void}){
-  const c=useColors();
-  const {cardFor,history,read}=useReceipts();
-  const flow=personalWork(m);
-  const next=nearest(m.today.events);
-  const groups=caseGroups(flow.all,cardFor,x=>!!read(x)?.accepted);
-  const linked=new Set(flow.all.map(x=>cardFor(x)?.id));
-  const extra=cards.filter(x=>!isResult(x)&&!awaitingReceipt(x)&&!linked.has(x.id));
-  const checking=cards.filter(x=>awaitingReceipt(x)&&!linked.has(x.id));
-  const count=groups.filter(g=>g.section==='answer').length+extra.length;
-  const waiting=groups.filter(g=>g.section==='waiting');
-  const focus=groups.filter(g=>g.section==='answer'||[g.root,...g.children].some(x=>flow.late.includes(x)||flow.review.includes(x))&&g.section==='mine');
-  return <View style={{gap:14,paddingBottom:10}}>
-    <T weight="heavy" style={{fontSize:21,lineHeight:32}}>{count?`いま決めるのは${count}件です`:m.workFailed?'依頼の状況を確認できません':'いま回答が必要な依頼はありません'}</T>
-    {waiting.length?<T style={{lineHeight:24}}>{waiting.length}件は担当や相手の対応待ちです。</T>:null}
-    {focus.map(g=><CaseTile key={g.root.id} group={g} date={m.today.date} open={x=>cardFor(x)?review(x):open(x)} brief/>)}
-    {extra.map(x=><Pressable key={x.id} accessibilityRole="button" disabled={!openCard} onPress={()=>openCard?.(x.id)}
-      style={{backgroundColor:c.card,borderRadius:18,borderWidth:1,borderColor:c.line,padding:16,gap:9}}>
-      <T weight="bold" style={{color:c.accent}}>回答をお願いします　{x.from}</T>
-      <T weight="heavy" style={{fontSize:18,lineHeight:27}}>{detailLayout(x).ask||x.title}</T>
-      <T numberOfLines={3} style={{lineHeight:23}}>{decisionFacts(x).context}</T>
-      <T weight="bold" style={{color:c.accent}}>回答する　›</T>
-    </Pressable>)}
-    {checking.map(x=><Pressable key={x.id} accessibilityRole="button" disabled={!openCard} onPress={()=>openCard?.(x.id)} style={{paddingVertical:12}}>
-      <T style={{color:c.accent}}>受付を確認中　{x.title} ›</T>
-    </Pressable>)}
-    {openHistory?<Pressable accessibilityRole="button" onPress={openHistory} style={{padding:15,gap:8,borderRadius:18,backgroundColor:c.card}}>
-      {history.length?<><T weight="bold">この端末の受付記録　{history.length}件</T><T style={{lineHeight:22}}>担当の作業結果は受信箱で確認できます。</T></>:null}
-      <T weight="bold" style={{color:c.green}}>回答の履歴を見る　›</T>
-    </Pressable>:null}
-    {next?<Pressable accessibilityRole="button" onPress={()=>open(next)}><T style={{fontSize:16,lineHeight:28}}>{eventWhen(next)}　{next.title} ›</T></Pressable>:null}
-    {waiting.map(g=><Pressable key={g.root.id} accessibilityRole="button" onPress={()=>open(g.root)} style={{minHeight:44,justifyContent:'center'}}><T style={{color:c.green}}>{readable(g.root.title)}　›</T></Pressable>)}
   </View>;
 }

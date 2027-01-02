@@ -9,6 +9,7 @@ import { DICT } from '../../plugins/office/src/i18n.mjs';
 import { localParts, noticeKey } from '../../plugins/notify/src/lib.mjs';
 import { dockerSync } from './docker.mjs';
 import { deleteCompany } from './company-delete.mjs';
+import { rosterOf } from './reinstall-compare.mjs';
 import { makeNotifyTick } from './notify-tick.mjs';
 const RUN = Date.now().toString(36); // 回ごとの印（前の回の物と取り違えない）
 
@@ -115,12 +116,30 @@ assert.ok(!list.some(x => x.kind === 'approval' && x.originId === ap.id), 'N1: �
 assert.ok(!list.some(x => x.key === noticeKey('decision', card.id)), 'N1: 答えると消える');
 log('N1 ok');
 
-// ---- N2: 担当の実行が失敗すると「失敗」が出る（AI の契約が無いので失敗で残る）----
-const agents = core('GET', `/companies/${companyId}/agents`);
-const failIssue = core('POST', `/companies/${companyId}/issues`, { title: `Notify E2E run failure ${RUN}`, status: 'todo', assigneeAgentId: agents[0].id });
-let failedRuns = [];
-for (let i = 0; i < 90 && !failedRuns.length; i++) { const runs = core('GET', `/issues/${failIssue.id}/runs`); failedRuns = (Array.isArray(runs) ? runs : runs.items || []).filter(r => r.status === 'failed').map(r => r.id ?? r.runId); if (!failedRuns.length) await sleep(2000); }
-assert.ok(failedRuns.length, 'N2: 実行が失敗で残る');
+// ---- N2: 契約のない担当は準備中で停止するため、試験専用の process を失敗させる ----
+const original = rosterOf(core('GET', `/companies/${companyId}/agents`), companyId);
+const failureAgent = core('POST', `/companies/${companyId}/agents`, {
+  name: `Notify failure ${RUN}`, role: 'general', adapterType: 'process',
+  adapterConfig: { command: 'node', args: ['-e', 'process.exit(1)'], timeoutSec: 60 },
+});
+if (failureAgent.status === 'pending_approval') core('POST', `/agents/${failureAgent.id}/approve`, {});
+if (process.env.AIO_REINSTALL_ROSTER) {
+  assert.equal(original.current.length, 2, '通知の試験前は初期の担当2人');
+  assert.equal(original.retired.length, 0);
+  assert.ok(failureAgent.id && !original.current.includes(failureAgent.id));
+  fs.writeFileSync(process.env.AIO_REINSTALL_ROSTER, JSON.stringify({ cid: companyId, current: [...original.current, failureAgent.id].sort() }), { mode: 0o600 });
+}
+async function waitForFailure(issueId) {
+  for (let i = 0; i < 90; i++) {
+    const runs = core('GET', `/issues/${issueId}/runs`);
+    const ids = (Array.isArray(runs) ? runs : runs.items || []).filter(r => r.status === 'failed').map(r => r.id ?? r.runId).filter(Boolean);
+    if (ids.length) return ids;
+    await sleep(2000);
+  }
+  assert.fail(`実行の失敗が残らない: ${issueId}`);
+}
+const failIssue = core('POST', `/companies/${companyId}/issues`, { title: `Notify E2E run failure ${RUN}`, status: 'todo', assigneeAgentId: failureAgent.id });
+const failedRuns = await waitForFailure(failIssue.id);
 let mine = false;
 for (let i = 0; i < 10 && !mine; i++) { await sleep(1000); await tick(); mine = (await notices()).some(x => x.kind === 'run_failed' && failedRuns.includes(x.originId)); }
 assert.ok(mine, 'N2: この課題の実行の失敗の知らせが出る（前の e2e の失敗では通さない）');
@@ -129,24 +148,29 @@ log('N2 ok');
 // ---- N3: 止まった課題（境を 1 分にする）----
 core('POST', '/plugins/aioffice.notify/config', { companyId, configJson: { stuckIdleMin: 1 } });
 // 本体は担当の無い in_progress を断る（422）。担当つきの todo で作り、実行が失敗した後に in_progress に戻す
-const stuck = core('POST', `/companies/${companyId}/issues`, { title: `Notify E2E stuck ${RUN}`, status: 'todo', assigneeAgentId: agents[0].id });
-for (let i = 0; i < 60; i++) { const runs = core('GET', `/issues/${stuck.id}/runs`); if ((Array.isArray(runs) ? runs : runs.items || []).some(r => r.status === 'failed')) break; await sleep(2000); }
+const stuck = core('POST', `/companies/${companyId}/issues`, { title: `Notify E2E stuck ${RUN}`, status: 'todo', assigneeAgentId: failureAgent.id });
+await waitForFailure(stuck.id);
+// 状態を戻したときに試験専用担当が再実行を繰り返さないようにする。paused は停止通知の対象外。
+const quiet = core('PATCH', `/agents/${failureAgent.id}`, { runtimeConfig: { heartbeat: { enabled: false, wakeOnDemand: false } } });
+assert.equal(quiet.runtimeConfig?.heartbeat?.wakeOnDemand, false, 'N3: 試験担当の再起動を止める');
 core('PATCH', `/issues/${stuck.id}`, { status: 'in_progress' });
+// in_progress に戻すと再実行の終了時にも updatedAt が進む。最後の変更から 1 分を測る。
 await sleep(65000);
-const cur = core('GET', `/issues/${stuck.id}`);
+let cur = core('GET', `/issues/${stuck.id}`);
+for (let i = 0; i < 60 && cur.status === 'in_progress' && Date.now() - Date.parse(cur.updatedAt) < 65000; i++) {
+  await sleep(2000);
+  cur = core('GET', `/issues/${stuck.id}`);
+}
 await tick();
 list = await notices();
 const stuckNotice = list.find(x => x.kind === 'stuck' && x.originId === stuck.id);
-if (cur.status === 'in_progress' && !cur.executionRunId) {
-  assert.ok(stuckNotice, 'N3: 止まった課題が出る');
-  await api('POST', `${NB}/notices/read?${q}`, { key: stuckNotice.key });
-  assert.ok((await notices()).find(x => x.key === stuckNotice.key).readAt, 'N3: 読みましたで既読');
-  log('N3 ok（止まった課題が出て既読にできた）');
-} else {
-  // 本体が課題を blocked に戻した・実行が付いている（実測 26）: 誤って出ないことだけを確かめる（受け入れる限界）
-  assert.ok(!stuckNotice, `N3: ${cur.status} の課題は止まった課題に出ない`);
-  log(`N3 ok（課題は ${cur.status}・誤って出ないことを確かめた）`);
-}
+assert.equal(cur.status, 'in_progress', 'N3: 進行中のまま');
+assert.ok(!cur.executionRunId, 'N3: 実行がない');
+assert.ok(Date.now() - Date.parse(cur.updatedAt) >= 60000, 'N3: 最後の変更から1分以上');
+assert.ok(stuckNotice, 'N3: 止まった課題が出る');
+await api('POST', `${NB}/notices/read?${q}`, { key: stuckNotice.key });
+assert.ok((await notices()).find(x => x.key === stuckNotice.key).readAt, 'N3: 読みましたで既読');
+log('N3 ok（止まった課題が出て既読にできた）');
 
 // ---- N4・N5: まとめは今の回の 1 通だけ・2 回呼んでも増えない・時刻帯は起動係と同じ ----
 const settings = (await api('GET', `${NB}/settings?${q}`)).settings;

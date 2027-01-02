@@ -1,3 +1,4 @@
+import { can } from './lib/guard.mjs';
 // 公開先は担当者本人だけ。会社ごとに全件置換し、古い担当や失効した在籍を残さない。
 const OPEN = ['backlog', 'todo', 'in_progress', 'in_review', 'blocked'];
 const LIMIT = 2000;
@@ -79,6 +80,7 @@ export async function boardFor(req, deps) {
   const linked = new Map(links.map((r) => [r.itemId, r]));
   const companies = new Map(board.companies.map((c) => [c.id, c]));
   board.personal = [];
+  const parents = new Set(items.map(i => i.parentId).filter(Boolean));
   for (const i of items) {
     const p = live.get(i.projectId);
     if (
@@ -108,6 +110,9 @@ export async function boardFor(req, deps) {
     target.push({
       id: i.id,
       local: true,
+      updatedAt: i.updatedAt,
+      canToggle: !l && !i.recur && !i.parentId && !parents.has(i.id) && !!i.updatedAt &&
+        can('item_status', {role: p.ownerUserId === userId ? 'owner' : p.role, assignee: i.assigneeUserId === userId}).ok,
       project: p.name,
       title: i.title,
       status: i.status === 'done' ? 'done' : l?.work?.state || i.status,

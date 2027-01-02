@@ -90,7 +90,7 @@ test('個人・会社指定・旧端末の写しを混ぜず、端末の読む�
       ['private', 'placed', 'copy', 'old', 'gone'].map((id) => ({
         id,
         projectId: 'p',
-        title: id,
+        title: id, updatedAt:'v1',
         kind: 'task',
         status: 'todo',
       })),
@@ -103,6 +103,9 @@ test('個人・会社指定・旧端末の写しを混ぜず、端末の読む�
   const board = await boardFor({ scope: { userId: 'a' }, input: { companyId: 'co' } }, { store, now: () => 2 });
   const doc = parseMain(mainDocOf({ me: { userId: 'a', assignments: board }, projects: [], today: {}, archived: {} }));
   for (const b of [board, doc.assignments]) {
+    assert.equal(b.personal[0].canToggle,true);
+    assert.equal(b.companies[0].items.find(i=>i.id==='placed').canToggle,true);
+    assert.equal(!!b.companies[0].items.find(i=>i.id==='one').canToggle,false);
     assert.deepEqual(
       b.personal.map((i) => i.id),
       ['private'],
@@ -121,4 +124,34 @@ test('大きい担当一覧も同期上限内に収め、一部省略を伝え�
  assert.ok(Buffer.byteLength(JSON.stringify(doc))<=280*1024);
  assert.ok(doc.assignments.incomplete);
  assert.ok(doc.assignments.companies[0].items.length>0);
+});
+
+test('担当一覧の完了を連打しても確定した版から最後の希望状態を送る', async () => {
+  const { completionQueue } = await import('../apps/mobile/src/tasks/completion.ts');
+  const writes = [];
+  const q = completionQueue((...args) => writes.push(args));
+  const row = { id:'a',status:'doing',updatedAt:'1',canToggle:true };
+  q.tap(row); q.tap(row); q.tap({...row,id:'b',canToggle:false});
+  assert.deepEqual(writes,[['a','done','1']]);
+  assert.equal(q.status(row),'doing');
+  q.confirm({...row,status:'done',updatedAt:'2'});
+  assert.deepEqual(writes[1],['a','doing','2']);
+  q.reject('a');
+  assert.equal(q.status({...row,status:'done'}),'done');
+});
+
+test('別の会社の行は並行し、同じ行の3連打は1回の確定で終了。競合時は再送しない', async () => {
+  const { completionQueue } = await import('../apps/mobile/src/tasks/completion.ts');
+  const writes = [];
+  const q = completionQueue((...args) => writes.push(args));
+  const a = { id:'a',status:'todo',updatedAt:'1',canToggle:true };
+  const b = {...a,id:'b',status:'done'};
+  for (const row of [a,b,a,b,a,{...a,id:'ai',ai:true},{...a,id:'old',updatedAt:''}]) q.tap(row);
+  assert.deepEqual(writes,[['a','done','1'],['b','todo','1']]);
+  q.confirm({...a,status:'done',updatedAt:'2'});
+  assert.equal(q.busy('a'),false);
+  assert.equal(q.busy('b'),true);
+  assert.equal(q.confirm({...b,status:'doing',updatedAt:'3'}),false);
+  assert.equal(q.busy('b'),false);
+  assert.equal(writes.length,2);
 });

@@ -8,7 +8,7 @@
 import { BRIEF_PARTS, briefOf, dedupeSections, shownSummary, type Card, type CardSection } from './card.ts';
 
 export type DetailItem = { label: string; text: string };
-export type Outgoing = { to: string; subject: string; body: string; cut: boolean };
+export type Outgoing = { sender?:string; channel?:string; cc?:string; bcc?:string; to: string; subject: string; body: string; cut: boolean };
 export type SummarySplit = { lead: string; to: string; subject: string; body: string; details: DetailItem[]; cut: boolean };
 
 // 要約の中の見出し。送る物の 3 つ（宛先・件名・本文）と、畳む箱に入れる物
@@ -108,11 +108,19 @@ export function detailLayout(c: Card): DetailLayout {
   const summary = shownSummary(c);
   const split = splitSummary(summary);
   const outSec = c.sections.find(s => s.kind === 'outgoing');
-  const outField = (label: string) => outSec?.fields?.find(f => f.label === label)?.value ?? '';
-  // 送る物: plugin が送る本文の節を付けていればそれを、無ければ要約の中の「本文:」を使う
-  let outgoing: Outgoing | null = null;
-  if (outSec) outgoing = { to: outField('宛先') || split?.to || '', subject: outField('件名') || split?.subject || '', body: outSec.text, cut: false };
-  else if (split && split.body) outgoing = { to: split.to, subject: split.subject, body: split.body, cut: split.cut };
+  // 承認 plugin は宛先などを本文の隣の field で渡す。原文の宛先や引用からは拾わない。
+  const outField = (...labels:string[]) => {
+    const field=c.kind==='approval'?c.sections.find(s=>s.kind==='field'&&labels.includes(s.label)&&s.text.trim()):undefined;
+    return field?.text || outSec?.fields?.find(f=>labels.includes(f.label)&&f.value.trim())?.value || '';
+  };
+  const sender=outField('差出人','送信者','from');
+  const channel=outField('送る手段','送信方法');
+  const cc=outField('CC'), bcc=outField('BCC');
+  const outgoing:Outgoing|null=outSec||split?.body?{
+    ...(sender?{sender}:{}),...(channel?{channel}:{}),...(cc?{cc}:{}),...(bcc?{bcc}:{}),
+    to:outField('宛先')||split?.to||'',subject:outField('件名')||split?.subject||'',
+    body:outSec?.text??split?.body??'',cut:!outSec&&!!split?.cut
+  }:null;
   // 守る件（外への送信・お金・取り消せない）で送る物の箱が作れなかった時は、要約を節に分けず、全文を前提に畳まずに出す。
   // 書き手が別の見出しの語（「返信本文:」「送り先:」など・言い換えは無限にある）を使うと、送る本文が「件名:」などの値に混ざって
   // 「詳しく」の箱だけに入るため、語を足して追わず、何も「詳しく」に隠さない側で塞ぐ（範囲の文書の保証・レビュー P2 12-04 3 回目）
@@ -137,7 +145,11 @@ export function detailLayout(c: Card): DetailLayout {
   // 節: 要約・brief と重なる行を落とす。送る本文の節は outgoing の箱に出すので抜く
   const base = (brief ? c.sections.filter(s => s.kind !== 'body' || s.full === true) : c.sections).filter(s => s.kind !== 'outgoing');
   const seen = [summary, ask, ...(brief ? BRIEF_PARTS.map(p => brief[p.key]) : [])];
-  const sections = dedupeSections(base, seen);
+  const headers=outgoing&&c.kind==='approval'?new Map([
+    ['宛先',outgoing.to],['件名',outgoing.subject],['CC',cc],['BCC',bcc],['送る手段',channel],['送信方法',channel],
+    ['差出人',sender],['送信者',sender],['from',sender],
+  ]):null;
+  const sections = dedupeSections(base.filter(s=>!(s.kind==='field'&&!s.url&&!s.fields?.length&&headers?.get(s.label)===s.text)), seen);
   // 名義で外へ出る文は全文を見て承認する約束なので、守る件で箱が無い時は前提を畳まない（範囲の文書の保証・レビュー P2 12-04）
   const premiseFold = !guardedNoBox;
   return { ask, premise, premiseFold, outgoing, sections, details };

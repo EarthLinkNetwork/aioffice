@@ -28,13 +28,13 @@ export function openGrants(state, origin, callbacks, ttl) {
   const db = new DatabaseSync(state ? storage(state.directory) : ':memory:');
   function encrypt(aad, value) {
     const iv = randomBytes(12);
-    const cipher = createCipheriv('aes-256-gcm', key, iv);
+    const cipher = createCipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
     cipher.setAAD(Buffer.from(aad));
     const body = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]);
     return Buffer.concat([iv, cipher.getAuthTag(), body]);
   }
   function decrypt(aad, bytes) {
-    const cipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12));
+    const cipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12), { authTagLength: 16 });
     cipher.setAAD(Buffer.from(aad));
     cipher.setAuthTag(bytes.subarray(12, 28));
     return JSON.parse(Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString());

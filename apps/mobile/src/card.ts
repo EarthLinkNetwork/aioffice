@@ -221,7 +221,7 @@ export function shownSections(c: Card, opts: { summaryShown?: boolean } = {}): C
 export function visibleCard(c:Card):Card {
   const clean = (s:string) => readable(s || '');
   const sections = c.sections.map(s => {
-    if (s.kind==='original'||s.kind==='outgoing'||/^(本文|送信本文|宛先|件名|文案)$/.test(s.label)) return s;
+    if (s.kind==='original'||s.kind==='outgoing'||/^(本文|送信本文|宛先|件名|文案|差出人|送信者|from|送る手段|送信方法|CC|BCC)$/.test(s.label)) return s;
     return {...s,text:clean(s.text),fields:s.fields?.map(f=>/^(宛先|件名|本文)$/.test(f.label)?f:{...f,value:clean(f.value)})};
   });
   return {...c,sections,title:clean(c.title),brief:briefOf(c),

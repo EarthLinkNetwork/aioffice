@@ -79,7 +79,7 @@ test('受付済みの中間行は見せず、孫は引き続き最初の工程�
  const first={...other,parentId:root.id,work:{...other.work,issueId:'a'}};
  const later={...other,id:'later',parentId:x.id,work:{...other.work,cardId:'b',issueId:'b'}};
  const accepted=t=>!!receipt(t,[],[row],'self')?.accepted;
- const lookup=t=>t.work.cardId?{id:t.work.cardId,kind:'interaction',sections:[]}:null;
+ const lookup=t=>t.work.cardId?{id:t.work.cardId,kind:'interaction',sections:[],options:[{id:'ok',label:'進める'}],actions:[{id:'ok',label:'進める'}]}:null;
  const groups=caseGroups([root,x,first,later],lookup,accepted);
  assert.equal(groups.length,1);
  assert.deepEqual(groups[0].requests,[first]);

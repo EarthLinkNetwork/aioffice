@@ -17,7 +17,7 @@ const labels = (t) => ({
 });
 export function AssignmentBoard({ t, board, api, reload, open, advanced, onAdvanced }) {
   const [choice, choose] = useState('company');
-  const [filter, pick] = useState('open');
+  const [filter, pick] = useState('list');
   const [project, setProject] = useState('');
   const [draft, setDraft] = useState(null);
   const [saving, save] = useState(false);
@@ -36,11 +36,45 @@ export function AssignmentBoard({ t, board, api, reload, open, advanced, onAdvan
     personal,
     all: [...companies.flatMap(companyRows), ...personal],
   };
-  const rows = sets[choice];
+  const [pending] = useState(() => new Map());
+  const [previous] = useState(() => new Map());
+  const [, redraw] = useState(0);
+  const [toggleError, setToggleError] = useState(false);
+  async function toggle(i) {
+    if (!i.canToggle || !i.local || i.ai || !i.updatedAt) return;
+    const active = pending.get(i.id);
+    const current = active?.target ?? i.status;
+    if (current !== 'done') previous.set(i.id,current);
+    const target = current === 'done' ? previous.get(i.id) ?? 'todo' : 'done';
+    setToggleError(false);
+    redraw(n=>n+1);
+    if (active) { active.target = target; return; }
+    const entry = {target};
+    pending.set(i.id,entry);
+    let rowVersion = i.updatedAt;
+    try {
+      for (;;) {
+        const status = entry.target;
+        const {item} = await api.itemPatch(i.id,{status,rowVersion,opId:newOpId(globalThis.crypto)});
+        if (item?.status !== status || !item.updatedAt) throw Error('status');
+        rowVersion = item.updatedAt;
+        if (entry.target !== status) continue;
+        await reload();
+        if (entry.target === status) break;
+      }
+    } catch {
+      setToggleError(true);
+      await reload();
+    } finally {
+      pending.delete(i.id);
+      redraw(n=>n+1);
+    }
+  }
+  const rows = sets[choice].map(i=>({...i,status:pending.get(i.id)?.target ?? i.status}));
   const shown = rows.filter(
     (i) =>
       (!project || i.project === project) &&
-      (filter === 'done' ? i.status === 'done' : i.status !== 'done' && (filter !== 'ai' || i.ai)),
+      (filter === 'list' || (filter === 'done' ? i.status === 'done' : i.status !== 'done' && (filter !== 'ai' || i.ai))),
   );
   const button = (label, onClick, active = false) =>
     h('button', { type: 'button', disabled:saving, key: label, onClick, 'aria-pressed': active }, label);
@@ -58,7 +92,7 @@ export function AssignmentBoard({ t, board, api, reload, open, advanced, onAdvan
       });
       choose(!draft.place ? 'personal' : draft.place === board.current ? 'company' : 'all');
       setProject('');
-      pick('open');
+      pick('list');
       setDraft(null);
       await reload();
     } catch {
@@ -81,6 +115,9 @@ export function AssignmentBoard({ t, board, api, reload, open, advanced, onAdvan
     .task-scopes .line{display:grid;grid-template-columns:minmax(0,1fr) 20% 16% 12%;gap:8px;padding:14px;border-bottom:1px solid #eeeee8;align-items:center;overflow-wrap:anywhere}
     .task-scopes .line button{color:#88421f;border:none;padding:0;text-align:left}.task-scopes .line:last-child{border:0}
     .task-scopes small{display:block;color:#637169}.task-scopes .heading{background:#fafaf7;font-size:12px}
+    .task-scopes .tick{display:inline-grid;place-items:center;width:22px;height:22px;border:2px solid #62776e;border-radius:50%;vertical-align:middle}
+    .task-scopes [aria-checked=true] .tick{background:#236948;color:white;border-color:#236948}
+    .task-scopes [role=checkbox]:hover .tick{box-shadow:0 0 0 4px #e0efe6}
     @media(max-width:740px){.task-scopes .line{grid-template-columns:1fr 1fr}.task-scopes .heading{display:none}}
     `,
     ),
@@ -97,7 +134,7 @@ export function AssignmentBoard({ t, board, api, reload, open, advanced, onAdvan
           () => {
             choose(key);
             setProject('');
-            pick('open');
+            pick('list');
             setDraft(null);
             onAdvanced(false);
           },
@@ -173,7 +210,7 @@ export function AssignmentBoard({ t, board, api, reload, open, advanced, onAdvan
         h(
           'div',
           { className: 'strip' },
-          ...Object.entries({ open: t('tasks_scope_open'), ai: t('tasks_scope_ai'), done: t('tasks_scope_done') }).map(
+          ...Object.entries({ list:t('tasks_scope_list'), open: t('tasks_scope_open'), ai: t('tasks_scope_ai'), done: t('tasks_scope_done') }).map(
             ([k, v]) => button(v, () => pick(k), filter === k),
           ),
           h(
@@ -188,6 +225,7 @@ export function AssignmentBoard({ t, board, api, reload, open, advanced, onAdvan
         h(
           'div',
           { className: 'sheet' },
+          toggleError && h('p',{role:'alert'},t('tasks_err_failed')),
           h(
             'div',
             { className: 'line heading' },
@@ -201,11 +239,16 @@ export function AssignmentBoard({ t, board, api, reload, open, advanced, onAdvan
               { key: JSON.stringify([i.companyId, i.id]), className: 'line', 'data-assignment': i.id },
               h(
                 'div',
-                null,
+                {style:{display:'flex',alignItems:'center'}},
+                i.canToggle && i.local && !i.ai && i.updatedAt ? h('button',{
+                  type:'button',role:'checkbox','aria-checked':i.status==='done','aria-label':i.source+' '+i.title,
+                  onClick:()=>toggle(i),style:{flex:'0 0 48px',height:48,textAlign:'center'}
+                },h('span',{className:'tick'},i.status==='done'?'✓':'')) : h('span',{style:{flex:'0 0 48px'}},''),
+                h('div',{style:{minWidth:0,textDecoration:i.status==='done'?'line-through':'none'}},
                 i.local && (!i.ai || i.companyId === board.current)
                   ? h('button', { onClick: () => open(i.id) }, i.title)
                   : h('strong', null, i.title),
-                h('small', null, i.ref || i.project),
+                h('small', null, i.ref || i.project)),
               ),
               h('span', null, i.source),
               h('span', null, labels(t)[i.status] || i.status),

@@ -9,9 +9,25 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const STUBS = { '@cursor/sdk': 'cursor-sdk', '@anthropic-ai/claude-agent-sdk': 'claude-agent-sdk' };
 
 // 1. 本物（と arch ごとの binary の部品）を消す
-for (const name of fs.readdirSync(NM, { withFileTypes: true }).filter(d => d.name.startsWith('@')).flatMap(d => fs.readdirSync(path.join(NM, d.name)).map(n => `${d.name}/${n}`))) {
-  if (Object.keys(STUBS).some(s => name === s || name.startsWith(`${s}-`))) { fs.rmSync(path.join(NM, name), { recursive: true, force: true }); console.log(`removed ${name}`); }
+function stripVendorModules(root) {
+  for (const dir of fs.readdirSync(root, { withFileTypes:true })) {
+    if (!dir.isDirectory()) continue;
+    const names = dir.name.startsWith('@')
+      ? fs.readdirSync(path.join(root, dir.name), {withFileTypes:true}).filter(e=>e.isDirectory()).map(e=>dir.name+'/'+e.name)
+      : [dir.name];
+    for (const name of names) {
+      const pkg=path.join(root,name);
+      if (Object.keys(STUBS).some(s=>name===s || name.startsWith(s+'-'))) {
+        fs.rmSync(pkg,{recursive:true,force:true});
+        console.log('removed',name);
+        continue;
+      }
+      const nested=path.join(pkg,'node_modules');
+      if (fs.existsSync(nested) && fs.lstatSync(nested).isDirectory()) stripVendorModules(nested);
+    }
+  }
 }
+stripVendorModules(NM);
 // 2. stub を置く
 for (const [name, dir] of Object.entries(STUBS)) fs.cpSync(path.join(HERE, dir), path.join(NM, name), { recursive: true });
 

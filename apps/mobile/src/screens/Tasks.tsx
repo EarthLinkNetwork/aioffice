@@ -197,7 +197,7 @@ export function TasksHome({ desk,tasks, nav, seg, onSeg, onAdd, onSend, menu, cl
   },[tasks.reload,advanced,!!tasks.main?.assignments]);
   const m = tasks.main;
   if (!m) return <Empty state={tasks.state} onRetry={() => tasks.reload()} refreshing={refreshing} onPull={pull} />;
-  if (m.assignments && !advanced && !menu && seg!=='projects') return <Assignments board={m.assignments} refresh={pull} refreshing={refreshing} add={onAdd} advanced={()=>setAdvanced(true)}/>;
+  if (m.assignments && !advanced && !menu && seg!=='projects') return <Assignments toggle={tasks.toggle} display={tasks.display} board={m.assignments} refresh={pull} refreshing={refreshing} add={onAdd} advanced={()=>setAdvanced(true)}/>;
   const today = m.today.date || jstDate(Date.now());
   return (
     <View style={{ flex: 1 }}>

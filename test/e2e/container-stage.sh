@@ -72,7 +72,7 @@ STEP_EOF
 )"
 step '英語 — AI の使用量の上限（ChatGPT・Claude の上限の失敗・使用率・追加料金・event の落ち・再開・flag OFF の対照・予算なし・差し替え口・走っている run の取り消し）' "$(cat <<'STEP_EOF'
 docker rm -f aioffice
-docker run -d --name aioffice --stop-timeout 60 -p 127.0.0.1:3100:3100 -v aioffice:/data -e AIOFFICE_CI_TEST_HOOKS=1 "ghcr.io/earthlinknetwork/aioffice:${TAG}"
+docker run -d --name aioffice --stop-timeout 60 -p 127.0.0.1:3100:3100 -v aioffice:/data -v "$PWD/test/e2e/stubs/claude-quota-cli:/usr/local/bin/claude:ro" -e AIOFFICE_CI_TEST_HOOKS=1 "ghcr.io/earthlinknetwork/aioffice:${TAG}"
 bash "$RUNNER_TEMP/wait.sh"
 PLAYWRIGHT_MODULE="$PW_DIR/node_modules/playwright/index.mjs" AIO_BASE=http://localhost:3100 AIO_LANG=en AIO_CONTAINER=aioffice AIO_SHOTS="$SHOTS" node test/e2e/limits.e2e.mjs
 docker rm -f aioffice
@@ -199,7 +199,7 @@ PLAYWRIGHT_MODULE="$PW_DIR/node_modules/playwright/index.mjs" AIO_BASE=http://lo
 STEP_EOF
 )"
 step '日本語 — 知らせ' "$(cat <<'STEP_EOF'
-PLAYWRIGHT_MODULE="$PW_DIR/node_modules/playwright/index.mjs" AIO_BASE=http://localhost:3100 AIO_LANG=ja AIO_CONTAINER=aioffice AIO_SHOTS="$SHOTS" node test/e2e/notify.e2e.mjs
+AIO_REINSTALL_ROSTER="$RUNNER_TEMP/roster.json" PLAYWRIGHT_MODULE="$PW_DIR/node_modules/playwright/index.mjs" AIO_BASE=http://localhost:3100 AIO_LANG=ja AIO_CONTAINER=aioffice AIO_SHOTS="$SHOTS" node test/e2e/notify.e2e.mjs
 STEP_EOF
 )"
 step '日本語 — 図書室' "$(cat <<'STEP_EOF'
@@ -212,7 +212,7 @@ STEP_EOF
 )"
 step '日本語 — AI の使用量の上限' "$(cat <<'STEP_EOF'
 docker rm -f aioffice
-docker run -d --name aioffice --stop-timeout 60 -p 127.0.0.1:3100:3100 -v aioffice:/data -e AIOFFICE_CI_TEST_HOOKS=1 "ghcr.io/earthlinknetwork/aioffice:${TAG}"
+docker run -d --name aioffice --stop-timeout 60 -p 127.0.0.1:3100:3100 -v aioffice:/data -v "$PWD/test/e2e/stubs/claude-quota-cli:/usr/local/bin/claude:ro" -e AIOFFICE_CI_TEST_HOOKS=1 "ghcr.io/earthlinknetwork/aioffice:${TAG}"
 bash "$RUNNER_TEMP/wait.sh"
 PLAYWRIGHT_MODULE="$PW_DIR/node_modules/playwright/index.mjs" AIO_BASE=http://localhost:3100 AIO_LANG=ja AIO_CONTAINER=aioffice AIO_SHOTS="$SHOTS" node test/e2e/limits.e2e.mjs
 docker rm -f aioffice
@@ -255,14 +255,13 @@ PLAYWRIGHT_MODULE="$PW_DIR/node_modules/playwright/index.mjs" AIO_BASE=http://lo
 STEP_EOF
 )"
 step 'plugin の中身が違う image（BUILD_ID が違う）で同じ volume を起動し直すと、新しい BUILD_ID で ready になり会社と担当・図書室の所蔵・添え書き・知らせの既読が残る（G2）' "$(cat <<'STEP_EOF'
-node test/e2e/reinstall-check.mjs snap "$RUNNER_TEMP/before.json"
+AIO_REINSTALL_ROSTER="$RUNNER_TEMP/roster.json" node test/e2e/reinstall-check.mjs snap "$RUNNER_TEMP/before.json"
 printf 'FROM %s\nUSER root\nRUN for p in office design notify library; do echo "// ci rebuilt" >> /opt/aioffice/plugins/$p/dist/worker.js && echo ci-rebuilt > /opt/aioffice/plugins/$p/BUILD_ID; done\nUSER node\n' "ghcr.io/earthlinknetwork/aioffice:${TAG}" | docker build -t aioffice:ci-rebuilt -
 docker rm -f aioffice
 docker run -d --name aioffice --stop-timeout 60 -p 127.0.0.1:3100:3100 -v aioffice:/data aioffice:ci-rebuilt
 bash "$RUNNER_TEMP/wait.sh"
 for _ in $(seq 1 60); do docker exec aioffice node -e "const j=JSON.parse(require('fs').readFileSync('/data/aioffice/plugins.json','utf8'));process.exit(['office','design','notify','library'].every(p=>j['aioffice.'+p]?.buildId==='ci-rebuilt'&&j['aioffice.'+p]?.status==='ready')?0:1)" 2>/dev/null && ok=1 && break; sleep 2; done
 test "$ok" = 1 || { docker exec aioffice cat /data/aioffice/plugins.json; docker logs aioffice | tail -50; exit 1; }
-docker exec aioffice node -e "(async()=>{const h={authorization:'Bearer '+JSON.parse(require('fs').readFileSync('/data/aioffice/board-key.json','utf8')).token};const c=await (await fetch('http://127.0.0.1:3101/api/companies',{headers:h})).json();const a=await (await fetch('http://127.0.0.1:3101/api/companies/'+c[0].id+'/agents',{headers:h})).json();if(c.length!==1||a.length!==2){console.log('会社か担当の数が違う:',JSON.stringify(c).slice(0,200),JSON.stringify(a).slice(0,200));process.exit(1)}})().catch(e=>{console.log(e);process.exit(1)})"
 curl -sf -H 'host: localhost:3100' http://127.0.0.1:3100/setup/api/state | grep -q '"done":true'
 node test/e2e/reinstall-check.mjs check "$RUNNER_TEMP/before.json"
 STEP_EOF

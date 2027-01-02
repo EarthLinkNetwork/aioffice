@@ -332,6 +332,43 @@ test('保存失敗時は更新を巻き戻し、他のオリジンには認可�
   assert.throws(() => open('https://example.test'));
 });
 
+test('保存値の認証タグを書き換えると復元せず拒否する（GCM 認証）', async (t) => {
+  const { openGrants } = await import('./grant-store.mjs');
+  const { DatabaseSync } = await import('node:sqlite');
+  const directory = mkdtempSync(join(tmpdir(), 'office-auth-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const state = { directory, binding: opaque() };
+  const open = () => openGrants(state, 'https://example.test', new Map(), { access: 30, refresh: 300 });
+  const store = open();
+  store.issue({ client_id: 'one' }, { id: 'one', client: { label: 'dot' } }, 'a', 'b');
+  store.close();
+  // 保存値は iv(12)+tag(16)+body。tag 領域（byte 13）を 1 byte 反転すると
+  // GCM の認証が不一致になり、本文(body)は保持したまま復元が拒否される。
+  // 本文を保持して tag だけを壊すので、authTagLength 無しの実装でも final() で
+  // 必ず失敗する（本文ごと消す substr 切り詰めと違い、偽陽性にならない改ざん検知）。
+  const db = new DatabaseSync(join(directory, 'grants.sqlite'));
+  const row = db.prepare("SELECT rowid, value FROM grants WHERE kind='access'").get();
+  const tampered = Buffer.from(row.value);
+  tampered[13] ^= 0xff; // tag は byte 12..27（0 始まり）。その内側を反転
+  db.prepare('UPDATE grants SET value=? WHERE rowid=?').run(tampered, row.rowid);
+  db.close();
+  assert.throws(() => open(), /Cannot restore/);
+});
+
+test('grant-store は GCM の authTagLength を 16 byte に固定する（切り詰めタグ回帰ガード）', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('./grant-store.mjs', import.meta.url), 'utf8');
+  // gcm-no-tag-length（secpatrol）対策。Node の現行 runtime は既定でも 16 byte
+  // 以外の GCM タグを拒否するが、検査の指摘と旧 runtime 移植性のため
+  // createCipheriv/createDecipheriv の双方で authTagLength:16 を明示する。
+  // source を回帰ガードし、明示が外れたら（= 指摘が再発する変更）ここで落とす。
+  // これは実行時挙動が fix/pre-fix で同一（実測: Node v26 は既定で非 16 byte を拒否）
+  // なため behavioral テストでは判別できない回帰を、確実に判別するガードである。
+  const gcm = src.split('\n').filter((l) => l.includes("'aes-256-gcm'"));
+  assert.ok(gcm.length >= 2, 'aes-256-gcm の構築が 2 か所見つからない');
+  for (const line of gcm) assert.match(line, /authTagLength:\s*16/, 'authTagLength:16 が無い: ' + line.trim());
+});
+
 test('保存済みの権限設定だけが失われても初期登録として扱わない', async (t) => {
   const { openGrants } = await import('./grant-store.mjs');
   const { DatabaseSync } = await import('node:sqlite');

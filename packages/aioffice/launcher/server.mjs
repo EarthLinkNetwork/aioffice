@@ -56,7 +56,7 @@ export const dropCors = h => Object.fromEntries(Object.entries(h).filter(([k]) =
 // pluginStatus: 本体に入れた plugin の状態を返す関数（lib/plugins.mjs の記録）。office の画面の key は aioffice.office
 // roundsStatus: 見回りの遅れ（lib/rounds.mjs の status）。gate: 本体へ中継する書き込みの関所（lib/gate.mjs・同時 6 本）
 // limitOverrides: 見回りの値の試験用の差し替え（lib/limits.mjs の createLimitOverrides）。testHooks: その口を開けるか（CI だけが付ける env の時だけ true）
-export function createLauncher({ roleWriter = null, relayMailKeep = 5000, dataDir, paperclipUrl, codexHome, codexBin = 'codex', hosts = process.env.AIOFFICE_HOSTS || '', fetchFn = fetch, rawFetchFn = fetch, boardKey = null, restartCore = () => {}, claimInfo = () => null, clearClaim = () => {}, runBackup = null, spawnFn, aiSpawnFn, aiExists, claudeTmpRoot, pluginStatus = () => ({}), roundsStatus = () => ({}), gate = createGate(), limitOverrides = null, testHooks = testHooksEnabled(), port = SLACK_LAUNCHER_PORT, mailDeps = {} } = {}) {
+export function createLauncher({ roleWriter = null, relayMailKeep = 5000, dataDir, paperclipUrl, codexHome, codexBin = 'codex', hosts = process.env.AIOFFICE_HOSTS || '', fetchFn = fetch, rawFetchFn = fetch, healthTimeoutMs = 5000, boardKey = null, restartCore = () => {}, claimInfo = () => null, clearClaim = () => {}, runBackup = null, spawnFn, aiSpawnFn, aiExists, claudeTmpRoot, pluginStatus = () => ({}), roundsStatus = () => ({}), gate = createGate(), limitOverrides = null, testHooks = testHooksEnabled(), port = SLACK_LAUNCHER_PORT, mailDeps = {} } = {}) {
   const store = openStore(dataDir);
   const lanHosts = parseHosts(hosts); // ほかの PC から入る住所（名前:port）。本体の許可（core-env）と同じ物から作る
   // 新しく入れた office（前の版の wizard の跡が無い）は、最初の起動で v = 2 の印を書く（移し替えにしない・設計 2.4）
@@ -213,18 +213,23 @@ export function createLauncher({ roleWriter = null, relayMailKeep = 5000, dataDi
   const authed = req => (req.aio ? !!req.aio.owner : legacyAuthed(req));
   // 段（設計 2.1 の表）: ready・preclaim（持ち主がまだいない）・migrating（前の版の office）・keyless（鍵が無い・401・403）
   let keyBad = false, health = { at: 0, v: null };
-  async function coreHealth() {
-    if (Date.now() - health.at < 5000) return health.v;
-    try { const r = await rawFetchFn(new URL('/api/health', paperclipUrl)); health = { at: Date.now(), v: r.ok ? await r.json() : null }; } catch { health = { at: Date.now(), v: null }; }
+  async function coreHealth(fresh = false) {
+    if (!fresh && Date.now() - health.at < 5000) return health.v;
+    try {
+      // 接続後に本文が止まっても初期設定を表示できるよう、本文まで同じ期限で読む。
+      const r = await rawFetchFn(new URL('/api/health', paperclipUrl), { signal: AbortSignal.timeout(healthTimeoutMs) });
+      const v = r.ok ? await r.json() : null;
+      health = { at: Date.now(), v };
+    } catch { health = { at: Date.now(), v: null }; }
     return health.v;
   }
-  async function stage() {
+  async function stage(fresh) {
     if (!boardKey) return 'legacy';
     const s = store.get();
     if (s.v !== 2 && (s.owner || s.companyId)) return 'migrating';
-    if (boardKey.has() && !keyBad) return 'ready';
-    const h = await coreHealth();
+    const h = await coreHealth(fresh);
     if (!h) return 'starting'; // 本体がまだ起きていない（段の表に無いので本体への中継は断る）
+    if (boardKey.has() && !keyBad) return 'ready';
     return h.bootstrapStatus === 'bootstrap_pending' ? 'preclaim' : 'keyless';
   }
   // 本体の session の持ち主か: ブラウザの cookie だけを付けて（鍵は付けない）本体の cli-auth/me に聞く。同じ cookie は 5 秒覚える
@@ -241,7 +246,9 @@ export function createLauncher({ roleWriter = null, relayMailKeep = 5000, dataDi
     return v;
   }
   async function identify(req) {
-    const st = await stage();
+    // 再起動中に前の正常応答を見せたり、ログインを停止中の本体へ中継したりしない。
+    const pathname = req.url.split('?')[0];
+    const st = await stage(pathname === '/setup/api/state' || pathname === '/api/auth/sign-in/email');
     if (st === 'legacy') return null;
     const claimCookie = claimCookieValid(req);
     if (st === 'migrating') return { stage: st, owner: legacyAuthed(req), ownerCookie: legacyAuthed(req), claimCookie };

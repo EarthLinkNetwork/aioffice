@@ -4,7 +4,7 @@ import type {ResolvedCard} from '../notify/client';
 
 export type Entry={
   bindingId:string; id:string; requestVersion:string; decidedAt:string; title:string; decision:string;
-  failureAt?:number; state:'sending'|'uncertain'|'accepted'|'confirmed'|'seen';
+  agentName?:string; decidedByName?:string; failureAt?:number; state:'sending'|'uncertain'|'accepted'|'confirmed'|'seen';
 };
 
 // 移行前のカードに限り、端末内で内容の違いを判別する。本文や入力値は保存しない。
@@ -36,11 +36,19 @@ export function restore(raw:string|null,bindingId:string):Entry[] {
     .map(r=>r.state==='sending'?{...r,state:'uncertain'}:r);
 }
 export function localHistory(rows:Entry[]):ResolvedCard[] {
-  return rows.flatMap(r=>r.state==='seen'||r.state==='accepted'?[{
-    id:r.id,bindingId:r.bindingId,requestVersion:r.requestVersion,title:r.title,local:r.state,
-    decision:r.state==='seen'?'確認済み':'受付済み · '+r.decision,decidedBy:'human',decidedAt:r.decidedAt,
-    decidedByName:'自分',agentName:'',
-  }]:[]);
+  // 履歴を開いたまま照合が終わっても行を消さない。サーバーの同じ版が表示済みなら mergePage が優先する。
+  const history:ResolvedCard[]=[];
+  for(const r of rows){
+    if(r.state==='sending'||r.state==='uncertain')continue;
+    const confirmed=r.state==='confirmed';
+    history.push({
+      id:r.id,bindingId:r.bindingId,requestVersion:r.requestVersion,title:r.title,
+      ...(r.state==='confirmed'?{}:{local:r.state}),
+      decision:confirmed?r.decision:r.state==='seen'?'確認済み':'受付済み · '+r.decision,
+      decidedBy:'human',decidedAt:r.decidedAt,decidedByName:confirmed?r.decidedByName||'':'自分',agentName:r.agentName||'',
+    });
+  }
+  return history;
 }
 
 export const failureOf = (card:Card) => card.sections?.find(s =>
@@ -54,7 +62,8 @@ export function reconcile(rows:Entry[],cards:Card[],history:ResolvedCard[],offic
     if(!version||x.bindingId!==office||x.decidedBy!=='human'||x.local)continue;
     const i=next.findIndex(r=>r.id===x.id&&r.requestVersion===version);
     if(i>=0)next.splice(i,1);
-    next.push({id:x.id,bindingId:office,title:x.title,decision:x.decision,decidedAt:x.decidedAt,requestVersion:version,state:'confirmed'});
+    next.push({id:x.id,bindingId:office,title:x.title,decision:x.decision,decidedAt:x.decidedAt,requestVersion:version,state:'confirmed',
+      decidedByName:x.decidedByName,agentName:x.agentName});
   }
   return next;
 }
@@ -94,15 +103,6 @@ export function receipt(x:TItem, cards:Card[], marks:Entry[]|boolean, office?:st
     return {title:'あなたの回答待ち',help:'依頼の内容を確認して回答してください。'};
   }
   return {title:'反映状況を確認中',help:'回答の反映をまだ確認できません。最新の状態を取得するか、元の仕事で状況をご確認ください。'};
-}
-
-// 受信箱では、受け付けた直後の古いタスクを再掲しない。失敗が戻ればカード側で表示する。
-export function extraReviews(work:TItem[], cards:Card[], read:(x:TItem)=>ReturnType<typeof receipt>) {
-  const ids=new Set(cards.map(c=>c.id));
-  return work.filter(x=>{
-    const state=read(x);
-    return !x.work?.cardId || (!ids.has(x.work.cardId) && !state?.sending && !state?.accepted);
-  });
 }
 
 // 受付は同じ会社・依頼・版の本人の作業だけを取り除く。親や別工程を一緒に閉じない。

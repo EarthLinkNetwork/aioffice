@@ -1,7 +1,7 @@
 import {Receipts} from './src/tasks/ReceiptContext';
 import {receipt,cardFor,entryFor,localHistory,visibleCards,versionOf} from './src/tasks/receipt';
 import {receiptStore} from './src/tasks/receiptStore';
-import {canAcknowledge,stepMessage} from './src/screens/lifecycle';
+import {canAcknowledge,inboxScope,stepMessage} from './src/screens/lifecycle';
 import * as SecureStore from 'expo-secure-store';
 import * as Crypto from 'expo-crypto';
 // AI オフィスのアプリ。画面は mock（受信箱・送信の承認・判断カード、秘書・担当と話す・会社・号 = docs/mocks/app-chat-mock.html）に合わせる。
@@ -10,7 +10,7 @@ import * as Crypto from 'expo-crypto';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { LinkNotice } from './src/InlineLinks';
-import { AppState, Linking, View } from 'react-native';
+import { AppState, Keyboard, Linking, Platform, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { useFonts, MPLUS1p_400Regular, MPLUS1p_700Bold, MPLUS1p_800ExtraBold } from '@expo-google-fonts/m-plus-1p';
 import { DotGothic16_400Regular } from '@expo-google-fonts/dotgothic16';
@@ -110,6 +110,12 @@ function Main({ client, demo, setDemo, previous, restart }: SessionProps & { cli
   const [officesLoaded, setOfficesLoaded] = useState(false);
   const [offices, setOffices] = useState<Office[]>([]);
   const [officeId, setOfficeId] = useState<string | null>(null);
+  const [typing,setTyping]=useState(false);
+  useEffect(()=>{
+    const start=Keyboard.addListener(Platform.OS==='ios'?'keyboardWillShow':'keyboardDidShow',()=>setTyping(true));
+    const end=Keyboard.addListener(Platform.OS==='ios'?'keyboardWillHide':'keyboardDidHide',()=>setTyping(false));
+    return ()=>{start.remove();end.remove()};
+  },[]);
   const [received,setCards] = useState<Card[]>([]);
   const [submitted,setSubmitted]=useState(0);
   const [summary, setSummary] = useState<Summary | null>(null);
@@ -205,9 +211,10 @@ function Main({ client, demo, setDemo, previous, restart }: SessionProps & { cli
     const [list, sum, offs,history] = await Promise.all([client.listCards(id), client.summary(id), client.listOffices(),
       client.listResolved(id).catch(()=>null),store.ready()]);
     if(generation!==cardGeneration.current || isStaleLoad(id,officeRef.current))return;
-    store.sync(list,history?.cards??null);
-    const shown=visibleCards(list,store.snapshot());
-    setCards(list.map(visibleCard)); setSummary(sum?{...sum,pending:shown.length}:null);
+    const presented=list.map(visibleCard);
+    store.sync(presented,history?.cards??null);
+    const shown=visibleCards(presented,store.snapshot());
+    setCards(presented); setSummary(sum?{...sum,pending:shown.length}:null);
     const offices=offs.map(o=>o.id===id?{...o,pending:shown.length}:o);
     setOffices(offices); setOfficeId(cur => pickOffice(offices, cur ?? id)); if(!demo)setBadge(badgeTotal(offices));
   }, [client,storeFor,demo]);
@@ -311,7 +318,7 @@ function Main({ client, demo, setDemo, previous, restart }: SessionProps & { cli
     }
     // 通知からは答えない（card を開いて、今の選択肢を見て選び直す）。通知の文は表示した時の版で、card の選択肢がその後に変わることがあるため
     client.listCards(t.bindingId).then(list => {
-      const card = visibleCards(list,storeFor(t.bindingId).snapshot()).find(x => x.id === t.cardId);
+      const card = visibleCards(list.map(visibleCard),storeFor(t.bindingId).snapshot()).find(x => x.id === t.cardId);
       setOfficeId(t.bindingId);
       if (card) setStack(push(root('inbox'), { name: 'card', card })); else { setStack(root('inbox')); setToast('その件はもう受信箱にありません'); }
     }).catch(() => { setStack(root('inbox')); setToast('通知の件を開けませんでした。受信箱を引いて読み直してください'); });
@@ -373,6 +380,7 @@ function Main({ client, demo, setDemo, previous, restart }: SessionProps & { cli
     </SafeAreaView>
   );
 
+  const inbox=inboxScope(tasks.main?personalWork(tasks.main).all:[],cards,tasks.state);
   const office = offices.find(o => o.id === officeId);
   const openEdition = async () => {
     const url = edition && webEdition(edition.url);
@@ -414,9 +422,9 @@ function Main({ client, demo, setDemo, previous, restart }: SessionProps & { cli
       return r;
     }
     setSubmitted(n=>n+1);
-    setToast(actionId==='aio:refresh'?'更新を依頼しました':'回答を受け付けました');
+    setToast(actionId==='aio:refresh'?'更新を依頼しました':'回答を受け付けました。再送は不要です');
     // 外の質問は、答えたら受信箱の次の質問へ進む（無ければ受信箱に戻る）
-    const next = isOutsideCard(openCard) ? nextOutsideCard(cards, openCard.id) : null;
+    const next = isOutsideCard(openCard) ? nextOutsideCard(inbox.answers, openCard.id) : null;
     setStack(s => {
       const active=top(s);
       if(active.name==='titem' && route===active) return pop(s);
@@ -561,7 +569,7 @@ function Main({ client, demo, setDemo, previous, restart }: SessionProps & { cli
   };
   const sendTask = (a: SendInput) => { tasks.send(a, openProjectIds()); };
   const openResult = (id:string) => {
-    const card=cards.find(x=>x.id===id && (!x.bindingId || x.bindingId===officeId));
+    const card=singleCard(cards,id,officeId);
     const prev=stack[stack.length-2];
     if(card && prev?.name==='card' && prev.card.id===id) back();
     else if(card) go({name:'card',card});
@@ -612,7 +620,7 @@ function Main({ client, demo, setDemo, previous, restart }: SessionProps & { cli
       const blocked=stepMessage(tasks.state,tasks.main?personalWork(tasks.main).all:[],shown);
       if(blocked)return <View style={{padding:24,gap:16}}><T weight="bold">{shown.title}</T><T>{blocked}</T>
         {original}<Btn label="最新の状態を確認" onPress={()=>{tasks.reload();void refresh();}}/></View>;
-      return <Detail original={original} key={JSON.stringify([officeId,shown.id,versionOf(shown),shown.failureAt])}
+      return <Detail foreground={top(stack)===currentCard} original={original} key={JSON.stringify([officeId,shown.id,versionOf(shown),shown.failureAt])}
       card={shown} onAct={actFor(openCard)} onBack={back} talk={talkFor(route.card)}
       onClose={async () => { if(await seen(route.card))setStack(s => (top(s)===route ? pop(s) : s)); }} />;
     }
@@ -624,11 +632,12 @@ function Main({ client, demo, setDemo, previous, restart }: SessionProps & { cli
     if (route.name === 'tarchived') return officeId ? <TasksArchived tasks={tasks} onSend={sendTask} /> : noOffice;
     if (route.name === 'bind') return <Bind key={route.code ?? 'bind'} initialCode={route.code} client={client} email={me.email} onDone={() => { setStack(s => pop(s)); reloadOffices().catch(() => setToast(RELOAD_FAIL)); }} onToast={setToast} />;
     if (route.name === 'settings') return <Settings previous={previous} client={client} me={me} onBind={() => go({ name: 'bind' })} onToast={setToast} onSignOut={async () => { if (demo) { setDemo(false); return; } await signOut(); restart(); }} />;
-    if (route.name === 'inbox') return <Inbox work={tasks.main?personalWork(tasks.main).all:[]} openItem={tasksNav.openItem} client={client} officeId={officeId} big={inboxSeg} onBig={setInboxSeg} cards={cards} summary={summary} refreshing={refreshing} onRefresh={()=>{refresh();tasks.reload()}} onOpen={card => go({ name: 'card', card })} onSeen={seen} onToast={setToast} />;
+    if (route.name === 'inbox') return <Inbox inbox={inbox} client={client} officeId={officeId} big={inboxSeg} onBig={setInboxSeg} summary={summary} refreshing={refreshing} onRefresh={()=>{refresh();tasks.reload()}} onOpen={card => go({ name: 'card', card })} onSeen={seen} onToast={setToast} />;
     if (route.name === 'secretary') return needDir(d => {
       const s = findAgent(d, d.secretaryId);
-      return s ? <Chat cards={cards} openCard={openResult} openHistory={()=>{setInboxSeg('done');setStack(root('inbox'));}}
-        review={x=>x.work?.cardId && cardFor(x,cards,officeId)?openResult(x.work.cardId):tasksNav.openItem(x)} desk={desk} key={`${officeId}:sec`} client={client} bindingId={officeId!} agentId={s.id} agentName={s.name} secretary threadId={null} latest push={pushSig} onThread={() => undefined} onToast={setToast} />
+      return s ? <Chat pending={typing?[]:inbox.answers} blocked={typing?'':inbox.blocked}
+        openPending={()=>{if(inbox.answers.length===1)openResult(inbox.answers[0].id);else {setInboxSeg('wait');setStack(root('inbox'));}}}
+        refreshInbox={refresh} desk={desk} key={`${officeId}:sec`} client={client} bindingId={officeId!} agentId={s.id} agentName={s.name} secretary threadId={null} latest push={pushSig} onThread={() => undefined} onToast={setToast} />
         : <T style={{ textAlign: 'center', color: c.sub, padding: 24 }}>この会社には秘書がいません</T>;
     });
     if (route.name === 'history') return officeId ? <Threads client={client} bindingId={officeId} agentId={route.agentId} onToast={setToast}
@@ -657,6 +666,7 @@ function Main({ client, demo, setDemo, previous, restart }: SessionProps & { cli
   };
 
   return (
+    <Speech key={JSON.stringify([previous,demo,me.provider,me.sub||me.email])} scope={demo?undefined:(client as NotifyClient & {speechScope?:Scope}).speechScope}>
     <LinkNotice.Provider value={setToast}>
     <Receipts.Provider value={{
       read:x=>receipt(x,received,marks,officeId),
@@ -673,8 +683,8 @@ function Main({ client, demo, setDemo, previous, restart }: SessionProps & { cli
         :route.name === 'daily' && officeId ? null : <AppBar title={titleOf(route)} onBack={back} backLabel={backLabel(stack)} actions={actions} />}
       {currentCard?<View style={{flex:1,display:route.name==='card'?'flex':'none'}}>{renderCard()}</View>:null}
       {route.name!=='card'?<View style={{ flex: 1 }}>{screen()}</View>:null}
-      <TabBar current={tab} onPress={id => { if (id==='tasks'||id==='secretary'||id==='inbox') { tasks.reload(); refresh(); } if(id==='inbox') setInboxSeg('wait'); if(id==='tasks') setTasksSeg('today'); setStack(root(id as MainTab)); }}
-        tabs={tabsFor().map(t => ({ ...t, badge: t.id === 'inbox' ? summary?.pending || undefined : undefined }))} />
+      {!typing?<TabBar current={tab} onPress={id => { if (id==='tasks'||id==='secretary'||id==='inbox') { tasks.reload(); refresh(); } if(id==='inbox') setInboxSeg('wait'); if(id==='tasks') setTasksSeg('today'); setStack(root(id as MainTab)); }}
+        tabs={tabsFor().map(t => ({ ...t, badge: t.id === 'inbox' ? inbox.answers.length || undefined : undefined }))} />:null}
       <Sheet visible={officeSheet} onClose={() => setOfficeSheet(false)}>
         <T weight="bold" style={{ fontSize: 15 }}>オフィス</T>
         {offices.map(o => (
@@ -690,5 +700,9 @@ function Main({ client, demo, setDemo, previous, restart }: SessionProps & { cli
     </SafeAreaView>
     </Receipts.Provider>
     </LinkNotice.Provider>
+    </Speech>
   );
 }
+
+import {Speech} from './src/chat/Speech';
+import type {Scope} from './src/chat/cloud';

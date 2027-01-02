@@ -75,7 +75,6 @@ export function dbStore(db) {
     putDoc: (companyId, name, text, size) => db.execute(`INSERT INTO ${tb.documents} (company_id, name, text, size) VALUES ($1, $2, $3, $4) ON CONFLICT (company_id, name) DO UPDATE SET text = EXCLUDED.text, size = EXCLUDED.size, updated_at = now()`, [companyId, name, text, size]),
     removeDoc: async (companyId, name) => { await db.execute(`DELETE FROM ${tb.documents} WHERE company_id = $1 AND name = $2`, [companyId, name]); await delChunks(companyId, 'src_id = $2', [`doc:${name}`]); },
     // ---- 意味の近さの検索（範囲 2026-11-17 作り方 8〜13） ----
-    embedCompanies: async () => (await db.query(`SELECT DISTINCT company_id AS "companyId" FROM ${tb.chunks}`)).map(r => r.companyId),
     // まだ埋めていない・中身が変わった・model が変わった行。諦めた行（3 回）と次の時刻の前の行は除く。新しい行から
     embedTodo: (companyId, digest, limit) => db.query(`SELECT c.id, c.hash, c.title, c.text FROM ${tb.chunks} c LEFT JOIN ${tb.emb} e ON e.company_id = c.company_id AND e.chunk_id = c.id LEFT JOIN ${tb.fail} f ON f.company_id = c.company_id AND f.chunk_id = c.id
       WHERE c.company_id = $1 AND (e.chunk_id IS NULL OR e.hash <> c.hash OR e.model_digest <> $2) AND (f.chunk_id IS NULL OR f.hash <> c.hash OR (f.tries < ${EMBED.maxFailures} AND f.next_at <= now())) ORDER BY c.updated_at DESC LIMIT ${Number(limit)}`, [companyId, digest]),
@@ -301,6 +300,10 @@ export async function handleRoute(deps, input) {
     if (!isJson(input.headers)) return { status: 415, body: { error: 'library_json_only' } };
     return memoryRoute(deps, input);
   }
+  if (k === 'embed') {
+    const worked = deps.semantic ? await deps.semantic.step(companyId) : false;
+    return { status: 200, body: { worked } };
+  }
   if (k === 'tick') return handleTick(deps, companyId, input.body);
   if (k === 'search') {
     const q = String(input.query?.q || '').slice(0, LIMITS.query);
@@ -357,8 +360,7 @@ const plugin = definePlugin({
       if (!process.env.AIOFFICE_OLLAMA_URL || process.env.AIOFFICE_OLLAMA_URL === links.embedding) {
         D.memoryEmbed = text => client.embed(text, EMBED.queryTimeoutMs);
       }
-      D.semantic = semanticEngine({ store: D.store, client, log: (m, x) => ctx.logger.warn(m, x) });
-      D.semantic.start();
+      D.semantic = semanticEngine({ store: D.store, client });
     }
     ctx.events.on(requestEvent, async e => {
       try {
